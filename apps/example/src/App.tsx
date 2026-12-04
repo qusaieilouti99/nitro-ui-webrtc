@@ -4,6 +4,7 @@ import exploreIcon from './assets/icons/explore.svg'
 import homeIcon from './assets/icons/home.svg'
 import { AudioDiagnosticsScreen } from './screens/AudioDiagnosticsScreen'
 import { DataChannelLabScreen } from './screens/DataChannelLabScreen'
+import { E2EEScreenLabScreen } from './screens/E2EEScreenLabScreen'
 import { LoopbackCallScreen } from './screens/LoopbackCallScreen'
 
 const Tab = createBottomTabNavigator()
@@ -28,6 +29,16 @@ export function App() {
           options={{
             tabBarIcon: Platform.select({
               ios: { sfSymbol: 'bolt.horizontal.fill' },
+              android: exploreIcon,
+            }),
+          }}
+        />
+        <Tab.Screen
+          name="E2EE"
+          component={E2EEScreenLabScreen}
+          options={{
+            tabBarIcon: Platform.select({
+              ios: { sfSymbol: 'lock.shield.fill' },
               android: exploreIcon,
             }),
           }}

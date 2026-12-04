@@ -9,6 +9,8 @@ High-performance, upstream Chromium-synced **WebRTC** for **[NitroUI](https://ni
   - **Android:** Shared singleton `EglBase` + selectable `TextureView` (rounded corners / scroll grids) or `SurfaceView` (minimum latency).
 - **Zero-Copy Binary DataChannels** — Direct `ArrayBuffer` over SCTP with zero Base64 encoding and automatic pre-listener buffering.
 - **First-Class Mobile Audio (`AudioSession`)** — Speaker / Earpiece / Bluetooth / Wired routing, Voice AI & Video Call presets, `manualAudioSession` for CallKit / Telecom, and native throttled audio-level metering.
+- **Shared C++20 End-to-End Encryption (`nitro-ui-webrtc-e2ee`)** — Zero-dependency C++20 **SFrame + NIST AES-256-GCM + RFC 5869 HKDF-SHA256** key ratcheting compiled once for both iOS and Android via Nitro v1 C++ HybridObjects (`KeyProvider` + `FrameCryptor`).
+- **Native Screen Sharing (`nitro-ui-webrtc-screen`)** — iOS ReplayKit (zero-setup in-app capture + `RPSystemBroadcastPickerView` system-wide broadcast) and Android `MediaProjection` + `ScreenCapturerAndroid`.
 - **W3C `web-compat` Shim (`nitro-ui-webrtc/web-compat`)** — Run **OpenAI Realtime**, **Gemini Live**, **`mediasoup-client`**, **Cloudflare Calls**, **LiveKit JS**, and standard web WebRTC SDKs directly on NitroUI.
 
 ---
@@ -18,12 +20,14 @@ High-performance, upstream Chromium-synced **WebRTC** for **[NitroUI](https://ni
 ```text
 nitro-ui-webrtc/
 ├── packages/
-│   ├── nitro-ui-webrtc/       # Core WebRTC engine (PeerConnection, MediaDevices, AudioSession, Tracks, Zero-Copy DataChannel, Hooks, web-compat)
-│   └── nitro-ui-webrtc-view/  # Native NitroUI <RTCVideoView /> (iOS AVSampleBufferDisplayLayer + PiP, Android shared EglBase TextureView/SurfaceView)
+│   ├── nitro-ui-webrtc/        # Core WebRTC engine (PeerConnection, MediaDevices, AudioSession, Tracks, Zero-Copy DataChannel, Hooks, web-compat)
+│   ├── nitro-ui-webrtc-view/   # Native NitroUI <RTCVideoView /> (iOS AVSampleBufferDisplayLayer + PiP, Android shared EglBase TextureView/SurfaceView)
+│   ├── nitro-ui-webrtc-e2ee/   # Shared C++20 SFrame AES-256-GCM + HKDF-SHA256 key ratcheting (KeyProvider, FrameCryptor)
+│   └── nitro-ui-webrtc-screen/ # Native screen sharing (iOS ReplayKit + Android MediaProjection)
 ├── apps/
-│   └── example/               # Full NitroUI example app (Loopback Call Lab, 1 MB Binary DataChannel Benchmark, Audio & Diagnostics)
-├── engine/                    # Pure upstream Chromium WebRTC build scripts & E2EE sdk/objc patch blueprint
-└── ARCHITECTURE.md            # Deep architectural specification & roadmap
+│   └── example/                # Full NitroUI example app (Call Lab, 1 MB Binary DataChannel Benchmark, E2EE & Screen Lab, Audio & Diagnostics)
+├── engine/                     # Pure upstream Chromium WebRTC build scripts & E2EE sdk/objc patch blueprint
+└── ARCHITECTURE.md             # Deep architectural specification & roadmap
 ```
 
 ---

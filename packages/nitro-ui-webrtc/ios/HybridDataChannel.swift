@@ -10,6 +10,7 @@ final class HybridDataChannel: HybridDataChannelSpec {
   private var delegateProxy: DataChannelDelegateProxy?
 
   private let lock = NSLock()
+  private var isClosed = false
   private var _readyState: DataChannelState
   private var _bufferedAmountLowThreshold: UInt64 = 0
   private var _previousBufferedAmount: UInt64 = 0
@@ -36,8 +37,15 @@ final class HybridDataChannel: HybridDataChannelSpec {
   }
 
   deinit {
+    let shouldDecrement: Bool
+    lock.lock()
+    shouldDecrement = !isClosed
+    isClosed = true
+    lock.unlock()
     nativeChannel.delegate = nil
-    WebRTCEngine.shared.adjustDataChannels(-1)
+    if shouldDecrement {
+      WebRTCEngine.shared.adjustDataChannels(-1)
+    }
   }
 
   var memorySize: Int {
@@ -176,7 +184,10 @@ final class HybridDataChannel: HybridDataChannelSpec {
   }
 
   func close() throws {
+    let shouldDecrement: Bool
     lock.lock()
+    shouldDecrement = !isClosed
+    isClosed = true
     _readyState = .closed
     _pendingTextMessages.removeAll()
     _pendingBinaryMessages.removeAll()
@@ -189,6 +200,9 @@ final class HybridDataChannel: HybridDataChannelSpec {
 
     nativeChannel.delegate = nil
     nativeChannel.close()
+    if shouldDecrement {
+      WebRTCEngine.shared.adjustDataChannels(-1)
+    }
   }
 
   func handleStateChange(_ state: RTCDataChannelState) {

@@ -20,6 +20,18 @@ final class NitroWebRTCTrackRegistry: NSObject {
     lock.unlock()
   }
 
+  @objc(registerTrack:)
+  static func registerTrackObjC(_ track: AnyObject) {
+    if let videoTrack = track as? RTCVideoTrack {
+      register(videoTrack)
+    }
+  }
+
+  @objc(unregisterTrackId:)
+  static func unregisterTrackIdObjC(_ trackId: String) {
+    unregister(trackId: trackId)
+  }
+
   @objc(trackForId:)
   static func track(forId trackId: String) -> AnyObject? {
     lock.lock()

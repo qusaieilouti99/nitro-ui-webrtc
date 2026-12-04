@@ -1,0 +1,17 @@
+{
+  "$schema": "https://nitro.margelo.com/nitro.schema.json",
+  "environment": "bare",
+  "cxxNamespace": ["webrtce2ee"],
+  "apple": {
+    "moduleName": "NitroWebRTCE2EE"
+  },
+  "android": {
+    "namespace": ["webrtce2ee"],
+    "cxxLibName": "NitroWebRTCE2EE"
+  },
+  "ignorePaths": [
+    "**/node_modules",
+    "**/.build",
+    "**/.swiftpm"
+  ]
+}

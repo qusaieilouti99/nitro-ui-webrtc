@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { ScrollView, Text, View, useSafeAreaInsets } from 'nitro-ui-renderer'
+import { ScrollView, ScrollViewContent, Text, View, useSafeAreaInsets } from 'nitro-ui-renderer'
 import { PeerConnection } from 'nitro-ui-webrtc'
 import { ActionButton } from '../components/ActionButton'
 
@@ -103,7 +103,7 @@ export function DataChannelLabScreen() {
 
   return (
     <ScrollView layout={{ flex: 1 }} style={{ background: 0x0b0b0fff }}>
-      <View
+      <ScrollViewContent
         layout={{
           paddingTop: insets.top + 16,
           paddingBottom: insets.bottom + 32,
@@ -133,7 +133,7 @@ export function DataChannelLabScreen() {
             </Text>
           ))}
         </View>
-      </View>
+      </ScrollViewContent>
     </ScrollView>
   )
 }

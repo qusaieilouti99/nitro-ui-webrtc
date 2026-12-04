@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ScrollView, Text, View, useSafeAreaInsets } from 'nitro-ui-renderer'
+import { ScrollView, ScrollViewContent, Text, View, useSafeAreaInsets } from 'nitro-ui-renderer'
 import {
   AudioSession,
   PeerConnection,
@@ -137,7 +137,7 @@ export function LoopbackCallScreen() {
       layout={{ flex: 1 }}
       style={{ background: 0x0b0b0fff }}
     >
-      <View
+      <ScrollViewContent
         layout={{
           paddingTop: insets.top + 16,
           paddingBottom: insets.bottom + 32,
@@ -278,7 +278,7 @@ export function LoopbackCallScreen() {
             {`Sent: ${(stats.bytesSent / 1024).toFixed(1)} KB | Recv: ${(stats.bytesReceived / 1024).toFixed(1)} KB | RTT: ${stats.currentRoundTripTimeMs === undefined ? '—' : `${stats.currentRoundTripTimeMs} ms`} | Lost: ${stats.packetsLost}`}
           </Text>
         </View>
-      </View>
+      </ScrollViewContent>
     </ScrollView>
   )
 }

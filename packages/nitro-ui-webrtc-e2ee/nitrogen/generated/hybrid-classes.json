@@ -1,0 +1,37 @@
+{
+  "version": 2,
+  "classes": {
+    "FrameCryptor": {
+      "android": {
+        "implementation": {
+          "className": "HybridFrameCryptor",
+          "include": "<NitroWebRTCE2EE/HybridFrameCryptor.hpp>"
+        },
+        "language": "c++"
+      },
+      "apple": {
+        "implementation": {
+          "className": "HybridFrameCryptor",
+          "include": "<NitroWebRTCE2EE/HybridFrameCryptor.hpp>"
+        },
+        "language": "c++"
+      }
+    },
+    "KeyProvider": {
+      "android": {
+        "implementation": {
+          "className": "HybridKeyProvider",
+          "include": "<NitroWebRTCE2EE/HybridKeyProvider.hpp>"
+        },
+        "language": "c++"
+      },
+      "apple": {
+        "implementation": {
+          "className": "HybridKeyProvider",
+          "include": "<NitroWebRTCE2EE/HybridKeyProvider.hpp>"
+        },
+        "language": "c++"
+      }
+    }
+  }
+}

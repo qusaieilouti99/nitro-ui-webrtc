@@ -1,5 +1,8 @@
 package com.margelo.nitro.webrtc
 
+import android.content.Context
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import com.margelo.nitro.core.Callback
 import com.margelo.nitro.core.Promise
 import com.margelo.nitro.core.callAndForget
@@ -23,6 +26,7 @@ class HybridVideoTrack(
 
   private val lock = Any()
   private var isStopped = false
+  private var torchEnabled = false
   private var nextListenerId = 1L
   private val endedListeners = LinkedHashMap<Long, Callback<() -> Unit>>()
   private val muteListeners = LinkedHashMap<Long, Callback<(Boolean) -> Unit>>()
@@ -145,6 +149,7 @@ class HybridVideoTrack(
 
   override fun getSettings(): VideoTrackSettings {
     return synchronized(lock) {
+      val (hasFlash, maxZoomRatio) = queryCamera2Capabilities(currentDeviceName)
       VideoTrackSettings(
         width = currentWidth.toDouble(),
         height = currentHeight.toDouble(),
@@ -153,9 +158,9 @@ class HybridVideoTrack(
         deviceId = currentDeviceName,
         zoom = 1.0,
         minZoom = 1.0,
-        maxZoom = 1.0,
-        hasTorch = false,
-        torchEnabled = false
+        maxZoom = maxZoomRatio,
+        hasTorch = hasFlash,
+        torchEnabled = torchEnabled
       )
     }
   }
@@ -187,9 +192,26 @@ class HybridVideoTrack(
   }
 
   override fun setTorch(enabled: Boolean): Promise<Unit> {
-    return Promise.rejected(
-      UnsupportedOperationException("Camera2 torch control requires a custom Camera2Session hook; coming in v0.2.")
-    )
+    return Promise.parallel(WebRTCEngine.captureExecutor) {
+      val cameraId = synchronized(lock) { currentDeviceName }
+        ?: throw IllegalStateException("Torch is only available on local camera VideoTracks.")
+      val manager = WebRTCEngine.requireContext().getSystemService(Context.CAMERA_SERVICE) as CameraManager
+      manager.setTorchMode(cameraId, enabled)
+      synchronized(lock) { torchEnabled = enabled }
+    }
+  }
+
+  private fun queryCamera2Capabilities(cameraId: String?): Pair<Boolean, Double> {
+    if (cameraId == null) return Pair(false, 1.0)
+    return try {
+      val manager = WebRTCEngine.requireContext().getSystemService(Context.CAMERA_SERVICE) as CameraManager
+      val chars = manager.getCameraCharacteristics(cameraId)
+      val flash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+      val maxZoom = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)?.toDouble() ?: 1.0
+      Pair(flash, maxZoom.coerceAtLeast(1.0))
+    } catch (_: Throwable) {
+      Pair(false, 1.0)
+    }
   }
 
   override fun applyConstraints(constraints: VideoConstraints): Promise<Unit> {

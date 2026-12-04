@@ -7,6 +7,7 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   private var delegateProxy: PeerConnectionDelegateProxy?
 
   private let lock = NSLock()
+  private var isClosed = false
   private var _connectionState: PeerConnectionState = .new
   private var _iceConnectionState: IceConnectionState = .new
   private var _iceGatheringState: IceGatheringState = .new
@@ -49,9 +50,16 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   }
 
   deinit {
+    let shouldDecrement: Bool
+    lock.lock()
+    shouldDecrement = !isClosed
+    isClosed = true
+    lock.unlock()
     nativePeerConnection.delegate = nil
     nativePeerConnection.close()
-    WebRTCEngine.shared.adjustPeerConnections(-1)
+    if shouldDecrement {
+      WebRTCEngine.shared.adjustPeerConnections(-1)
+    }
   }
 
   var memorySize: Int {
@@ -449,7 +457,10 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   }
 
   func close() throws {
+    let shouldDecrement: Bool
     lock.lock()
+    shouldDecrement = !isClosed
+    isClosed = true
     _connectionState = .closed
     _iceConnectionState = .closed
     _signalingState = .closed
@@ -468,6 +479,9 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
 
     nativePeerConnection.delegate = nil
     nativePeerConnection.close()
+    if shouldDecrement {
+      WebRTCEngine.shared.adjustPeerConnections(-1)
+    }
   }
 
   // MARK: - Delegate Handlers

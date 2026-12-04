@@ -11,6 +11,7 @@ class HybridDataChannel(
   internal val nativeChannel: NativeDataChannel,
 ) : HybridDataChannelSpec() {
   private val lock = Any()
+  private var isClosed = false
   private var _readyState: DataChannelState = WebRTCConverters.toDataChannelState(nativeChannel.state())
   private var _bufferedAmountLowThreshold: Long = 0L
   private var _previousBufferedAmount: Long = 0L
@@ -185,7 +186,10 @@ class HybridDataChannel(
   }
 
   override fun close() {
+    val shouldDecrement: Boolean
     synchronized(lock) {
+      shouldDecrement = !isClosed
+      isClosed = true
       _readyState = DataChannelState.CLOSED
       _pendingTextMessages.clear()
       _pendingBinaryMessages.clear()
@@ -197,7 +201,9 @@ class HybridDataChannel(
     }
     nativeChannel.unregisterObserver()
     nativeChannel.close()
-    WebRTCEngine.adjustDataChannels(-1)
+    if (shouldDecrement) {
+      WebRTCEngine.adjustDataChannels(-1)
+    }
   }
 
   companion object : HybridDataChannelSpec.Companion {

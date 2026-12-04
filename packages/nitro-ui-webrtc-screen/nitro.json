@@ -1,0 +1,17 @@
+{
+  "$schema": "https://nitro.margelo.com/nitro.schema.json",
+  "environment": "bare",
+  "cxxNamespace": ["webrtcscreen"],
+  "apple": {
+    "moduleName": "NitroWebRTCScreen"
+  },
+  "android": {
+    "namespace": ["webrtcscreen"],
+    "cxxLibName": "NitroWebRTCScreen"
+  },
+  "ignorePaths": [
+    "**/node_modules",
+    "**/.build",
+    "**/.swiftpm"
+  ]
+}

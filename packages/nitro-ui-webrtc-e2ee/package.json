@@ -1,0 +1,30 @@
+{
+  "name": "nitro-ui-webrtc-e2ee",
+  "version": "0.1.0",
+  "description": "Shared C++20 End-to-End Encryption (SFrame + AES-256-GCM + HKDF-SHA256 key ratcheting) for nitro-ui-webrtc",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/qusaieilouti99/nitro-ui-webrtc.git",
+    "directory": "packages/nitro-ui-webrtc-e2ee"
+  },
+  "dependencies": {
+    "nitro-core": "catalog:"
+  },
+  "devDependencies": {
+    "nitrogen": "catalog:",
+    "typescript": "catalog:"
+  },
+  "scripts": {
+    "specs": "bun run --bun nitrogen",
+    "typecheck": "tsc --noEmit"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./package.json": "./package.json"
+  },
+  "imports": {
+    "#nitro/*": "./nitrogen/generated/shared/javascript/*.cjs"
+  }
+}

@@ -18,6 +18,7 @@ class HybridPeerConnection private constructor(
   configuration: RTCConfiguration,
 ) : HybridPeerConnectionSpec() {
   private val lock = Any()
+  private var isClosed = false
   private val nativePeerConnection: NativePeerConnection
 
   @Volatile private var _connectionState: PeerConnectionState = PeerConnectionState.NEW
@@ -420,7 +421,10 @@ class HybridPeerConnection private constructor(
   }
 
   override fun close() {
+    val shouldDecrement: Boolean
     synchronized(lock) {
+      shouldDecrement = !isClosed
+      isClosed = true
       _connectionState = PeerConnectionState.CLOSED
       _iceConnectionState = IceConnectionState.CLOSED
       _signalingState = SignalingState.CLOSED
@@ -437,7 +441,9 @@ class HybridPeerConnection private constructor(
       signalingStateListeners.clear()
     }
     nativePeerConnection.close()
-    WebRTCEngine.adjustPeerConnections(-1)
+    if (shouldDecrement) {
+      WebRTCEngine.adjustPeerConnections(-1)
+    }
   }
 
   private fun emitIceCandidate(candidate: IceCandidate?) {

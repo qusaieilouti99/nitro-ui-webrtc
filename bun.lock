@@ -20,6 +20,8 @@
         "nitro-ui-navigation": "catalog:",
         "nitro-ui-renderer": "catalog:",
         "nitro-ui-webrtc": "workspace:*",
+        "nitro-ui-webrtc-e2ee": "workspace:*",
+        "nitro-ui-webrtc-screen": "workspace:*",
         "nitro-ui-webrtc-view": "workspace:*",
         "react": "catalog:",
       },
@@ -38,6 +40,28 @@
       },
       "devDependencies": {
         "@types/react": "catalog:",
+        "nitrogen": "catalog:",
+        "typescript": "catalog:",
+      },
+    },
+    "packages/nitro-ui-webrtc-e2ee": {
+      "name": "nitro-ui-webrtc-e2ee",
+      "version": "0.1.0",
+      "dependencies": {
+        "nitro-core": "catalog:",
+      },
+      "devDependencies": {
+        "nitrogen": "catalog:",
+        "typescript": "catalog:",
+      },
+    },
+    "packages/nitro-ui-webrtc-screen": {
+      "name": "nitro-ui-webrtc-screen",
+      "version": "0.1.0",
+      "dependencies": {
+        "nitro-core": "catalog:",
+      },
+      "devDependencies": {
         "nitrogen": "catalog:",
         "typescript": "catalog:",
       },
@@ -362,7 +386,11 @@
 
     "nitro-ui-webrtc": ["nitro-ui-webrtc@workspace:packages/nitro-ui-webrtc"],
 
+    "nitro-ui-webrtc-e2ee": ["nitro-ui-webrtc-e2ee@workspace:packages/nitro-ui-webrtc-e2ee"],
+
     "nitro-ui-webrtc-example": ["nitro-ui-webrtc-example@workspace:apps/example"],
+
+    "nitro-ui-webrtc-screen": ["nitro-ui-webrtc-screen@workspace:packages/nitro-ui-webrtc-screen"],
 
     "nitro-ui-webrtc-view": ["nitro-ui-webrtc-view@workspace:packages/nitro-ui-webrtc-view"],
 

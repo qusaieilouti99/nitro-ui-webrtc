@@ -16,6 +16,8 @@
     "nitro-ui-navigation": "catalog:",
     "nitro-ui-renderer": "catalog:",
     "nitro-ui-webrtc": "workspace:*",
+    "nitro-ui-webrtc-e2ee": "workspace:*",
+    "nitro-ui-webrtc-screen": "workspace:*",
     "nitro-ui-webrtc-view": "workspace:*",
     "react": "catalog:"
   },

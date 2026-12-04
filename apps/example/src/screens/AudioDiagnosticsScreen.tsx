@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ScrollView, Text, View, useSafeAreaInsets } from 'nitro-ui-renderer'
+import { ScrollView, ScrollViewContent, Text, View, useSafeAreaInsets } from 'nitro-ui-renderer'
 import {
   AudioSession,
   MediaDevices,
@@ -73,7 +73,7 @@ export function AudioDiagnosticsScreen() {
 
   return (
     <ScrollView layout={{ flex: 1 }} style={{ background: 0x0b0b0fff }}>
-      <View
+      <ScrollViewContent
         layout={{
           paddingTop: insets.top + 16,
           paddingBottom: insets.bottom + 32,
@@ -164,7 +164,7 @@ export function AudioDiagnosticsScreen() {
             </Text>
           ))}
         </View>
-      </View>
+      </ScrollViewContent>
     </ScrollView>
   )
 }
