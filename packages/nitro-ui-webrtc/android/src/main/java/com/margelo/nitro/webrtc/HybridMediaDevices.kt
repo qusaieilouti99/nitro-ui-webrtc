@@ -1,0 +1,212 @@
+package com.margelo.nitro.webrtc
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import com.margelo.nitro.core.Promise
+import org.webrtc.Camera1Enumerator
+import org.webrtc.Camera2Enumerator
+import org.webrtc.CameraEnumerator
+import org.webrtc.MediaConstraints
+import org.webrtc.SurfaceTextureHelper
+import java.util.UUID
+
+class HybridMediaDevices : HybridMediaDevicesSpec() {
+  companion object : HybridMediaDevicesSpec.Companion {
+    private const val PERMISSION_REQUEST_CODE = 0x5752
+
+    override fun enumerateDevices(): Promise<Array<MediaDeviceInfo>> {
+      return Promise.parallel(WebRTCEngine.captureExecutor) {
+        val ctx = WebRTCEngine.requireContext()
+        val results = ArrayList<MediaDeviceInfo>()
+
+        val enumerator = createCameraEnumerator(ctx)
+        for (name in enumerator.deviceNames) {
+          val facing = if (enumerator.isFrontFacing(name)) CameraFacing.FRONT else CameraFacing.BACK
+          val label = if (facing == CameraFacing.FRONT) "Front Camera ($name)" else "Back Camera ($name)"
+          results.add(
+            MediaDeviceInfo(
+              deviceId = name,
+              kind = MediaDeviceKind.VIDEOINPUT,
+              label = label,
+              facing = facing
+            )
+          )
+        }
+
+        val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        for (device in audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+          results.add(
+            MediaDeviceInfo(
+              deviceId = "in-${device.id}",
+              kind = MediaDeviceKind.AUDIOINPUT,
+              label = device.productName?.toString() ?: "Microphone",
+              facing = null
+            )
+          )
+        }
+        for (device in audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+          if (device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
+            device.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE ||
+            device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            device.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            device.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            device.type == AudioDeviceInfo.TYPE_USB_HEADSET
+          ) {
+            results.add(
+              MediaDeviceInfo(
+                deviceId = "out-${device.id}",
+                kind = MediaDeviceKind.AUDIOOUTPUT,
+                label = device.productName?.toString() ?: "Audio Output",
+                facing = null
+              )
+            )
+          }
+        }
+
+        results.toTypedArray()
+      }
+    }
+
+    override fun checkPermissions(): Promise<MediaPermissions> {
+      return Promise.resolved(readCurrentPermissions())
+    }
+
+    override fun requestPermissions(camera: Boolean, microphone: Boolean): Promise<MediaPermissions> {
+      val activity = WebRTCInitializer.currentActivity?.get()
+        ?: return Promise.resolved(readCurrentPermissions())
+
+      val toRequest = ArrayList<String>()
+      if (camera && ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+        toRequest.add(Manifest.permission.CAMERA)
+      }
+      if (microphone && ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        toRequest.add(Manifest.permission.RECORD_AUDIO)
+      }
+
+      if (toRequest.isEmpty()) {
+        return Promise.resolved(readCurrentPermissions())
+      }
+
+      val promise = Promise<MediaPermissions>()
+      activity.runOnUiThread {
+        ActivityCompat.requestPermissions(activity, toRequest.toTypedArray(), PERMISSION_REQUEST_CODE)
+        promise.resolve(readCurrentPermissions())
+      }
+      return promise
+    }
+
+    override fun getUserMedia(constraints: UserMediaConstraints): Promise<UserMediaResult> {
+      val wantVideo = constraints.enableVideo ?: (constraints.video != null)
+      val wantAudio = constraints.enableAudio ?: (constraints.audio != null)
+
+      if (!wantVideo && !wantAudio) {
+        return Promise.rejected(
+          IllegalArgumentException("getUserMedia() requires at least audio or video to be enabled.")
+        )
+      }
+
+      return Promise.parallel(WebRTCEngine.captureExecutor) {
+        val ctx = WebRTCEngine.requireContext()
+        val factory = WebRTCEngine.factory
+        var audioTrack: HybridAudioTrackSpec? = null
+        var videoTrack: HybridVideoTrackSpec? = null
+
+        if (wantAudio) {
+          if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            throw SecurityException("PERMISSION_DENIED: RECORD_AUDIO permission is required.")
+          }
+          val audioConstraints = MediaConstraints()
+          constraints.audio?.let { a ->
+            a.echoCancellation?.let { audioConstraints.mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", it.toString())) }
+            a.noiseSuppression?.let { audioConstraints.mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", it.toString())) }
+            a.autoGainControl?.let { audioConstraints.mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", it.toString())) }
+            a.highpassFilter?.let { audioConstraints.mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", it.toString())) }
+          }
+          val audioSource = factory.createAudioSource(audioConstraints)
+          val nativeAudio = factory.createAudioTrack("audio-${UUID.randomUUID()}", audioSource)
+          audioTrack = HybridAudioTrack(nativeAudio, audioSource, isLocal = true)
+        }
+
+        if (wantVideo) {
+          if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            throw SecurityException("PERMISSION_DENIED: CAMERA permission is required.")
+          }
+          val v = constraints.video
+          val targetFacing = v?.facing ?: CameraFacing.FRONT
+          val targetWidth = v?.width?.toInt() ?: 1280
+          val targetHeight = v?.height?.toInt() ?: 720
+          val targetFps = v?.fps?.toInt() ?: 30
+
+          val enumerator = createCameraEnumerator(ctx)
+          val deviceName = pickCameraName(enumerator, v?.deviceId, targetFacing)
+            ?: throw IllegalStateException("HARDWARE_UNAVAILABLE: No camera device found.")
+
+          val capturer = enumerator.createCapturer(deviceName, null)
+            ?: throw IllegalStateException("HARDWARE_UNAVAILABLE: Failed to open camera $deviceName.")
+
+          val helper = SurfaceTextureHelper.create(
+            "NitroWebRTC-Capture",
+            WebRTCEngine.eglBase.eglBaseContext
+          )
+          val videoSource = factory.createVideoSource(capturer.isScreencast)
+          capturer.initialize(helper, ctx, videoSource.capturerObserver)
+          capturer.startCapture(targetWidth, targetHeight, targetFps)
+
+          val nativeVideo = factory.createVideoTrack("video-${UUID.randomUUID()}", videoSource)
+          val resolvedFacing = if (enumerator.isFrontFacing(deviceName)) CameraFacing.FRONT else CameraFacing.BACK
+          videoTrack = HybridVideoTrack(
+            nativeVideoTrack = nativeVideo,
+            capturer = capturer,
+            surfaceTextureHelper = helper,
+            videoSource = videoSource,
+            currentDeviceName = deviceName,
+            currentFacing = resolvedFacing,
+            currentWidth = targetWidth,
+            currentHeight = targetHeight,
+            currentFps = targetFps
+          )
+        }
+
+        UserMediaResult(audioTrack = audioTrack, videoTrack = videoTrack)
+      }
+    }
+
+    private fun readCurrentPermissions(): MediaPermissions {
+      val ctx = WebRTCEngine.requireContext()
+      val cam = if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+        PermissionState.GRANTED
+      } else {
+        PermissionState.NOT_DETERMINED
+      }
+      val mic = if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+        PermissionState.GRANTED
+      } else {
+        PermissionState.NOT_DETERMINED
+      }
+      return MediaPermissions(camera = cam, microphone = mic)
+    }
+
+    private fun createCameraEnumerator(ctx: Context): CameraEnumerator {
+      return if (Camera2Enumerator.isSupported(ctx)) Camera2Enumerator(ctx) else Camera1Enumerator(false)
+    }
+
+    private fun pickCameraName(
+      enumerator: CameraEnumerator,
+      deviceId: String?,
+      facing: CameraFacing
+    ): String? {
+      val names = enumerator.deviceNames
+      if (deviceId != null && names.contains(deviceId)) {
+        return deviceId
+      }
+      val desiredFront = facing == CameraFacing.FRONT
+      return names.firstOrNull { enumerator.isFrontFacing(it) == desiredFront } ?: names.firstOrNull()
+    }
+  }
+}

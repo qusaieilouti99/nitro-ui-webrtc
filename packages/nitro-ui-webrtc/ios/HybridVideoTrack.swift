@@ -1,0 +1,317 @@
+internal import AVFoundation
+internal import Foundation
+internal import NitroModules
+internal import WebRTC
+
+final class HybridVideoTrack: HybridVideoTrackSpec {
+  let nativeVideoTrack: RTCVideoTrack
+  let isLocal: Bool
+
+  private let lock = NSLock()
+  private var capturer: RTCCameraVideoCapturer?
+  private var currentDevice: AVCaptureDevice?
+  private var currentWidth: Int = 1280
+  private var currentHeight: Int = 720
+  private var currentFps: Int = 30
+  private var currentFacing: CameraFacing = .front
+  private var isStopped = false
+
+  private var nextListenerId: UInt64 = 1
+  private var endedListeners: [UInt64: any Callback<(), Void>] = [:]
+  private var muteListeners: [UInt64: any Callback<(Bool), Void>] = [:]
+
+  init(
+    nativeTrack: RTCVideoTrack,
+    capturer: RTCCameraVideoCapturer? = nil,
+    device: AVCaptureDevice? = nil,
+    facing: CameraFacing = .front,
+    width: Int = 1280,
+    height: Int = 720,
+    fps: Int = 30
+  ) throws {
+    self.nativeVideoTrack = nativeTrack
+    self.capturer = capturer
+    self.currentDevice = device
+    self.isLocal = capturer != nil
+    self.currentFacing = facing
+    self.currentWidth = width
+    self.currentHeight = height
+    self.currentFps = fps
+    try super.init()
+    NitroWebRTCTrackRegistry.register(nativeTrack)
+    WebRTCEngine.shared.adjustVideoTracks(1)
+  }
+
+  deinit {
+    NitroWebRTCTrackRegistry.unregister(trackId: nativeVideoTrack.trackId)
+    if !isStopped {
+      capturer?.stopCapture()
+    }
+    WebRTCEngine.shared.adjustVideoTracks(-1)
+  }
+
+  var memorySize: Int {
+    return 4096
+  }
+
+  var id: String {
+    return nativeVideoTrack.trackId
+  }
+
+  var kind: MediaKind {
+    return .video
+  }
+
+  var label: String {
+    lock.lock()
+    defer { lock.unlock() }
+    if let device = currentDevice {
+      return device.localizedName
+    }
+    return isLocal ? "Local Camera" : "Remote Video"
+  }
+
+  var muted: Bool {
+    return !nativeVideoTrack.isEnabled
+  }
+
+  var readyState: TrackReadyState {
+    lock.lock()
+    let stopped = isStopped
+    lock.unlock()
+    if stopped {
+      return .ended
+    }
+    return WebRTCConverters.toTrackReadyState(nativeVideoTrack.readyState)
+  }
+
+  var enabled: Bool {
+    get { return nativeVideoTrack.isEnabled }
+    set {
+      let previous = nativeVideoTrack.isEnabled
+      nativeVideoTrack.isEnabled = newValue
+      if previous != newValue {
+        emitMuteChange(muted: !newValue)
+      }
+    }
+  }
+
+  func stop() throws {
+    let listenersToNotify: [any Callback<(), Void>]
+    let capturerToStop: RTCCameraVideoCapturer?
+
+    lock.lock()
+    if isStopped {
+      lock.unlock()
+      return
+    }
+    isStopped = true
+    capturerToStop = capturer
+    capturer = nil
+    listenersToNotify = Array(endedListeners.values)
+    endedListeners.removeAll()
+    muteListeners.removeAll()
+    lock.unlock()
+
+    nativeVideoTrack.isEnabled = false
+    if let capturerToStop {
+      WebRTCEngine.shared.captureQueue.async {
+        capturerToStop.stopCapture()
+      }
+    }
+
+    for listener in listenersToNotify {
+      listener.callAndForget(())
+    }
+  }
+
+  func addOnEndedListener(listener: any Callback<(), Void>) throws -> ListenerSubscription {
+    lock.lock()
+    if isStopped {
+      lock.unlock()
+      listener.callAndForget(())
+      return ListenerSubscription(remove: Callback_void.native {})
+    }
+    let id = nextListenerId
+    nextListenerId += 1
+    endedListeners[id] = listener
+    lock.unlock()
+
+    return ListenerSubscription(remove: Callback_void.native { [weak self] in
+      guard let self else { return }
+      self.lock.lock()
+      self.endedListeners.removeValue(forKey: id)
+      self.lock.unlock()
+    })
+  }
+
+  func addOnMuteChangeListener(listener: any Callback<(Bool), Void>) throws -> ListenerSubscription {
+    lock.lock()
+    let id = nextListenerId
+    nextListenerId += 1
+    muteListeners[id] = listener
+    lock.unlock()
+
+    return ListenerSubscription(remove: Callback_void.native { [weak self] in
+      guard let self else { return }
+      self.lock.lock()
+      self.muteListeners.removeValue(forKey: id)
+      self.lock.unlock()
+    })
+  }
+
+  func getSettings() throws -> VideoTrackSettings {
+    lock.lock()
+    let device = currentDevice
+    let width = currentWidth
+    let height = currentHeight
+    let fps = currentFps
+    let facing = currentFacing
+    lock.unlock()
+
+    let zoom = Double(device?.videoZoomFactor ?? 1.0)
+    let minZoom = Double(device?.minAvailableVideoZoomFactor ?? 1.0)
+    let maxZoom = Double(min(device?.maxAvailableVideoZoomFactor ?? 1.0, 16.0))
+    let hasTorch = device?.hasTorch ?? false
+    let torchEnabled = (device?.torchMode ?? .off) == .on
+
+    return VideoTrackSettings(
+      width: Double(width),
+      height: Double(height),
+      fps: Double(fps),
+      facing: isLocal ? facing : nil,
+      deviceId: device?.uniqueID,
+      zoom: zoom,
+      minZoom: minZoom,
+      maxZoom: maxZoom,
+      hasTorch: hasTorch,
+      torchEnabled: torchEnabled
+    )
+  }
+
+  func switchCamera() throws -> any Promise<Void> {
+    guard isLocal else {
+      return Promise_void.rejected(with: RuntimeError("Cannot switchCamera() on a remote VideoTrack."))
+    }
+    lock.lock()
+    let targetFacing: CameraFacing = (currentFacing == .front) ? .back : .front
+    let targetWidth = currentWidth
+    let targetHeight = currentHeight
+    let targetFps = currentFps
+    lock.unlock()
+
+    return try applyConstraints(
+      constraints: VideoConstraints(
+        facing: targetFacing,
+        deviceId: nil,
+        width: Double(targetWidth),
+        height: Double(targetHeight),
+        fps: Double(targetFps)
+      )
+    )
+  }
+
+  func setZoom(zoom: Double) throws -> any Promise<Void> {
+    return Promise_void.parallel(WebRTCEngine.shared.captureQueue) { [weak self] in
+      guard let self else { throw RuntimeError("VideoTrack was deallocated.") }
+      self.lock.lock()
+      let device = self.currentDevice
+      self.lock.unlock()
+      guard let device else {
+        throw RuntimeError("Zoom is only supported on local camera VideoTracks.")
+      }
+      let clamped = max(
+        device.minAvailableVideoZoomFactor,
+        min(CGFloat(zoom), min(device.maxAvailableVideoZoomFactor, 16.0))
+      )
+      try device.lockForConfiguration()
+      defer { device.unlockForConfiguration() }
+      device.videoZoomFactor = clamped
+    }
+  }
+
+  func setTorch(enabled: Bool) throws -> any Promise<Void> {
+    return Promise_void.parallel(WebRTCEngine.shared.captureQueue) { [weak self] in
+      guard let self else { throw RuntimeError("VideoTrack was deallocated.") }
+      self.lock.lock()
+      let device = self.currentDevice
+      self.lock.unlock()
+      guard let device, device.hasTorch else {
+        throw RuntimeError("Torch is not available on the current camera.")
+      }
+      try device.lockForConfiguration()
+      defer { device.unlockForConfiguration() }
+      device.torchMode = enabled ? .on : .off
+    }
+  }
+
+  func applyConstraints(constraints: VideoConstraints) throws -> any Promise<Void> {
+    let promise = Promise_void.pending()
+    WebRTCEngine.shared.captureQueue.async { [weak self] in
+      guard let self else {
+        promise.reject(error: RuntimeError("VideoTrack was deallocated."))
+        return
+      }
+      self.lock.lock()
+      let activeCapturer = self.capturer
+      let fallbackFacing = self.currentFacing
+      let fallbackWidth = self.currentWidth
+      let fallbackHeight = self.currentHeight
+      let fallbackFps = self.currentFps
+      self.lock.unlock()
+
+      guard let activeCapturer else {
+        promise.reject(error: RuntimeError("Cannot applyConstraints() on a remote or stopped VideoTrack."))
+        return
+      }
+
+      let targetFacing = constraints.facing ?? fallbackFacing
+      let targetWidth = Int(constraints.width ?? Double(fallbackWidth))
+      let targetHeight = Int(constraints.height ?? Double(fallbackHeight))
+      let targetFps = Int(constraints.fps ?? Double(fallbackFps))
+
+      guard let device = CameraCaptureHelper.findDevice(
+        deviceId: constraints.deviceId,
+        facing: targetFacing
+      ) else {
+        promise.reject(error: RuntimeError("No matching camera device found."))
+        return
+      }
+
+      guard let selection = CameraCaptureHelper.selectFormat(
+        for: device,
+        targetWidth: targetWidth,
+        targetHeight: targetHeight,
+        targetFps: targetFps
+      ) else {
+        promise.reject(error: RuntimeError("No supported capture format found for camera."))
+        return
+      }
+
+      activeCapturer.startCapture(with: device, format: selection.format, fps: selection.fps) { error in
+        if let error {
+          promise.reject(error: RuntimeError(error.localizedDescription))
+          return
+        }
+        self.lock.lock()
+        self.currentDevice = device
+        self.currentFacing = device.position == .front ? .front : .back
+        self.currentWidth = selection.width
+        self.currentHeight = selection.height
+        self.currentFps = selection.fps
+        self.lock.unlock()
+        promise.resolve(result: ())
+      }
+    }
+    return promise
+  }
+
+  private func emitMuteChange(muted: Bool) {
+    lock.lock()
+    let listeners = Array(muteListeners.values)
+    lock.unlock()
+    for listener in listeners {
+      listener.callAndForget(muted)
+    }
+  }
+}

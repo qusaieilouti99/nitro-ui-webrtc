@@ -1,0 +1,37 @@
+{
+  "name": "nitro-ui-webrtc-monorepo",
+  "private": true,
+  "workspaces": {
+    "packages": [
+      "packages/*",
+      "apps/*"
+    ],
+    "catalog": {
+      "nitro-core": "1.0.0-alpha.nightly.137.gd4793c40b8b8",
+      "nitrogen": "1.0.0-alpha.nightly.137.gd4793c40b8b8",
+      "nitro-ui-cli": "0.3.0",
+      "nitro-ui-core": "0.3.0",
+      "nitro-ui-glass": "0.3.0",
+      "nitro-ui-navigation": "0.3.0",
+      "nitro-ui-renderer": "0.3.0",
+      "react": "19.3.0",
+      "@types/react": "19.3.0",
+      "typescript": "7.0.2"
+    }
+  },
+  "scripts": {
+    "specs": "bun run --filter './packages/*' --if-present specs",
+    "typecheck": "bun run --filter './packages/*' --filter './apps/*' --if-present typecheck",
+    "test": "bun test packages/nitro-ui-webrtc/test",
+    "prepare:example": "bun run --cwd apps/example prepare",
+    "example:start": "bun run --cwd apps/example start",
+    "example:ios": "bun run --cwd apps/example ios",
+    "example:android": "bun run --cwd apps/example android"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.2",
+    "nitro-core": "catalog:",
+    "nitrogen": "catalog:",
+    "typescript": "catalog:"
+  }
+}

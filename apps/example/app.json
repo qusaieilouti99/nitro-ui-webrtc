@@ -1,0 +1,6 @@
+{
+  "name": "NitroUIWebRTCExample",
+  "modules": [
+    "node_modules/nitro-ui-glass"
+  ]
+}

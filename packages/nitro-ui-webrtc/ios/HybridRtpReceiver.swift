@@ -1,0 +1,48 @@
+internal import Foundation
+internal import NitroModules
+internal import WebRTC
+
+final class HybridRtpReceiver: HybridRtpReceiverSpec {
+  let nativeReceiver: RTCRtpReceiver
+  private weak var peerConnection: RTCPeerConnection?
+
+  init(nativeReceiver: RTCRtpReceiver, peerConnection: RTCPeerConnection?) throws {
+    self.nativeReceiver = nativeReceiver
+    self.peerConnection = peerConnection
+    try super.init()
+  }
+
+  var id: String {
+    return nativeReceiver.receiverId
+  }
+
+  var track: (any HybridMediaStreamTrackSpec)? {
+    guard let nativeTrack = nativeReceiver.track else {
+      return nil
+    }
+    return try? WebRTCConverters.wrapTrack(nativeTrack)
+  }
+
+  func getStats() throws -> any Promise<RTCStatsReport> {
+    let promise = Promise___NitroWebRTC__RTCStatsReport.pending()
+    guard let pc = peerConnection else {
+      promise.reject(error: RuntimeError("PeerConnection is no longer active."))
+      return promise
+    }
+    pc.statistics(for: nativeReceiver) { report in
+      promise.resolve(result: WebRTCConverters.toStatsReport(report))
+    }
+    return promise
+  }
+
+  func setNativeFrameDecryptor(nativePointer: Int64) throws {
+    let selector = NSSelectorFromString("setNativeFrameDecryptorPointer:")
+    if nativeReceiver.responds(to: selector) {
+      _ = nativeReceiver.perform(selector, with: NSNumber(value: nativePointer))
+    } else if nativePointer != 0 {
+      throw RuntimeError(
+        "Native FrameDecryptor attachment requires the Chromium build with ios-frame-cryptor-hooks.patch enabled."
+      )
+    }
+  }
+}

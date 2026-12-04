@@ -1,0 +1,43 @@
+name: Build Chromium WebRTC Engine
+
+on:
+  workflow_dispatch:
+    inputs:
+      chromium_milestone:
+        description: 'Chromium milestone label (e.g. M158)'
+        required: true
+        default: 'M158'
+      chromium_branch:
+        description: 'Upstream WebRTC branch head (e.g. branch-heads/7871)'
+        required: true
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build pure upstream Chromium WebRTC.xcframework
+        run: |
+          chmod +x engine/scripts/build-ios.sh
+          ./engine/scripts/build-ios.sh "${{ inputs.chromium_branch }}" "$PWD/artifacts/ios"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WebRTC-iOS-${{ inputs.chromium_milestone }}
+          path: artifacts/ios/WebRTC.xcframework.zip*
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space for Chromium checkout
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h
+      - name: Build pure upstream Chromium libwebrtc.aar
+        run: |
+          chmod +x engine/scripts/build-android.sh
+          ./engine/scripts/build-android.sh "${{ inputs.chromium_branch }}" "$PWD/artifacts/android"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WebRTC-Android-${{ inputs.chromium_milestone }}
+          path: artifacts/android/libwebrtc.aar*

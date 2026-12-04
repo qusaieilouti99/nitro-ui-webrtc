@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "classes": {
+    "NativeRTCVideoView": {
+      "android": {
+        "implementation": {
+          "className": "HybridNativeRTCVideoView"
+        },
+        "language": "kotlin"
+      },
+      "apple": {
+        "implementation": {
+          "className": "HybridNativeRTCVideoView"
+        },
+        "language": "swift"
+      }
+    }
+  }
+}

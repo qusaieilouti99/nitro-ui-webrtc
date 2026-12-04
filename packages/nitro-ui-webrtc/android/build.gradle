@@ -1,0 +1,6 @@
+dependencies {
+  // Upstream Chromium WebRTC M150 standard org.webrtc.* AAR
+  // (replaceable with our own nitro-ui-webrtc engine Maven artifact).
+  implementation("io.github.webrtc-sdk:android:150.7871.09")
+  implementation("androidx.annotation:annotation:1.9.1")
+}

@@ -1,0 +1,157 @@
+{
+  "version": 2,
+  "classes": {
+    "AudioSession": {
+      "android": {
+        "implementation": {
+          "className": "HybridAudioSession"
+        },
+        "language": "kotlin"
+      },
+      "apple": {
+        "implementation": {
+          "className": "HybridAudioSession"
+        },
+        "language": "swift"
+      }
+    },
+    "AudioTrack": {
+      "android": {
+        "implementation": {
+          "className": "HybridAudioTrack"
+        },
+        "language": "kotlin"
+      },
+      "apple": {
+        "implementation": {
+          "className": "HybridAudioTrack"
+        },
+        "language": "swift"
+      }
+    },
+    "DataChannel": {
+      "android": {
+        "implementation": {
+          "className": "HybridDataChannel"
+        },
+        "language": "kotlin"
+      },
+      "apple": {
+        "implementation": {
+          "className": "HybridDataChannel"
+        },
+        "language": "swift"
+      }
+    },
+    "MediaDevices": {
+      "android": {
+        "implementation": {
+          "className": "HybridMediaDevices"
+        },
+        "language": "kotlin"
+      },
+      "apple": {
+        "implementation": {
+          "className": "HybridMediaDevices"
+        },
+        "language": "swift"
+      }
+    },
+    "MediaStreamTrack": {
+      "android": {
+        "allowInheritance": true,
+        "allowMultipleImplementations": true,
+        "language": "kotlin"
+      },
+      "apple": {
+        "allowInheritance": true,
+        "allowMultipleImplementations": true,
+        "language": "swift"
+      }
+    },
+    "PeerConnection": {
+      "android": {
+        "implementation": {
+          "className": "HybridPeerConnection"
+        },
+        "language": "kotlin"
+      },
+      "apple": {
+        "implementation": {
+          "className": "HybridPeerConnection"
+        },
+        "language": "swift"
+      }
+    },
+    "RtpReceiver": {
+      "android": {
+        "implementation": {
+          "className": "HybridRtpReceiver"
+        },
+        "language": "kotlin"
+      },
+      "apple": {
+        "implementation": {
+          "className": "HybridRtpReceiver"
+        },
+        "language": "swift"
+      }
+    },
+    "RtpSender": {
+      "android": {
+        "implementation": {
+          "className": "HybridRtpSender"
+        },
+        "language": "kotlin"
+      },
+      "apple": {
+        "implementation": {
+          "className": "HybridRtpSender"
+        },
+        "language": "swift"
+      }
+    },
+    "RtpTransceiver": {
+      "android": {
+        "implementation": {
+          "className": "HybridRtpTransceiver"
+        },
+        "language": "kotlin"
+      },
+      "apple": {
+        "implementation": {
+          "className": "HybridRtpTransceiver"
+        },
+        "language": "swift"
+      }
+    },
+    "VideoTrack": {
+      "android": {
+        "implementation": {
+          "className": "HybridVideoTrack"
+        },
+        "language": "kotlin"
+      },
+      "apple": {
+        "implementation": {
+          "className": "HybridVideoTrack"
+        },
+        "language": "swift"
+      }
+    },
+    "WebRTCDebug": {
+      "android": {
+        "implementation": {
+          "className": "HybridWebRTCDebug"
+        },
+        "language": "kotlin"
+      },
+      "apple": {
+        "implementation": {
+          "className": "HybridWebRTCDebug"
+        },
+        "language": "swift"
+      }
+    }
+  }
+}
