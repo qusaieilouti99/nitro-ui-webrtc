@@ -16,17 +16,22 @@ Chromium C++ header coupling for `nitro-ui-webrtc-e2ee` or custom Signal/MLS plu
 from pathlib import Path
 import sys
 
-BRIDGE_COMMON_CPP = r"""
-// --- nitro-ui-webrtc ABI-stable FrameCryptor bridge ---
+BRIDGE_INCLUDES_CPP = r"""// --- nitro-ui-webrtc ABI-stable FrameCryptor bridge includes ---
 #include <cstdint>
 #include <cstring>
+#include <vector>
 #include "api/array_view.h"
-#include "api/crypto/frame_encryptor_interface.h"
 #include "api/crypto/frame_decryptor_interface.h"
+#include "api/crypto/frame_encryptor_interface.h"
 #include "api/make_ref_counted.h"
+#include "api/media_types.h"
+// --- end nitro-ui-webrtc bridge includes ---
+"""
 
+BRIDGE_COMMON_CPP = r"""
+// --- nitro-ui-webrtc ABI-stable FrameCryptor bridge ---
 namespace {
-constexpr uint32_t kNitroFrameCryptorBridgeMagic = 0x4E574331u; // 'NWC1'
+constexpr uint32_t kNitroFrameCryptorBridgeMagic = 0x4E574331u;  // 'NWC1'
 
 struct NitroFrameCryptorBridgeC {
   uint32_t magic;
@@ -54,16 +59,16 @@ struct NitroFrameCryptorBridgeC {
 """
 
 SENDER_BRIDGE_CPP = BRIDGE_COMMON_CPP + r"""
-class NitroBridgeFrameEncryptor : public webrtc::FrameEncryptorInterface {
+class NitroBridgeFrameEncryptor : public ::webrtc::FrameEncryptorInterface {
  public:
   explicit NitroBridgeFrameEncryptor(const NitroFrameCryptorBridgeC* bridge)
       : bridge_(bridge) {}
 
-  int Encrypt(webrtc::MediaType media_type,
+  int Encrypt(::webrtc::MediaType media_type,
               uint32_t ssrc,
-              webrtc::ArrayView<const uint8_t> additional_data,
-              webrtc::ArrayView<const uint8_t> frame,
-              webrtc::ArrayView<uint8_t> encrypted_frame,
+              ::webrtc::ArrayView<const uint8_t> additional_data,
+              ::webrtc::ArrayView<const uint8_t> frame,
+              ::webrtc::ArrayView<uint8_t> encrypted_frame,
               size_t* bytes_written) override {
     if (!bridge_ || !bridge_->encrypt) return -1;
     (void)additional_data;
@@ -78,7 +83,7 @@ class NitroBridgeFrameEncryptor : public webrtc::FrameEncryptorInterface {
         bytes_written);
   }
 
-  size_t GetMaxCiphertextByteSize(webrtc::MediaType media_type,
+  size_t GetMaxCiphertextByteSize(::webrtc::MediaType media_type,
                                   size_t frame_size) override {
     (void)media_type;
     if (!bridge_ || !bridge_->max_ciphertext_byte_size) return frame_size + 64;
@@ -93,16 +98,16 @@ class NitroBridgeFrameEncryptor : public webrtc::FrameEncryptorInterface {
 """
 
 RECEIVER_BRIDGE_CPP = BRIDGE_COMMON_CPP + r"""
-class NitroBridgeFrameDecryptor : public webrtc::FrameDecryptorInterface {
+class NitroBridgeFrameDecryptor : public ::webrtc::FrameDecryptorInterface {
  public:
   explicit NitroBridgeFrameDecryptor(const NitroFrameCryptorBridgeC* bridge)
       : bridge_(bridge) {}
 
-  Result Decrypt(webrtc::MediaType media_type,
+  Result Decrypt(::webrtc::MediaType media_type,
                  const std::vector<uint32_t>& csrcs,
-                 webrtc::ArrayView<const uint8_t> additional_data,
-                 webrtc::ArrayView<const uint8_t> encrypted_frame,
-                 webrtc::ArrayView<uint8_t> frame) override {
+                 ::webrtc::ArrayView<const uint8_t> additional_data,
+                 ::webrtc::ArrayView<const uint8_t> encrypted_frame,
+                 ::webrtc::ArrayView<uint8_t> frame) override {
     (void)csrcs;
     (void)additional_data;
     if (!bridge_ || !bridge_->decrypt) {
@@ -124,7 +129,7 @@ class NitroBridgeFrameDecryptor : public webrtc::FrameDecryptorInterface {
     return Result(Status::kFailedToDecrypt, 0);
   }
 
-  size_t GetMaxPlaintextByteSize(webrtc::MediaType media_type,
+  size_t GetMaxPlaintextByteSize(::webrtc::MediaType media_type,
                                  size_t encrypted_frame_size) override {
     (void)media_type;
     if (!bridge_ || !bridge_->max_plaintext_byte_size) return encrypted_frame_size;
@@ -161,7 +166,7 @@ static void JNI_RtpSender_SetNitroFrameEncryptorBridge(
     JNIEnv* jni,
     jlong j_rtp_sender_pointer,
     jlong j_bridge_pointer) {
-  auto* sender = reinterpret_cast<RtpSenderInterface*>(j_rtp_sender_pointer);
+  auto* sender = reinterpret_cast<::webrtc::RtpSenderInterface*>(j_rtp_sender_pointer);
   if (j_bridge_pointer == 0) {
     sender->SetFrameEncryptor(nullptr);
     return;
@@ -170,10 +175,10 @@ static void JNI_RtpSender_SetNitroFrameEncryptorBridge(
   std::memcpy(&magic, reinterpret_cast<const void*>(j_bridge_pointer), sizeof(magic));
   if (magic == kNitroFrameCryptorBridgeMagic) {
     auto* bridge = reinterpret_cast<const NitroFrameCryptorBridgeC*>(j_bridge_pointer);
-    sender->SetFrameEncryptor(webrtc::make_ref_counted<NitroBridgeFrameEncryptor>(bridge));
+    sender->SetFrameEncryptor(::webrtc::make_ref_counted<NitroBridgeFrameEncryptor>(bridge));
   } else {
-    auto* raw = reinterpret_cast<webrtc::FrameEncryptorInterface*>(j_bridge_pointer);
-    sender->SetFrameEncryptor(webrtc::scoped_refptr<webrtc::FrameEncryptorInterface>(raw));
+    auto* raw = reinterpret_cast<::webrtc::FrameEncryptorInterface*>(j_bridge_pointer);
+    sender->SetFrameEncryptor(::webrtc::scoped_refptr<::webrtc::FrameEncryptorInterface>(raw));
   }
 }
 """
@@ -183,7 +188,7 @@ static void JNI_RtpReceiver_SetNitroFrameDecryptorBridge(
     JNIEnv* jni,
     jlong j_rtp_receiver_pointer,
     jlong j_bridge_pointer) {
-  auto* receiver = reinterpret_cast<RtpReceiverInterface*>(j_rtp_receiver_pointer);
+  auto* receiver = reinterpret_cast<::webrtc::RtpReceiverInterface*>(j_rtp_receiver_pointer);
   if (j_bridge_pointer == 0) {
     receiver->SetFrameDecryptor(nullptr);
     return;
@@ -192,10 +197,10 @@ static void JNI_RtpReceiver_SetNitroFrameDecryptorBridge(
   std::memcpy(&magic, reinterpret_cast<const void*>(j_bridge_pointer), sizeof(magic));
   if (magic == kNitroFrameCryptorBridgeMagic) {
     auto* bridge = reinterpret_cast<const NitroFrameCryptorBridgeC*>(j_bridge_pointer);
-    receiver->SetFrameDecryptor(webrtc::make_ref_counted<NitroBridgeFrameDecryptor>(bridge));
+    receiver->SetFrameDecryptor(::webrtc::make_ref_counted<NitroBridgeFrameDecryptor>(bridge));
   } else {
-    auto* raw = reinterpret_cast<webrtc::FrameDecryptorInterface*>(j_bridge_pointer);
-    receiver->SetFrameDecryptor(webrtc::scoped_refptr<webrtc::FrameDecryptorInterface>(raw));
+    auto* raw = reinterpret_cast<::webrtc::FrameDecryptorInterface*>(j_bridge_pointer);
+    receiver->SetFrameDecryptor(::webrtc::scoped_refptr<::webrtc::FrameDecryptorInterface>(raw));
   }
 }
 """
@@ -218,6 +223,13 @@ def patch_cc(path: Path, marker: str, preamble: str, fn_impl: str) -> None:
     if marker in text:
         print(f"Already patched: {path}")
         return
+    # Always insert #includes at file scope BEFORE `namespace webrtc {` so included
+    # headers never get nested inside `namespace webrtc::webrtc`.
+    webrtc_ns_idx = text.find("namespace webrtc {")
+    if webrtc_ns_idx == -1:
+        raise RuntimeError(f"Could not find namespace webrtc in {path}")
+    text = text[:webrtc_ns_idx] + BRIDGE_INCLUDES_CPP + "\n" + text[webrtc_ns_idx:]
+
     ns_idx = text.find("namespace jni {")
     if ns_idx == -1:
         raise RuntimeError(f"Could not find namespace jni in {path}")
