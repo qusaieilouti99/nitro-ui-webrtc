@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Platform } from 'nitro-ui-core'
 import { WebSocket } from 'nitro-networking'
 import {
+  Keyboard,
   ScrollView,
   ScrollViewContent,
   TapGestureRecognizer,
   Text,
   TextInput,
   View,
+  useKeyboardInset,
   useSafeAreaInsets,
   type TextInputRef,
 } from 'nitro-ui-renderer'
@@ -84,8 +86,9 @@ function deriveKey32(passphrase: string): ArrayBuffer {
   return buf
 }
 
-export function LiveRoomScreen() {
+export function LiveRoomScreen({ embedded = false }: { embedded?: boolean }) {
   const insets = useSafeAreaInsets()
+  const keyboardInset = useKeyboardInset()
   const deviceLabel = Platform.OS === 'ios' ? 'iPhone 15' : 'Galaxy S24 Ultra'
   const gpuEngineLabel = Platform.OS === 'ios' ? 'Metal CoreImage' : 'Native I420 YUV'
 
@@ -151,6 +154,14 @@ export function LiveRoomScreen() {
   const pipTapGestures = useMemo(() => {
     const tap = new TapGestureRecognizer()
     tap.onTap = () => setSwapViews((prev) => !prev)
+    return [tap]
+  }, [])
+
+  const stageTapGestures = useMemo(() => {
+    const tap = new TapGestureRecognizer()
+    tap.onTap = () => {
+      Keyboard.dismiss({ animated: true }).catch(() => {})
+    }
     return [tap]
   }, [])
 
@@ -566,6 +577,7 @@ export function LiveRoomScreen() {
         setDraftMessage('')
         messageInputRef.current?.setText('')
       }
+      Keyboard.dismiss({ animated: true }).catch(() => {})
     },
     [appendChatLog, deviceLabel, draftMessage, keyEpoch, refreshCryptorStats]
   )
@@ -673,8 +685,8 @@ export function LiveRoomScreen() {
     <ScrollView layout={{ flex: 1 }} style={{ background: THEME.bg }}>
       <ScrollViewContent
         layout={{
-          paddingTop: insets.top + 12,
-          paddingBottom: insets.bottom + 36,
+          paddingTop: embedded ? 6 : insets.top + 12,
+          paddingBottom: insets.bottom + 36 + keyboardInset,
           paddingHorizontal: 14,
           gap: 12,
         }}
@@ -699,10 +711,14 @@ export function LiveRoomScreen() {
         </Text>
 
         {/* Cinematic Remote + Swappable Floating PiP Video Stage */}
-        <View style={{ background: THEME.border, cornerRadius: 22 }} layout={{ padding: 1 }}>
+        <View
+          style={{ background: THEME.border, cornerRadius: 22 }}
+          layout={{ padding: 1 }}
+          gestureRecognizers={stageTapGestures}
+        >
           <View
             style={{ background: 0x0e1018ff, cornerRadius: 21 }}
-            layout={{ height: 390, width: '100%', overflow: 'hidden', position: 'relative' }}
+            layout={{ height: 370, width: '100%', overflow: 'hidden', position: 'relative' }}
           >
             <RTCVideoView
               ref={remoteViewRef}
@@ -852,95 +868,38 @@ export function LiveRoomScreen() {
           </View>
         </View>
 
-        {/* Room Join / Leave + Room Switcher + Live Mic Level */}
-        <SectionCard
-          title="Call & Camera Controls"
-          subtitle="Hardware camera, audio routing, zoom, PiP & frame snapshots"
-          rightBadge={isSpeaker ? 'SPEAKER' : 'EARPIECE'}
-          rightBadgeColor={THEME.cyan}
-        >
-          <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            {roomState === 'idle' ? (
-              <ActionButton label="Join Live Room" tone="primary" onPress={() => void joinRoom()} />
-            ) : (
-              <ActionButton label="Leave Room" tone="danger" onPress={leaveRoom} />
-            )}
-            <ActionButton compact label="Flip Cam" onPress={flipCamera} />
-            <ActionButton
-              compact
-              label={isMicOn ? 'Mic: ON' : 'Mic: OFF'}
-              tone={isMicOn ? 'neutral' : 'danger'}
-              onPress={toggleMic}
-            />
-            <ActionButton
-              compact
-              label={isCamOn ? 'Cam: ON' : 'Cam: OFF'}
-              tone={isCamOn ? 'neutral' : 'danger'}
-              onPress={toggleCam}
-            />
-            <ActionButton compact label={isSpeaker ? 'Speaker' : 'Earpiece'} onPress={toggleSpeaker} />
-            <ActionButton
-              compact
-              label={isTorchOn ? 'Torch: ON' : 'Torch'}
-              tone={isTorchOn ? 'warning' : 'neutral'}
-              onPress={toggleTorch}
-            />
-            <ActionButton
-              compact
-              label={`Fit: ${fit}`}
-              onPress={() => setFit((f) => (f === 'cover' ? 'contain' : 'cover'))}
-            />
-            <ActionButton compact label="PiP" onPress={triggerPiP} />
-            <ActionButton compact label="Snapshot" onPress={takeSnapshot} />
-          </View>
-
-          <AudioLevelMeter level={micLevel.level} active={isMicOn && localAudioTrack !== undefined} />
-
-          {/* Zoom + Room Presets */}
-          <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-            <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Text fontSize={11} color={THEME.textMuted}>
-                Zoom:
-              </Text>
-              {ZOOM_PRESETS.map((z) => (
-                <ActionButton
-                  key={z}
-                  compact
-                  label={`${z.toFixed(1)}×`}
-                  tone={zoomFactor === z ? 'primary' : 'neutral'}
-                  onPress={() => applyZoom(z)}
-                />
-              ))}
-            </View>
-            {roomState === 'idle' ? (
-              <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <Text fontSize={11} color={THEME.textMuted}>
-                  Room:
-                </Text>
-                {ROOMS.map((r) => (
-                  <ActionButton
-                    key={r}
-                    compact
-                    label={r}
-                    tone={roomName === r ? 'primary' : 'neutral'}
-                    onPress={() => setRoomName(r)}
-                  />
-                ))}
-              </View>
-            ) : null}
-          </View>
-
-          {snapshotInfo !== undefined ? (
-            <Text fontSize={11} color={THEME.cyan}>
-              {snapshotInfo}
-            </Text>
-          ) : null}
-        </SectionCard>
+        {/* Primary Call Action Bar — Hero controls right below the video stage */}
+        <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          {roomState === 'idle' ? (
+            <ActionButton label="Join Live Room" tone="primary" onPress={() => void joinRoom()} />
+          ) : (
+            <ActionButton label="Leave" tone="danger" onPress={leaveRoom} />
+          )}
+          <ActionButton
+            compact
+            label={e2eeEnabled ? 'E2EE: ON' : 'E2EE: OFF'}
+            tone={e2eeEnabled ? 'success' : 'warning'}
+            onPress={toggleE2ee}
+          />
+          <ActionButton compact label="Flip" onPress={flipCamera} />
+          <ActionButton
+            compact
+            label={isMicOn ? 'Mic' : 'Muted'}
+            tone={isMicOn ? 'neutral' : 'danger'}
+            onPress={toggleMic}
+          />
+          <ActionButton
+            compact
+            label={isCamOn ? 'Cam' : 'Cam Off'}
+            tone={isCamOn ? 'neutral' : 'danger'}
+            onPress={toggleCam}
+          />
+        </View>
 
         {/* Pre-Encode GPU Video Filters */}
         <SectionCard
           title="Pre-Encode Video Processors"
-          subtitle="Applied before Chromium encodes — remote peer sees the filtered stream live"
+          subtitle="Runs off the UI thread before Chromium encodes — remote phone sees filters live"
           rightBadge={gpuEngineLabel}
           rightBadgeColor={THEME.purple}
         >
@@ -985,8 +944,8 @@ export function LiveRoomScreen() {
             />
           </View>
 
-          {/* Custom message input + quick send */}
-          <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          {/* Custom message input + Send + Keyboard Dismiss ("Done") */}
+          <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
             <View
               style={{ background: THEME.cardAlt, cornerRadius: 12 }}
               layout={{ flex: 1, paddingHorizontal: 12, paddingVertical: 8 }}
@@ -999,6 +958,16 @@ export function LiveRoomScreen() {
               />
             </View>
             <ActionButton compact label="Send" tone="primary" onPress={() => sendMessage()} />
+            {keyboardInset > 0 ? (
+              <ActionButton
+                compact
+                label="Done"
+                tone="neutral"
+                onPress={() => {
+                  Keyboard.dismiss({ animated: true }).catch(() => {})
+                }}
+              />
+            ) : null}
           </View>
 
           <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
@@ -1069,6 +1038,73 @@ export function LiveRoomScreen() {
               ))}
             </View>
           )}
+        </SectionCard>
+
+        {/* Secondary Hardware Controls + Live Mic Level */}
+        <SectionCard
+          title="Camera, Audio & Room"
+          subtitle="Speaker/earpiece, torch, zoom, native PiP, PNG snapshots & rooms"
+          rightBadge={isSpeaker ? 'SPEAKER' : 'EARPIECE'}
+          rightBadgeColor={THEME.cyan}
+        >
+          <AudioLevelMeter level={micLevel.level} active={isMicOn && localAudioTrack !== undefined} />
+
+          <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            <ActionButton compact label={isSpeaker ? 'Speaker' : 'Earpiece'} onPress={toggleSpeaker} />
+            <ActionButton
+              compact
+              label={isTorchOn ? 'Torch: ON' : 'Torch'}
+              tone={isTorchOn ? 'warning' : 'neutral'}
+              onPress={toggleTorch}
+            />
+            <ActionButton
+              compact
+              label={`Fit: ${fit}`}
+              onPress={() => setFit((f) => (f === 'cover' ? 'contain' : 'cover'))}
+            />
+            <ActionButton compact label="PiP" onPress={triggerPiP} />
+            <ActionButton compact label="Snapshot" onPress={takeSnapshot} />
+          </View>
+
+          {/* Zoom + Room Presets */}
+          <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+            <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text fontSize={11} color={THEME.textMuted}>
+                Zoom:
+              </Text>
+              {ZOOM_PRESETS.map((z) => (
+                <ActionButton
+                  key={z}
+                  compact
+                  label={`${z.toFixed(1)}×`}
+                  tone={zoomFactor === z ? 'primary' : 'neutral'}
+                  onPress={() => applyZoom(z)}
+                />
+              ))}
+            </View>
+            {roomState === 'idle' ? (
+              <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Text fontSize={11} color={THEME.textMuted}>
+                  Room:
+                </Text>
+                {ROOMS.map((r) => (
+                  <ActionButton
+                    key={r}
+                    compact
+                    label={r}
+                    tone={roomName === r ? 'primary' : 'neutral'}
+                    onPress={() => setRoomName(r)}
+                  />
+                ))}
+              </View>
+            ) : null}
+          </View>
+
+          {snapshotInfo !== undefined ? (
+            <Text fontSize={11} color={THEME.cyan}>
+              {snapshotInfo}
+            </Text>
+          ) : null}
         </SectionCard>
 
         {/* Live WebRTC Telemetry KPIs */}

@@ -4,6 +4,27 @@
   "description": "Shared C++20 End-to-End Encryption (SFrame + AES-256-GCM + HKDF-SHA256 key ratcheting) for nitro-ui-webrtc",
   "license": "MIT",
   "type": "module",
+  "homepage": "https://github.com/qusaieilouti99/nitro-ui-webrtc#readme",
+  "bugs": {
+    "url": "https://github.com/qusaieilouti99/nitro-ui-webrtc/issues"
+  },
+  "keywords": [
+    "nitro-ui",
+    "webrtc",
+    "e2ee",
+    "sframe",
+    "aes-256-gcm",
+    "hkdf",
+    "cpp20"
+  ],
+  "files": [
+    "src",
+    "cpp",
+    "android",
+    "nitrogen/generated",
+    "Package.swift",
+    "nitro.json"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/qusaieilouti99/nitro-ui-webrtc.git",

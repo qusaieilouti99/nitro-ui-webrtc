@@ -33,7 +33,7 @@ const LOOPBACK_FILTERS: readonly VideoFilterType[] = [
   'invert',
 ]
 
-export function LoopbackCallScreen() {
+export function LoopbackCallScreen({ embedded = false }: { embedded?: boolean }) {
   const insets = useSafeAreaInsets()
   const {
     audioTrack,
@@ -165,7 +165,7 @@ export function LoopbackCallScreen() {
     <ScrollView layout={{ flex: 1 }} style={{ background: THEME.bg }}>
       <ScrollViewContent
         layout={{
-          paddingTop: insets.top + 12,
+          paddingTop: embedded ? 6 : insets.top + 12,
           paddingBottom: insets.bottom + 36,
           paddingHorizontal: 14,
           gap: 12,

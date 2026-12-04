@@ -19,7 +19,7 @@ interface CryptoSuiteReport {
   assertions: AssertionRow[]
 }
 
-export function E2EEScreenLabScreen() {
+export function E2EEScreenLabScreen({ embedded = false }: { embedded?: boolean }) {
   const insets = useSafeAreaInsets()
   const [report, setReport] = useState<CryptoSuiteReport | undefined>(undefined)
   const [errorMsg, setErrorMsg] = useState<string | undefined>(undefined)
@@ -132,7 +132,7 @@ export function E2EEScreenLabScreen() {
     <ScrollView layout={{ flex: 1 }} style={{ background: THEME.bg }}>
       <ScrollViewContent
         layout={{
-          paddingTop: insets.top + 12,
+          paddingTop: embedded ? 6 : insets.top + 12,
           paddingBottom: insets.bottom + 36,
           paddingHorizontal: 14,
           gap: 12,

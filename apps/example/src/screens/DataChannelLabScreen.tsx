@@ -19,7 +19,7 @@ interface BenchmarkSummary {
   textEcho: string
 }
 
-export function DataChannelLabScreen() {
+export function DataChannelLabScreen({ embedded = false }: { embedded?: boolean }) {
   const insets = useSafeAreaInsets()
   const [selectedPresetIdx, setSelectedPresetIdx] = useState(1)
   const [running, setRunning] = useState(false)
@@ -134,7 +134,7 @@ export function DataChannelLabScreen() {
     <ScrollView layout={{ flex: 1 }} style={{ background: THEME.bg }}>
       <ScrollViewContent
         layout={{
-          paddingTop: insets.top + 12,
+          paddingTop: embedded ? 6 : insets.top + 12,
           paddingBottom: insets.bottom + 36,
           paddingHorizontal: 14,
           gap: 12,

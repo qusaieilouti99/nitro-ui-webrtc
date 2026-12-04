@@ -1,12 +1,11 @@
 import { Platform } from 'nitro-ui-core'
 import { createBottomTabNavigator, NavigationContainer } from 'nitro-ui-navigation'
-import exploreIcon from './assets/icons/explore.svg'
-import homeIcon from './assets/icons/home.svg'
+import diagnosticsIcon from './assets/icons/diagnostics.svg'
+import shieldLabIcon from './assets/icons/shield-lab.svg'
+import videoCallIcon from './assets/icons/video-call.svg'
 import { AudioDiagnosticsScreen } from './screens/AudioDiagnosticsScreen'
-import { DataChannelLabScreen } from './screens/DataChannelLabScreen'
-import { E2EEScreenLabScreen } from './screens/E2EEScreenLabScreen'
-import { LiveRoomScreen } from './screens/LiveRoomScreen'
-import { LoopbackCallScreen } from './screens/LoopbackCallScreen'
+import { CallHubScreen } from './screens/CallHubScreen'
+import { LabsScreen } from './screens/LabsScreen'
 
 const Tab = createBottomTabNavigator()
 
@@ -15,42 +14,22 @@ export function App() {
     <NavigationContainer>
       <Tab.Navigator>
         <Tab.Screen
-          name="Live Room"
-          component={LiveRoomScreen}
-          options={{
-            tabBarIcon: Platform.select({
-              ios: { sfSymbol: 'person.2.wave.2.fill' },
-              android: homeIcon,
-            }),
-          }}
-        />
-        <Tab.Screen
-          name="Loopback"
-          component={LoopbackCallScreen}
+          name="Live Call"
+          component={CallHubScreen}
           options={{
             tabBarIcon: Platform.select({
               ios: { sfSymbol: 'video.fill' },
-              android: exploreIcon,
+              android: videoCallIcon,
             }),
           }}
         />
         <Tab.Screen
-          name="DataChannel"
-          component={DataChannelLabScreen}
-          options={{
-            tabBarIcon: Platform.select({
-              ios: { sfSymbol: 'bolt.horizontal.fill' },
-              android: exploreIcon,
-            }),
-          }}
-        />
-        <Tab.Screen
-          name="E2EE"
-          component={E2EEScreenLabScreen}
+          name="Labs"
+          component={LabsScreen}
           options={{
             tabBarIcon: Platform.select({
               ios: { sfSymbol: 'lock.shield.fill' },
-              android: exploreIcon,
+              android: shieldLabIcon,
             }),
           }}
         />
@@ -60,7 +39,7 @@ export function App() {
           options={{
             tabBarIcon: Platform.select({
               ios: { sfSymbol: 'waveform.path.ecg' },
-              android: exploreIcon,
+              android: diagnosticsIcon,
             }),
           }}
         />

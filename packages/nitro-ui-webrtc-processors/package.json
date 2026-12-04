@@ -4,6 +4,27 @@
   "description": "Real-time Metal GPU (iOS) and YUV (Android) video frame processors for nitro-ui-webrtc",
   "license": "MIT",
   "type": "module",
+  "homepage": "https://github.com/qusaieilouti99/nitro-ui-webrtc#readme",
+  "bugs": {
+    "url": "https://github.com/qusaieilouti99/nitro-ui-webrtc/issues"
+  },
+  "keywords": [
+    "nitro-ui",
+    "webrtc",
+    "video-processors",
+    "metal",
+    "coreimage",
+    "yuv",
+    "filters"
+  ],
+  "files": [
+    "src",
+    "ios",
+    "android",
+    "nitrogen/generated",
+    "Package.swift",
+    "nitro.json"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/qusaieilouti99/nitro-ui-webrtc.git",

@@ -52,12 +52,20 @@ final class HybridAudioSession: HybridAudioSessionSpec {
 
   static func setActive(active: Bool) throws -> any Promise<Void> {
     return Promise_void.parallel(WebRTCEngine.shared.audioQueue) {
+      let avSession = AVAudioSession.sharedInstance()
       let rtcSession = RTCAudioSession.sharedInstance()
       rtcSession.lockForConfiguration()
       defer { rtcSession.unlockForConfiguration() }
-      try AVAudioSession.sharedInstance().setActive(active)
       if rtcSession.useManualAudio {
+        // CallKit owns AVAudioSession activation — hand off cleanly to Chromium's RTCAudioSession.
+        if active {
+          rtcSession.audioSessionDidActivate(avSession)
+        } else {
+          rtcSession.audioSessionDidDeactivate(avSession)
+        }
         rtcSession.isAudioEnabled = active
+      } else {
+        try avSession.setActive(active)
       }
     }
   }

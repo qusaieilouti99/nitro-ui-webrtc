@@ -4,6 +4,29 @@
   "description": "High-performance, Chromium-synced WebRTC for NitroUI powered by Nitro v1",
   "license": "MIT",
   "type": "module",
+  "homepage": "https://github.com/qusaieilouti99/nitro-ui-webrtc#readme",
+  "bugs": {
+    "url": "https://github.com/qusaieilouti99/nitro-ui-webrtc/issues"
+  },
+  "keywords": [
+    "nitro-ui",
+    "nitro",
+    "webrtc",
+    "chromium",
+    "video-call",
+    "voice-ai",
+    "ios",
+    "android"
+  ],
+  "files": [
+    "src",
+    "ios",
+    "android",
+    "nitrogen/generated",
+    "Package.swift",
+    "nitro.json",
+    "README.md"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/qusaieilouti99/nitro-ui-webrtc.git",
