@@ -2,13 +2,33 @@ import { useCallback, useState } from 'react'
 import { ScrollView, ScrollViewContent, Text, View, useSafeAreaInsets } from 'nitro-ui-renderer'
 import { PeerConnection } from 'nitro-ui-webrtc'
 import { ActionButton } from '../components/ActionButton'
+import { MetricTile, ScreenHeader, SectionCard, THEME } from '../components/DesignSystem'
+
+const PAYLOAD_PRESETS = [
+  { label: '256 KB', chunks: 16 },
+  { label: '1 MB', chunks: 64 },
+  { label: '4 MB', chunks: 256 },
+] as const
+
+interface BenchmarkSummary {
+  sizeLabel: string
+  mbPerSec: number
+  endToEndMs: number
+  enqueueMs: number
+  integrityPass: boolean
+  textEcho: string
+}
 
 export function DataChannelLabScreen() {
   const insets = useSafeAreaInsets()
+  const [selectedPresetIdx, setSelectedPresetIdx] = useState(1)
   const [running, setRunning] = useState(false)
+  const [summary, setSummary] = useState<BenchmarkSummary | undefined>(undefined)
   const [results, setResults] = useState<string[]>([
-    'Tap "Run 1 MB Binary Benchmark" to verify zero-copy ArrayBuffer SCTP transport.',
+    'Choose a payload size and run the zero-copy SCTP ArrayBuffer benchmark.',
   ])
+
+  const preset = PAYLOAD_PRESETS[selectedPresetIdx]
 
   const appendLog = useCallback((line: string) => {
     setResults((prev) => [...prev, line])
@@ -17,7 +37,7 @@ export function DataChannelLabScreen() {
   const runBenchmark = useCallback(async () => {
     if (running) return
     setRunning(true)
-    setResults(['Starting local SCTP DataChannel benchmark (no Base64)...'])
+    setResults([`Starting ${preset.label} zero-copy SCTP DataChannel benchmark (no Base64)…`])
 
     const pc1 = new PeerConnection({})
     const pc2 = new PeerConnection({})
@@ -30,14 +50,14 @@ export function DataChannelLabScreen() {
         if (c !== undefined) pc1.addIceCandidate(c).catch(() => {})
       })
 
-      const totalChunks = 64
-      const chunkBytes = 16 * 1024 // 16 KB x 64 = 1 MB
+      const totalChunks = preset.chunks
+      const chunkBytes = 16 * 1024
       let receivedBytes = 0
       let receivedText = ''
       let checksumOk = true
 
       const done = new Promise<number>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error('Benchmark timed out after 10s')), 10000)
+        const timeout = setTimeout(() => reject(new Error('Benchmark timed out after 15s')), 15000)
         const startedAt = performance.now()
 
         pc2.addOnDataChannelListener((remoteChannel) => {
@@ -73,7 +93,7 @@ export function DataChannelLabScreen() {
       await pc1.setRemoteDescription(answer)
 
       await opened
-      appendLog('SCTP channel open — sending text handshake + 1.00 MB raw ArrayBuffers...')
+      appendLog(`SCTP channel open — streaming ${totalChunks} × 16 KB raw ArrayBuffers…`)
 
       senderChannel.sendText('hello-nitro-ui-webrtc')
       const startSend = performance.now()
@@ -87,11 +107,20 @@ export function DataChannelLabScreen() {
 
       const elapsedMs = await done
       const sendMs = performance.now() - startSend
-      const mbPerSec = (receivedBytes / (1024 * 1024)) / (elapsedMs / 1000)
+      const mbPerSec = (receivedBytes / (1024 * 1024)) / Math.max(0.001, elapsedMs / 1000)
+
+      setSummary({
+        sizeLabel: preset.label,
+        mbPerSec,
+        endToEndMs: elapsedMs,
+        enqueueMs: sendMs,
+        integrityPass: checksumOk,
+        textEcho: receivedText,
+      })
 
       appendLog(`Text echo: "${receivedText}"`)
-      appendLog(`Received: ${(receivedBytes / (1024 * 1024)).toFixed(2)} MB | Integrity: ${checksumOk ? 'PASS' : 'FAIL'}`)
-      appendLog(`End-to-end: ${elapsedMs.toFixed(1)} ms (Enqueue: ${sendMs.toFixed(1)} ms) → ${mbPerSec.toFixed(2)} MB/s`)
+      appendLog(`Transferred: ${(receivedBytes / (1024 * 1024)).toFixed(2)} MB | Integrity: ${checksumOk ? 'PASS' : 'FAIL'}`)
+      appendLog(`End-to-end: ${elapsedMs.toFixed(1)} ms | JS Enqueue: ${sendMs.toFixed(1)} ms → ${mbPerSec.toFixed(2)} MB/s`)
     } catch (err) {
       appendLog(`Error: ${err instanceof Error ? err.message : String(err)}`)
     } finally {
@@ -99,40 +128,80 @@ export function DataChannelLabScreen() {
       pc2.close()
       setRunning(false)
     }
-  }, [running, appendLog])
+  }, [running, preset, appendLog])
 
   return (
-    <ScrollView layout={{ flex: 1 }} style={{ background: 0x0b0b0fff }}>
+    <ScrollView layout={{ flex: 1 }} style={{ background: THEME.bg }}>
       <ScrollViewContent
         layout={{
-          paddingTop: insets.top + 16,
-          paddingBottom: insets.bottom + 32,
-          paddingHorizontal: 16,
-          gap: 14,
+          paddingTop: insets.top + 12,
+          paddingBottom: insets.bottom + 36,
+          paddingHorizontal: 14,
+          gap: 12,
         }}
       >
-        <Text fontSize={24} color="white">
-          Zero-Copy DataChannel Lab
-        </Text>
-        <Text fontSize={13} color={0x9e9ea7ff}>
-          Streams native `ArrayBuffer` payloads directly through Nitro v1 into Chromium SCTP without Base64 encoding.
-        </Text>
-
-        <ActionButton
-          label={running ? 'Running Benchmark...' : 'Run 1 MB Binary Benchmark'}
-          tone="primary"
-          onPress={() => {
-            runBenchmark().catch(() => {})
-          }}
+        <ScreenHeader
+          title="DataChannel Lab"
+          subtitle="Zero-copy ArrayBuffer over Chromium SCTP (zero Base64)"
+          badge={summary ? (summary.integrityPass ? 'PASS' : 'FAIL') : 'SCTP'}
+          badgeColor={summary ? (summary.integrityPass ? THEME.green : THEME.red) : THEME.cyan}
         />
 
-        <View style={{ background: 0x16161dff, cornerRadius: 16 }} layout={{ padding: 14, gap: 8 }}>
+        <SectionCard
+          title="Payload Benchmark"
+          subtitle="Includes full DTLS + ICE + SCTP handshake and per-chunk checksum verification"
+        >
+          <View layout={{ flexDirection: 'row', gap: 8 }}>
+            {PAYLOAD_PRESETS.map((p, idx) => (
+              <ActionButton
+                key={p.label}
+                compact
+                label={p.label}
+                tone={selectedPresetIdx === idx ? 'primary' : 'neutral'}
+                onPress={() => setSelectedPresetIdx(idx)}
+              />
+            ))}
+          </View>
+          <ActionButton
+            label={running ? `Streaming ${preset.label}…` : `Run ${preset.label} Binary Benchmark`}
+            tone="primary"
+            onPress={() => {
+              runBenchmark().catch(() => {})
+            }}
+          />
+        </SectionCard>
+
+        {summary !== undefined ? (
+          <View layout={{ flexDirection: 'row', gap: 8 }}>
+            <MetricTile
+              label="THROUGHPUT"
+              value={`${summary.mbPerSec.toFixed(2)} MB/s`}
+              accent={THEME.green}
+            />
+            <MetricTile
+              label="END-TO-END"
+              value={`${summary.endToEndMs.toFixed(0)} ms`}
+              accent={THEME.cyan}
+            />
+            <MetricTile
+              label="ENQUEUE"
+              value={`${summary.enqueueMs.toFixed(1)} ms`}
+            />
+            <MetricTile
+              label="CHECKSUM"
+              value={summary.integrityPass ? 'PASS' : 'FAIL'}
+              accent={summary.integrityPass ? THEME.green : THEME.red}
+            />
+          </View>
+        ) : null}
+
+        <SectionCard title="Benchmark Log">
           {results.map((line, index) => (
-            <Text key={index} fontSize={12} color={0xd4d4dfff}>
+            <Text key={index} fontSize={12} color={THEME.textSecondary}>
               {line}
             </Text>
           ))}
-        </View>
+        </SectionCard>
       </ScrollViewContent>
     </ScrollView>
   )

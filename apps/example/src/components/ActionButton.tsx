@@ -5,7 +5,7 @@ import { TapGestureRecognizer, Text } from 'nitro-ui-renderer'
 interface ActionButtonProps {
   label: string
   onPress: () => void
-  tone?: 'primary' | 'danger' | 'success' | 'neutral'
+  tone?: 'primary' | 'danger' | 'success' | 'warning' | 'neutral'
   compact?: boolean
 }
 
@@ -23,39 +23,43 @@ export function ActionButton({
 
   const fallbackBg =
     tone === 'primary'
-      ? 0x0a84ffff
+      ? 0x2563ebff
       : tone === 'danger'
-        ? 0xff453aff
+        ? 0xdc2626ff
         : tone === 'success'
-          ? 0x30d158ff
-          : 0x3a3a3cff
+          ? 0x16a34aff
+          : tone === 'warning'
+            ? 0xd97706ff
+            : 0x25293aff
 
   const tintColor =
     tone === 'primary'
-      ? 0x0a84ff88
+      ? 0x2563eb88
       : tone === 'danger'
-        ? 0xff453a88
+        ? 0xdc262688
         : tone === 'success'
-          ? 0x30d15888
-          : undefined
+          ? 0x16a34a88
+          : tone === 'warning'
+            ? 0xd9770688
+            : undefined
 
   return (
     <LiquidGlassView
       interactive
       tintColor={tintColor}
       style={{
-        cornerRadius: compact ? 12 : 16,
+        cornerRadius: compact ? 12 : 14,
         background: isLiquidGlassSupported ? undefined : fallbackBg,
       }}
       layout={{
         paddingVertical: compact ? 7 : 10,
-        paddingHorizontal: compact ? 10 : 14,
+        paddingHorizontal: compact ? 11 : 15,
         alignItems: 'center',
         justifyContent: 'center',
       }}
       gestureRecognizers={gestures}
     >
-      <Text fontSize={compact ? 12 : 14} color="white">
+      <Text fontSize={compact ? 12 : 13} color="white">
         {label}
       </Text>
     </LiquidGlassView>

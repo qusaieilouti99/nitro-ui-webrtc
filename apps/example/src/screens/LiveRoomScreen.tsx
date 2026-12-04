@@ -1,12 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Platform } from 'nitro-ui-core'
 import { WebSocket } from 'nitro-networking'
-import { ScrollView, ScrollViewContent, Text, View, useSafeAreaInsets } from 'nitro-ui-renderer'
+import {
+  ScrollView,
+  ScrollViewContent,
+  TapGestureRecognizer,
+  Text,
+  TextInput,
+  View,
+  useSafeAreaInsets,
+  type TextInputRef,
+} from 'nitro-ui-renderer'
 import {
   AudioSession,
   MediaDevices,
   PeerConnection,
   RTCVideoView,
+  useAudioLevel,
   useConnectionStats,
   usePeerConnectionState,
   type AudioTrack,
@@ -27,10 +37,19 @@ import {
 } from 'nitro-ui-webrtc-e2ee'
 import { VideoProcessor, type VideoFilterType } from 'nitro-ui-webrtc-processors'
 import { ActionButton } from '../components/ActionButton'
+import {
+  AudioLevelMeter,
+  MetricTile,
+  ScreenHeader,
+  SectionCard,
+  StatusPill,
+  THEME,
+} from '../components/DesignSystem'
 
 const LAN_SIGNALING_URL = 'ws://192.168.100.38:9090'
 const USB_SIGNALING_URL = 'ws://127.0.0.1:9090'
-const ROOM_NAME = 'demo'
+const ROOMS = ['demo', 'studio', 'e2ee'] as const
+const ZOOM_PRESETS = [1.0, 1.5, 2.0, 3.0] as const
 const PARTICIPANT_KEY_ID = 'room-demo'
 const VALID_PASSPHRASE = 'nitro-ui-webrtc-e2ee-room-demo-2026'
 const WRONG_PASSPHRASE = 'wrong-key-for-tamper-verification!!'
@@ -68,15 +87,17 @@ function deriveKey32(passphrase: string): ArrayBuffer {
 export function LiveRoomScreen() {
   const insets = useSafeAreaInsets()
   const deviceLabel = Platform.OS === 'ios' ? 'iPhone 15' : 'Galaxy S24 Ultra'
+  const gpuEngineLabel = Platform.OS === 'ios' ? 'Metal CoreImage' : 'Native I420 YUV'
 
+  const [roomName, setRoomName] = useState<string>('demo')
   const [useUsbTunnel, setUseUsbTunnel] = useState(false)
   const signalingUrl = useUsbTunnel ? USB_SIGNALING_URL : LAN_SIGNALING_URL
 
   const [roomState, setRoomState] = useState<'idle' | 'joining' | 'waiting' | 'connected'>('idle')
   const [role, setRole] = useState<string>('—')
-  const [remoteName, setRemoteName] = useState<string>('Waiting for peer…')
+  const [remoteName, setRemoteName] = useState<string>('Waiting for peer')
   const [statusLog, setStatusLog] = useState<string>(
-    `Ready (${deviceLabel}). Tap "Join Live Room" on both phones.`
+    `Tap "Join Live Room" on both devices to start a direct peer-to-peer call.`
   )
 
   const [localVideoTrack, setLocalVideoTrack] = useState<VideoTrack | undefined>(undefined)
@@ -88,7 +109,9 @@ export function LiveRoomScreen() {
   const [isCamOn, setIsCamOn] = useState(true)
   const [isSpeaker, setIsSpeaker] = useState(true)
   const [isTorchOn, setIsTorchOn] = useState(false)
+  const [zoomFactor, setZoomFactor] = useState<number>(1.0)
   const [fit, setFit] = useState<VideoFit>('cover')
+  const [swapViews, setSwapViews] = useState(false)
   const [activeFilter, setActiveFilter] = useState<VideoFilterType>('none')
   const [remoteDims, setRemoteDims] = useState<VideoDimensions | undefined>(undefined)
   const [firstFrameMs, setFirstFrameMs] = useState<number | undefined>(undefined)
@@ -100,6 +123,7 @@ export function LiveRoomScreen() {
   const [keyEpoch, setKeyEpoch] = useState(0)
   const [remoteE2eeBanner, setRemoteE2eeBanner] = useState<string>('Unknown')
   const [dcReady, setDcReady] = useState(false)
+  const [draftMessage, setDraftMessage] = useState('')
   const [chatLog, setChatLog] = useState<ChatLogItem[]>([])
   const [cryptorStats, setCryptorStats] = useState<FrameCryptorStats | undefined>(undefined)
 
@@ -112,6 +136,7 @@ export function LiveRoomScreen() {
   const encryptedDcRef = useRef<EncryptedDataChannel | undefined>(undefined)
   const rawDcRef = useRef<DataChannel | undefined>(undefined)
   const remoteViewRef = useRef<NativeRTCVideoView | null>(null)
+  const messageInputRef = useRef<TextInputRef | null>(null)
   const pendingIceRef = useRef<IceCandidate[]>([])
   const hasRemoteDescRef = useRef(false)
   const e2eeEnabledRef = useRef(true)
@@ -121,6 +146,13 @@ export function LiveRoomScreen() {
 
   const peerSnapshot = usePeerConnectionState(pc)
   const stats = useConnectionStats(pc, 1000)
+  const micLevel = useAudioLevel(localAudioTrack)
+
+  const pipTapGestures = useMemo(() => {
+    const tap = new TapGestureRecognizer()
+    tap.onTap = () => setSwapViews((prev) => !prev)
+    return [tap]
+  }, [])
 
   const appendChatLog = useCallback((entry: Omit<ChatLogItem, 'id'>) => {
     const item: ChatLogItem = { ...entry, id: logSeqRef.current++ }
@@ -198,11 +230,13 @@ export function LiveRoomScreen() {
     setLocalVideoTrack(undefined)
     setLocalAudioTrack(undefined)
     setActiveFilter('none')
+    setZoomFactor(1.0)
+    setSwapViews(false)
     setRoomState('idle')
     setRole('—')
-    setRemoteName('Waiting for peer…')
+    setRemoteName('Waiting for peer')
     setRemoteE2eeBanner('Unknown')
-    setStatusLog('Left room and released camera, microphone, and PeerConnection.')
+    setStatusLog('Left room — camera, mic, and PeerConnection cleanly disposed.')
   }, [sendSignal, teardownPeer])
 
   useEffect(() => {
@@ -231,7 +265,7 @@ export function LiveRoomScreen() {
       dc.addOnStateChangeListener((state) => {
         if (state === 'open') {
           setDcReady(true)
-          setStatusLog('2-Phone WebRTC Video + E2EE DataChannel connected!')
+          setStatusLog('Connected! Streaming live video, audio, and E2EE DataChannel.')
         } else if (state === 'closed' || state === 'closing') {
           setDcReady(false)
         }
@@ -242,7 +276,7 @@ export function LiveRoomScreen() {
           appendChatLog({
             direction: 'rx',
             badge: 'RX AES-256-GCM VERIFIED',
-            badgeColor: 0x30d158ff,
+            badgeColor: THEME.green,
             text: evt.text ?? '',
             wireHexPreview: evt.wireHexPreview,
             wireBytes: evt.wireBytes,
@@ -251,7 +285,7 @@ export function LiveRoomScreen() {
           appendChatLog({
             direction: 'rx',
             badge: 'RX PLAINTEXT (UNENCRYPTED)',
-            badgeColor: 0xff9f0aff,
+            badgeColor: THEME.amber,
             text: evt.text ?? '',
             wireHexPreview: evt.wireHexPreview,
             wireBytes: evt.wireBytes,
@@ -260,7 +294,7 @@ export function LiveRoomScreen() {
           appendChatLog({
             direction: 'rx',
             badge: 'RX LOCKED / AUTH FAILED',
-            badgeColor: 0xff453aff,
+            badgeColor: THEME.red,
             text: evt.error ?? 'Decryption failed',
             wireHexPreview: evt.wireHexPreview,
             wireBytes: evt.wireBytes,
@@ -278,7 +312,7 @@ export function LiveRoomScreen() {
       setRole(assignedRole)
       setRemoteName(peerDisplayName)
       setRoomState('connected')
-      setStatusLog(`Paired as ${assignedRole} with ${peerDisplayName} — negotiating WebRTC…`)
+      setStatusLog(`Paired as ${assignedRole} with ${peerDisplayName} — negotiating SDP & ICE…`)
 
       const connection = new PeerConnection({
         iceServers: [{ urls: ['stun:stun.l.google.com:19302'] }],
@@ -332,7 +366,7 @@ export function LiveRoomScreen() {
   const joinRoom = useCallback(async () => {
     leaveRoom()
     setRoomState('joining')
-    setStatusLog(`Starting camera/mic & connecting to ${signalingUrl}…`)
+    setStatusLog(`Acquiring camera & mic, connecting to ${signalingUrl}…`)
     ensureCryptoReady()
 
     try {
@@ -364,11 +398,11 @@ export function LiveRoomScreen() {
 
       ws.addOnOpenedListener(() => {
         setRoomState('waiting')
-        setStatusLog(`Connected to signaling! Joined room "${ROOM_NAME}" — waiting for 2nd phone…`)
+        setStatusLog(`Joined room "${roomName}" — waiting for the second phone…`)
         ws.send(
           JSON.stringify({
             type: 'join',
-            room: ROOM_NAME,
+            room: roomName,
             peerName: deviceLabel,
           })
         ).catch(() => {})
@@ -405,7 +439,7 @@ export function LiveRoomScreen() {
             await conn.setLocalDescription(answer)
             sendSignal({ type: 'answer', sdp: answer })
           })().catch((err) => {
-            setStatusLog(`Offer handling error: ${err instanceof Error ? err.message : String(err)}`)
+            setStatusLog(`Offer error: ${err instanceof Error ? err.message : String(err)}`)
           })
         } else if (msgType === 'answer') {
           const conn = pcRef.current
@@ -419,7 +453,7 @@ export function LiveRoomScreen() {
             }
             pendingIceRef.current = []
           })().catch((err) => {
-            setStatusLog(`Answer handling error: ${err instanceof Error ? err.message : String(err)}`)
+            setStatusLog(`Answer error: ${err instanceof Error ? err.message : String(err)}`)
           })
         } else if (msgType === 'ice') {
           const conn = pcRef.current
@@ -433,13 +467,13 @@ export function LiveRoomScreen() {
         } else if (msgType === 'e2ee-status') {
           const enabled = msg.enabled === true
           const epoch = typeof msg.keyEpoch === 'number' ? msg.keyEpoch : 0
-          setRemoteE2eeBanner(enabled ? `ON (Epoch ${epoch})` : 'OFF (Plaintext)')
+          setRemoteE2eeBanner(enabled ? `ON (E${epoch})` : 'OFF')
         } else if (msgType === 'peer-left') {
           teardownPeer()
           setRoomState('waiting')
-          setRemoteName('Peer disconnected — waiting…')
+          setRemoteName('Peer disconnected')
           setRemoteE2eeBanner('Unknown')
-          setStatusLog('Remote phone left room. Waiting for reconnect…')
+          setStatusLog('Remote peer left the room — waiting for reconnect…')
         }
       })
 
@@ -461,6 +495,7 @@ export function LiveRoomScreen() {
     deviceLabel,
     ensureCryptoReady,
     leaveRoom,
+    roomName,
     sendSignal,
     signalingUrl,
     teardownPeer,
@@ -478,8 +513,8 @@ export function LiveRoomScreen() {
     sendSignal({ type: 'e2ee-status', enabled: next, keyEpoch })
     setStatusLog(
       next
-        ? 'E2EE ENABLED — wire messages now encrypted with C++20 SFrame AES-256-GCM.'
-        : 'E2EE DISABLED — wire messages now sent as unencrypted plaintext.'
+        ? 'E2EE ON — DataChannel payloads now authenticated & encrypted with C++20 AES-256-GCM.'
+        : 'E2EE OFF — DataChannel payloads now sent as unencrypted plaintext.'
     )
   }, [keyEpoch, sendSignal])
 
@@ -489,9 +524,7 @@ export function LiveRoomScreen() {
     const nextEpoch = keyEpoch + 1
     setKeyEpoch(nextEpoch)
     sendSignal({ type: 'e2ee-status', enabled: e2eeEnabledRef.current, keyEpoch: nextEpoch })
-    setStatusLog(
-      `Ratcheted local HKDF-SHA256 key to Epoch ${nextEpoch}. Next encrypted ping will auto-ratchet peer!`
-    )
+    setStatusLog(`Key ratcheted to Epoch ${nextEpoch} (HKDF-SHA256). Peer auto-ratchets on next packet.`)
   }, [ensureCryptoReady, keyEpoch, sendSignal])
 
   const toggleWrongKey = useCallback(() => {
@@ -504,30 +537,38 @@ export function LiveRoomScreen() {
     }
     setStatusLog(
       nextWrong
-        ? 'Loaded WRONG E2EE key — incoming AES-256-GCM packets will fail authentication!'
+        ? 'Mismatched key loaded — incoming AES-256-GCM packets will fail authentication!'
         : 'Restored valid shared room key (Epoch 0).'
     )
   }, [ensureCryptoReady, usingWrongKey])
 
-  const sendPing = useCallback(() => {
-    const enc = encryptedDcRef.current
-    if (enc === undefined) {
-      setStatusLog('DataChannel not open yet — wait for both phones to connect.')
-      return
-    }
-    const seq = pingSeqRef.current++
-    const text = `Ping #${seq} from ${deviceLabel} (epoch ${keyEpoch})`
-    const res = enc.sendText(text)
-    refreshCryptorStats()
-    appendChatLog({
-      direction: 'tx',
-      badge: res.encrypted ? 'TX AES-256-GCM' : 'TX PLAINTEXT',
-      badgeColor: res.encrypted ? 0x0a84ffff : 0xff9f0aff,
-      text,
-      wireHexPreview: res.wireHexPreview,
-      wireBytes: res.wireBytes,
-    })
-  }, [appendChatLog, deviceLabel, keyEpoch, refreshCryptorStats])
+  const sendMessage = useCallback(
+    (customText?: string) => {
+      const enc = encryptedDcRef.current
+      if (enc === undefined) {
+        setStatusLog('DataChannel not open yet — connect both phones first.')
+        return
+      }
+      const trimmed = (customText ?? draftMessage).trim()
+      const seq = pingSeqRef.current++
+      const text = trimmed.length > 0 ? trimmed : `Ping #${seq} from ${deviceLabel} (E${keyEpoch})`
+      const res = enc.sendText(text)
+      refreshCryptorStats()
+      appendChatLog({
+        direction: 'tx',
+        badge: res.encrypted ? 'TX AES-256-GCM' : 'TX PLAINTEXT',
+        badgeColor: res.encrypted ? THEME.cyan : THEME.amber,
+        text,
+        wireHexPreview: res.wireHexPreview,
+        wireBytes: res.wireBytes,
+      })
+      if (customText === undefined) {
+        setDraftMessage('')
+        messageInputRef.current?.setText('')
+      }
+    },
+    [appendChatLog, deviceLabel, draftMessage, keyEpoch, refreshCryptorStats]
+  )
 
   const applyFilter = useCallback((filter: VideoFilterType) => {
     setActiveFilter(filter)
@@ -538,6 +579,13 @@ export function LiveRoomScreen() {
     } else {
       VideoProcessor.setFilter(vt.id, filter, 0.85)
     }
+  }, [])
+
+  const applyZoom = useCallback((factor: number) => {
+    setZoomFactor(factor)
+    const vt = localVideoRef.current
+    if (vt === undefined) return
+    vt.setZoom(factor).catch(() => {})
   }, [])
 
   const toggleMic = useCallback(() => {
@@ -559,7 +607,9 @@ export function LiveRoomScreen() {
   const flipCamera = useCallback(() => {
     const vt = localVideoRef.current
     if (vt === undefined) return
-    vt.switchCamera().catch(() => {})
+    vt.switchCamera()
+      .then(() => setZoomFactor(1.0))
+      .catch(() => {})
   }, [])
 
   const toggleTorch = useCallback(() => {
@@ -583,21 +633,44 @@ export function LiveRoomScreen() {
   const triggerPiP = useCallback(() => {
     remoteViewRef.current
       ?.startPiP()
-      .then(() => setStatusLog('Requested native Picture-in-Picture.'))
+      .then(() => setStatusLog('Entered native Picture-in-Picture.'))
       .catch((err) => setStatusLog(`PiP: ${err instanceof Error ? err.message : String(err)}`))
   }, [])
 
   const takeSnapshot = useCallback(() => {
     remoteViewRef.current
       ?.captureFrameToFile()
-      .then((path) => setSnapshotInfo(`Saved: ${path.split('/').pop() ?? path}`))
+      .then((path) => setSnapshotInfo(`Saved PNG: ${path.split('/').pop() ?? path}`))
       .catch((err) =>
         setSnapshotInfo(`Snapshot error: ${err instanceof Error ? err.message : String(err)}`)
       )
   }, [])
 
+  const primaryTrack = swapViews ? localVideoTrack : remoteVideoTrack
+  const pipTrack = swapViews ? remoteVideoTrack : localVideoTrack
+  const primaryMirror = swapViews
+  const pipMirror = !swapViews
+
+  const stateBadgeColor =
+    peerSnapshot.connectionState === 'connected'
+      ? THEME.green
+      : roomState === 'waiting' || roomState === 'joining'
+        ? THEME.amber
+        : THEME.textMuted
+
+  const e2eeShieldColor = usingWrongKey
+    ? THEME.red
+    : e2eeEnabled
+      ? THEME.green
+      : THEME.amber
+  const e2eeShieldLabel = usingWrongKey
+    ? 'WRONG KEY'
+    : e2eeEnabled
+      ? `E2EE E${keyEpoch}`
+      : 'PLAINTEXT'
+
   return (
-    <ScrollView layout={{ flex: 1 }} style={{ background: 0x0b0b0fff }}>
+    <ScrollView layout={{ flex: 1 }} style={{ background: THEME.bg }}>
       <ScrollViewContent
         layout={{
           paddingTop: insets.top + 12,
@@ -606,140 +679,271 @@ export function LiveRoomScreen() {
           gap: 12,
         }}
       >
-        <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-          <View>
-            <Text fontSize={22} color="white">
-              Live 2-Phone Room
-            </Text>
-            <Text fontSize={12} color={0x8e8e93ff}>
-              {deviceLabel} • Room "{ROOM_NAME}" • {role}
-            </Text>
-          </View>
-          <ActionButton
-            compact
-            label={useUsbTunnel ? 'USB 127.0.0.1' : 'LAN .100.38'}
-            tone="neutral"
-            onPress={() => setUseUsbTunnel((v) => !v)}
-          />
-        </View>
+        <ScreenHeader
+          title="Live Room"
+          subtitle={`${deviceLabel} • room "${roomName}" • role: ${role}`}
+          badge={peerSnapshot.connectionState.toUpperCase()}
+          badgeColor={stateBadgeColor}
+          rightSlot={
+            <ActionButton
+              compact
+              label={useUsbTunnel ? 'USB :9090' : 'LAN .100.38'}
+              tone="neutral"
+              onPress={() => setUseUsbTunnel((v) => !v)}
+            />
+          }
+        />
 
-        <Text fontSize={12} color={0x9e9ea7ff}>
+        <Text fontSize={12} color={THEME.textSecondary}>
           {statusLog}
         </Text>
 
-        {/* Primary Room Video Stage: Remote fullscreen + Local PiP */}
-        <View
-          style={{ background: 0x16161dff, cornerRadius: 20 }}
-          layout={{ height: 340, width: '100%', overflow: 'hidden', position: 'relative' }}
-        >
-          <RTCVideoView
-            ref={remoteViewRef}
-            track={remoteVideoTrack}
-            mirror={false}
-            objectFit={fit}
-            enablePiP={true}
-            onFirstFrameRendered={() => {
-              if (joinedAtRef.current > 0) {
-                setFirstFrameMs(Math.round(performance.now() - joinedAtRef.current))
-              }
-            }}
-            onVideoSizeChanged={(dims) => setRemoteDims(dims)}
-            layout={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
-          />
-
-          {/* Top-left remote status badge */}
+        {/* Cinematic Remote + Swappable Floating PiP Video Stage */}
+        <View style={{ background: THEME.border, cornerRadius: 22 }} layout={{ padding: 1 }}>
           <View
-            style={{ background: 0x00000099, cornerRadius: 10 }}
-            layout={{ position: 'absolute', top: 10, left: 10, paddingHorizontal: 10, paddingVertical: 6 }}
+            style={{ background: 0x0e1018ff, cornerRadius: 21 }}
+            layout={{ height: 390, width: '100%', overflow: 'hidden', position: 'relative' }}
           >
-            <Text fontSize={11} color="white">
-              {`${remoteName} • ${peerSnapshot.connectionState}${remoteDims ? ` • ${remoteDims.width}×${remoteDims.height}` : ''}`}
-            </Text>
-            <Text fontSize={10} color={e2eeEnabled ? 0x30d158ff : 0xff9f0aff}>
-              {`Local E2EE: ${e2eeEnabled ? `AES-256-GCM (E${keyEpoch})` : 'OFF'} | Peer: ${remoteE2eeBanner}`}
-            </Text>
-          </View>
+            <RTCVideoView
+              ref={remoteViewRef}
+              track={primaryTrack}
+              mirror={primaryMirror}
+              objectFit={fit}
+              enablePiP={true}
+              onFirstFrameRendered={() => {
+                if (joinedAtRef.current > 0) {
+                  setFirstFrameMs(Math.round(performance.now() - joinedAtRef.current))
+                }
+              }}
+              onVideoSizeChanged={(dims) => setRemoteDims(dims)}
+              layout={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
+            />
 
-          {/* Floating Local Camera PiP */}
-          <View
-            style={{ background: 0xffffff44, cornerRadius: 15 }}
-            layout={{
-              position: 'absolute',
-              bottom: 10,
-              right: 10,
-              width: 112,
-              height: 152,
-              padding: 2,
-            }}
-          >
+            {primaryTrack === undefined ? (
+              <View
+                layout={{
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  paddingHorizontal: 28,
+                  gap: 6,
+                }}
+              >
+                <Text fontSize={16} color={THEME.textPrimary}>
+                  {roomState === 'waiting'
+                    ? 'Waiting for second phone…'
+                    : 'Ready for Live WebRTC Call'}
+                </Text>
+                <Text fontSize={12} color={THEME.textMuted}>
+                  {roomState === 'waiting'
+                    ? `Open the app on your other device and join room "${roomName}".`
+                    : 'Pure Chromium WebRTC • Hardware VideoToolbox / MediaCodec'}
+                </Text>
+              </View>
+            ) : null}
+
+            {/* Top Translucent HUD */}
             <View
-              style={{ background: 0x000000cc, cornerRadius: 13 }}
-              layout={{ flex: 1, overflow: 'hidden' }}
+              layout={{
+                position: 'absolute',
+                top: 10,
+                left: 10,
+                right: 10,
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'flex-start',
+                gap: 8,
+              }}
             >
-              <RTCVideoView
-                track={localVideoTrack}
-                mirror={true}
-                objectFit="cover"
-                layout={{ flex: 1 }}
+              <View
+                style={{ background: 0x090a0fcc, cornerRadius: 12 }}
+                layout={{ paddingHorizontal: 10, paddingVertical: 6, gap: 2 }}
+              >
+                <Text fontSize={12} color={THEME.textPrimary}>
+                  {`${swapViews ? deviceLabel : remoteName}${remoteDims && !swapViews ? ` • ${remoteDims.width}×${remoteDims.height}` : ''}`}
+                </Text>
+                <Text fontSize={10} color={THEME.textSecondary}>
+                  {`Peer E2EE: ${remoteE2eeBanner} • Tap PiP to swap`}
+                </Text>
+              </View>
+
+              <StatusPill
+                label={e2eeShieldLabel}
+                color={e2eeShieldColor}
+                bgColor={0x090a0fdd}
               />
+            </View>
+
+            {/* Bottom-left active filter / zoom pill */}
+            {activeFilter !== 'none' || zoomFactor > 1.0 ? (
+              <View
+                layout={{
+                  position: 'absolute',
+                  bottom: 12,
+                  left: 12,
+                  flexDirection: 'row',
+                  gap: 6,
+                }}
+              >
+                {activeFilter !== 'none' ? (
+                  <StatusPill
+                    label={`FILTER: ${activeFilter.toUpperCase()}`}
+                    color={THEME.purple}
+                    bgColor={0x090a0fdd}
+                  />
+                ) : null}
+                {zoomFactor > 1.0 ? (
+                  <StatusPill
+                    label={`${zoomFactor.toFixed(1)}× ZOOM`}
+                    color={THEME.cyan}
+                    bgColor={0x090a0fdd}
+                  />
+                ) : null}
+              </View>
+            ) : null}
+
+            {/* Swappable Floating PiP */}
+            <View
+              style={{ background: 0xffffff44, cornerRadius: 16 }}
+              layout={{
+                position: 'absolute',
+                bottom: 12,
+                right: 12,
+                width: 112,
+                height: 156,
+                padding: 1.5,
+              }}
+              gestureRecognizers={pipTapGestures}
+            >
+              <View
+                style={{ background: 0x0b0d14ff, cornerRadius: 14.5 }}
+                layout={{ flex: 1, overflow: 'hidden', position: 'relative' }}
+              >
+                <RTCVideoView
+                  track={pipTrack}
+                  mirror={pipMirror}
+                  objectFit="cover"
+                  layout={{ flex: 1 }}
+                />
+                {!isCamOn && !swapViews ? (
+                  <View
+                    style={{ background: 0x090a0fcc }}
+                    layout={{
+                      position: 'absolute',
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Text fontSize={11} color={THEME.textSecondary}>
+                      Cam Off
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
             </View>
           </View>
         </View>
 
-        {/* Primary Join / Leave & Media Controls */}
-        <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-          {roomState === 'idle' ? (
-            <ActionButton label="Join Live Room" tone="primary" onPress={() => void joinRoom()} />
-          ) : (
-            <ActionButton label="Leave Room" tone="danger" onPress={leaveRoom} />
-          )}
-          <ActionButton compact label="Flip Cam" onPress={flipCamera} />
-          <ActionButton
-            compact
-            label={isMicOn ? 'Mic: ON' : 'Mic: OFF'}
-            tone={isMicOn ? 'neutral' : 'danger'}
-            onPress={toggleMic}
-          />
-          <ActionButton
-            compact
-            label={isCamOn ? 'Cam: ON' : 'Cam: OFF'}
-            tone={isCamOn ? 'neutral' : 'danger'}
-            onPress={toggleCam}
-          />
-          <ActionButton
-            compact
-            label={isSpeaker ? 'Speaker' : 'Earpiece'}
-            onPress={toggleSpeaker}
-          />
-          <ActionButton
-            compact
-            label={isTorchOn ? 'Torch: ON' : 'Torch'}
-            tone={isTorchOn ? 'primary' : 'neutral'}
-            onPress={toggleTorch}
-          />
-          <ActionButton
-            compact
-            label={`Fit: ${fit}`}
-            onPress={() => setFit((f) => (f === 'cover' ? 'contain' : 'cover'))}
-          />
-          <ActionButton compact label="PiP" onPress={triggerPiP} />
-          <ActionButton compact label="Snapshot" onPress={takeSnapshot} />
-        </View>
-
-        {snapshotInfo !== undefined ? (
-          <Text fontSize={11} color={0x64d2ffff}>
-            {snapshotInfo}
-          </Text>
-        ) : null}
-
-        {/* Pre-Encode GPU Video Filters (Metal on iOS / Native I420 on Android) */}
-        <View
-          style={{ background: 0x16161dff, cornerRadius: 16 }}
-          layout={{ padding: 12, gap: 8 }}
+        {/* Room Join / Leave + Room Switcher + Live Mic Level */}
+        <SectionCard
+          title="Call & Camera Controls"
+          subtitle="Hardware camera, audio routing, zoom, PiP & frame snapshots"
+          rightBadge={isSpeaker ? 'SPEAKER' : 'EARPIECE'}
+          rightBadgeColor={THEME.cyan}
         >
-          <Text fontSize={14} color="white">
-            Pre-Encode GPU Video Filters (Sent Live Over WebRTC)
-          </Text>
+          <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            {roomState === 'idle' ? (
+              <ActionButton label="Join Live Room" tone="primary" onPress={() => void joinRoom()} />
+            ) : (
+              <ActionButton label="Leave Room" tone="danger" onPress={leaveRoom} />
+            )}
+            <ActionButton compact label="Flip Cam" onPress={flipCamera} />
+            <ActionButton
+              compact
+              label={isMicOn ? 'Mic: ON' : 'Mic: OFF'}
+              tone={isMicOn ? 'neutral' : 'danger'}
+              onPress={toggleMic}
+            />
+            <ActionButton
+              compact
+              label={isCamOn ? 'Cam: ON' : 'Cam: OFF'}
+              tone={isCamOn ? 'neutral' : 'danger'}
+              onPress={toggleCam}
+            />
+            <ActionButton compact label={isSpeaker ? 'Speaker' : 'Earpiece'} onPress={toggleSpeaker} />
+            <ActionButton
+              compact
+              label={isTorchOn ? 'Torch: ON' : 'Torch'}
+              tone={isTorchOn ? 'warning' : 'neutral'}
+              onPress={toggleTorch}
+            />
+            <ActionButton
+              compact
+              label={`Fit: ${fit}`}
+              onPress={() => setFit((f) => (f === 'cover' ? 'contain' : 'cover'))}
+            />
+            <ActionButton compact label="PiP" onPress={triggerPiP} />
+            <ActionButton compact label="Snapshot" onPress={takeSnapshot} />
+          </View>
+
+          <AudioLevelMeter level={micLevel.level} active={isMicOn && localAudioTrack !== undefined} />
+
+          {/* Zoom + Room Presets */}
+          <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+            <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text fontSize={11} color={THEME.textMuted}>
+                Zoom:
+              </Text>
+              {ZOOM_PRESETS.map((z) => (
+                <ActionButton
+                  key={z}
+                  compact
+                  label={`${z.toFixed(1)}×`}
+                  tone={zoomFactor === z ? 'primary' : 'neutral'}
+                  onPress={() => applyZoom(z)}
+                />
+              ))}
+            </View>
+            {roomState === 'idle' ? (
+              <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Text fontSize={11} color={THEME.textMuted}>
+                  Room:
+                </Text>
+                {ROOMS.map((r) => (
+                  <ActionButton
+                    key={r}
+                    compact
+                    label={r}
+                    tone={roomName === r ? 'primary' : 'neutral'}
+                    onPress={() => setRoomName(r)}
+                  />
+                ))}
+              </View>
+            ) : null}
+          </View>
+
+          {snapshotInfo !== undefined ? (
+            <Text fontSize={11} color={THEME.cyan}>
+              {snapshotInfo}
+            </Text>
+          ) : null}
+        </SectionCard>
+
+        {/* Pre-Encode GPU Video Filters */}
+        <SectionCard
+          title="Pre-Encode Video Processors"
+          subtitle="Applied before Chromium encodes — remote peer sees the filtered stream live"
+          rightBadge={gpuEngineLabel}
+          rightBadgeColor={THEME.purple}
+        >
           <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
             {FILTERS.map((f) => (
               <ActionButton
@@ -751,38 +955,26 @@ export function LiveRoomScreen() {
               />
             ))}
           </View>
-        </View>
+        </SectionCard>
 
         {/* Live E2EE Section */}
-        <View
-          style={{ background: 0x16161dff, cornerRadius: 16 }}
-          layout={{ padding: 12, gap: 10 }}
+        <SectionCard
+          title="Live E2EE Channel"
+          subtitle="Shared C++20 SFrame + AES-256-GCM + HKDF-SHA256 key ratcheting"
+          rightBadge={dcReady ? 'SCTP OPEN' : 'WAITING'}
+          rightBadgeColor={dcReady ? THEME.green : THEME.amber}
         >
-          <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-            <Text fontSize={14} color="white">
-              Live E2EE (C++20 AES-256-GCM)
-            </Text>
-            <Text fontSize={11} color={dcReady ? 0x30d158ff : 0xff9f0aff}>
-              {dcReady ? 'DC OPEN' : 'DC WAIT'}
-            </Text>
-          </View>
-
           <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
             <ActionButton
               compact
               label={e2eeEnabled ? 'E2EE: ON' : 'E2EE: OFF'}
-              tone={e2eeEnabled ? 'success' : 'danger'}
+              tone={e2eeEnabled ? 'success' : 'warning'}
               onPress={toggleE2ee}
             />
             <ActionButton
               compact
-              label="Send Ping"
-              tone="primary"
-              onPress={sendPing}
-            />
-            <ActionButton
-              compact
               label={`Ratchet (+1 → E${keyEpoch + 1})`}
+              tone="primary"
               onPress={ratchetLocalKey}
             />
             <ActionButton
@@ -793,57 +985,118 @@ export function LiveRoomScreen() {
             />
           </View>
 
-          {cryptorStats !== undefined ? (
-            <Text fontSize={11} color={0x9e9ea7ff}>
-              {`C++20 Stats — Enc: ${cryptorStats.encryptedFrames} • Dec: ${cryptorStats.decryptedFrames} • Auth Fails: ${cryptorStats.decryptionFailures} • Auto-Ratchets: ${cryptorStats.keyRatchets}`}
-            </Text>
-          ) : null}
+          {/* Custom message input + quick send */}
+          <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <View
+              style={{ background: THEME.cardAlt, cornerRadius: 12 }}
+              layout={{ flex: 1, paddingHorizontal: 12, paddingVertical: 8 }}
+            >
+              <TextInput
+                ref={messageInputRef}
+                placeholder="Type an encrypted message…"
+                onTextChanged={(ev) => setDraftMessage(ev.text)}
+                layout={{ height: 24 }}
+              />
+            </View>
+            <ActionButton compact label="Send" tone="primary" onPress={() => sendMessage()} />
+          </View>
+
+          <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            <ActionButton compact label="Quick Ping" onPress={() => sendMessage('')} />
+            <ActionButton
+              compact
+              label="Hello NitroUI!"
+              onPress={() => sendMessage(`Hello from ${deviceLabel}!`)}
+            />
+            <ActionButton
+              compact
+              label="Verify Cipher"
+              onPress={() => sendMessage(`SFrame AES-256-GCM verify @ E${keyEpoch}`)}
+            />
+          </View>
+
+          {/* Live C++20 Crypto KPIs */}
+          <View layout={{ flexDirection: 'row', gap: 8 }}>
+            <MetricTile
+              label="ENCRYPTED"
+              value={`${cryptorStats?.encryptedFrames ?? 0}`}
+              accent={THEME.cyan}
+            />
+            <MetricTile
+              label="DECRYPTED"
+              value={`${cryptorStats?.decryptedFrames ?? 0}`}
+              accent={THEME.green}
+            />
+            <MetricTile
+              label="AUTH FAILS"
+              value={`${cryptorStats?.decryptionFailures ?? 0}`}
+              accent={(cryptorStats?.decryptionFailures ?? 0) > 0 ? THEME.red : THEME.textSecondary}
+            />
+            <MetricTile
+              label="RATCHETS"
+              value={`${cryptorStats?.keyRatchets ?? 0}`}
+              accent={THEME.purple}
+            />
+          </View>
 
           {chatLog.length === 0 ? (
-            <Text fontSize={12} color={0x6e6e73ff}>
-              Tap "Send Ping" once connected to compare AES-256-GCM ciphertext vs plaintext live across phones.
+            <Text fontSize={12} color={THEME.textMuted}>
+              Send a message to compare AES-256-GCM wire ciphertext vs plaintext live across phones.
             </Text>
           ) : (
             <View layout={{ gap: 6 }}>
               {chatLog.map((item) => (
                 <View
                   key={item.id}
-                  style={{ background: 0x1f1f29ff, cornerRadius: 10 }}
-                  layout={{ padding: 8, gap: 2 }}
+                  style={{ background: THEME.cardAlt, cornerRadius: 12 }}
+                  layout={{ padding: 10, gap: 3 }}
                 >
-                  <Text fontSize={11} color={item.badgeColor}>
-                    {`${item.badge} (${item.wireBytes} B)`}
-                  </Text>
-                  <Text fontSize={13} color="white">
+                  <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Text fontSize={11} color={item.badgeColor}>
+                      {item.badge}
+                    </Text>
+                    <Text fontSize={10} color={THEME.textMuted}>
+                      {`${item.wireBytes} B`}
+                    </Text>
+                  </View>
+                  <Text fontSize={13} color={THEME.textPrimary}>
                     {item.text}
                   </Text>
-                  <Text fontSize={10} color={0x8e8e93ff}>
+                  <Text fontSize={10} color={THEME.textMuted}>
                     {`Wire: ${item.wireHexPreview}`}
                   </Text>
                 </View>
               ))}
             </View>
           )}
-        </View>
+        </SectionCard>
 
-        {/* Live WebRTC Telemetry */}
-        <View
-          style={{ background: 0x16161dff, cornerRadius: 16 }}
-          layout={{ padding: 12, gap: 4 }}
+        {/* Live WebRTC Telemetry KPIs */}
+        <SectionCard
+          title="WebRTC Telemetry"
+          subtitle={`ICE: ${peerSnapshot.iceConnectionState} • Signaling: ${peerSnapshot.signalingState} • Lost: ${stats.packetsLost}`}
         >
-          <Text fontSize={14} color="white">
-            WebRTC Telemetry
-          </Text>
-          <Text fontSize={12} color={0x9e9ea7ff}>
-            {`ICE: ${peerSnapshot.iceConnectionState} • Signaling: ${peerSnapshot.signalingState}`}
-          </Text>
-          <Text fontSize={12} color={0x9e9ea7ff}>
-            {`RTT: ${stats.currentRoundTripTimeMs ?? '—'} ms • First Frame: ${firstFrameMs ?? '—'} ms • Lost: ${stats.packetsLost}`}
-          </Text>
-          <Text fontSize={12} color={0x9e9ea7ff}>
-            {`Sent: ${Math.round(stats.bytesSent / 1024)} KB • Recv: ${Math.round(stats.bytesReceived / 1024)} KB`}
-          </Text>
-        </View>
+          <View layout={{ flexDirection: 'row', gap: 8 }}>
+            <MetricTile
+              label="RTT"
+              value={stats.currentRoundTripTimeMs !== undefined ? `${stats.currentRoundTripTimeMs} ms` : '—'}
+              accent={THEME.green}
+            />
+            <MetricTile
+              label="1ST FRAME"
+              value={firstFrameMs !== undefined ? `${firstFrameMs} ms` : '—'}
+              accent={THEME.cyan}
+            />
+            <MetricTile
+              label="SENT"
+              value={`${Math.round(stats.bytesSent / 1024)} KB`}
+            />
+            <MetricTile
+              label="RECV"
+              value={`${Math.round(stats.bytesReceived / 1024)} KB`}
+            />
+          </View>
+        </SectionCard>
       </ScrollViewContent>
     </ScrollView>
   )

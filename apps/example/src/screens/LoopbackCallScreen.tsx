@@ -4,6 +4,7 @@ import {
   AudioSession,
   PeerConnection,
   RTCVideoView,
+  useAudioLevel,
   useConnectionStats,
   usePeerConnectionState,
   useUserMedia,
@@ -11,7 +12,26 @@ import {
   type VideoFit,
   type VideoTrack,
 } from 'nitro-ui-webrtc'
+import { VideoProcessor, type VideoFilterType } from 'nitro-ui-webrtc-processors'
 import { ActionButton } from '../components/ActionButton'
+import {
+  AudioLevelMeter,
+  MetricTile,
+  ScreenHeader,
+  SectionCard,
+  StatusPill,
+  THEME,
+} from '../components/DesignSystem'
+
+const LOOPBACK_FILTERS: readonly VideoFilterType[] = [
+  'none',
+  'blur',
+  'noir',
+  'sepia',
+  'pixelate',
+  'vivid',
+  'invert',
+]
 
 export function LoopbackCallScreen() {
   const insets = useSafeAreaInsets()
@@ -42,13 +62,17 @@ export function LoopbackCallScreen() {
   const [remoteVideoTrack, setRemoteVideoTrack] = useState<VideoTrack | undefined>(undefined)
   const [mirror, setMirror] = useState(true)
   const [fit, setFit] = useState<VideoFit>('cover')
+  const [activeFilter, setActiveFilter] = useState<VideoFilterType>('none')
   const [firstFrameMs, setFirstFrameMs] = useState<number | undefined>(undefined)
   const [remoteDims, setRemoteDims] = useState<VideoDimensions | undefined>(undefined)
-  const [statusLog, setStatusLog] = useState<string>('Idle — tap Start Media, then Start Loopback Call.')
+  const [statusLog, setStatusLog] = useState<string>(
+    'Single-device Chromium loopback — tap Start Media, then Start Loopback Call.'
+  )
   const callStartedAtRef = useRef<number>(0)
 
   const peerSnapshot = usePeerConnectionState(callerPc)
   const stats = useConnectionStats(callerPc, 1000)
+  const micLevel = useAudioLevel(audioTrack)
 
   const hangup = useCallback(() => {
     if (callerPc !== undefined) {
@@ -62,7 +86,7 @@ export function LoopbackCallScreen() {
     setRemoteVideoTrack(undefined)
     setFirstFrameMs(undefined)
     setRemoteDims(undefined)
-    setStatusLog('Call ended.')
+    setStatusLog('Loopback call ended.')
   }, [callerPc])
 
   useEffect(() => {
@@ -73,9 +97,22 @@ export function LoopbackCallScreen() {
     }
   }, [])
 
+  const applyFilter = useCallback(
+    (filter: VideoFilterType) => {
+      setActiveFilter(filter)
+      if (videoTrack === undefined) return
+      if (filter === 'none') {
+        VideoProcessor.clearFilter(videoTrack.id)
+      } else {
+        VideoProcessor.setFilter(videoTrack.id, filter, 0.85)
+      }
+    },
+    [videoTrack]
+  )
+
   const startLoopbackCall = useCallback(async () => {
     hangup()
-    setStatusLog('Configuring AudioSession + creating Caller & Callee PeerConnections...')
+    setStatusLog('Negotiating local Caller ↔ Callee PeerConnections…')
     callStartedAtRef.current = performance.now()
 
     try {
@@ -92,14 +129,10 @@ export function LoopbackCallScreen() {
       setCallerPc(caller)
 
       caller.addOnIceCandidateListener((candidate) => {
-        if (candidate !== undefined) {
-          callee.addIceCandidate(candidate).catch(() => {})
-        }
+        if (candidate !== undefined) callee.addIceCandidate(candidate).catch(() => {})
       })
       callee.addOnIceCandidateListener((candidate) => {
-        if (candidate !== undefined) {
-          caller.addIceCandidate(candidate).catch(() => {})
-        }
+        if (candidate !== undefined) caller.addIceCandidate(candidate).catch(() => {})
       })
 
       callee.addOnTrackListener((event) => {
@@ -108,12 +141,8 @@ export function LoopbackCallScreen() {
         }
       })
 
-      if (videoTrack !== undefined) {
-        caller.addTrack(videoTrack, ['local-stream'])
-      }
-      if (audioTrack !== undefined) {
-        caller.addTrack(audioTrack, ['local-stream'])
-      }
+      if (videoTrack !== undefined) caller.addTrack(videoTrack, ['local-stream'])
+      if (audioTrack !== undefined) caller.addTrack(audioTrack, ['local-stream'])
 
       const offer = await caller.createOffer({
         offerToReceiveAudio: true,
@@ -126,158 +155,167 @@ export function LoopbackCallScreen() {
       await callee.setLocalDescription(answer)
       await caller.setRemoteDescription(answer)
 
-      setStatusLog('Loopback SDP negotiated! Streaming local → Chromium WebRTC → remote view.')
+      setStatusLog('Loopback live — streaming Camera → Encoder → DTLS/SRTP → Decoder → RTCVideoView.')
     } catch (err) {
       setStatusLog(`Call error: ${err instanceof Error ? err.message : String(err)}`)
     }
   }, [audioTrack, videoTrack, hangup])
 
   return (
-    <ScrollView
-      layout={{ flex: 1 }}
-      style={{ background: 0x0b0b0fff }}
-    >
+    <ScrollView layout={{ flex: 1 }} style={{ background: THEME.bg }}>
       <ScrollViewContent
         layout={{
-          paddingTop: insets.top + 16,
-          paddingBottom: insets.bottom + 32,
-          paddingHorizontal: 16,
-          gap: 14,
+          paddingTop: insets.top + 12,
+          paddingBottom: insets.bottom + 36,
+          paddingHorizontal: 14,
+          gap: 12,
         }}
       >
-        <Text fontSize={24} color="white">
-          Loopback Call Lab
-        </Text>
-        <Text fontSize={13} color={0x9e9ea7ff}>
+        <ScreenHeader
+          title="Loopback Lab"
+          subtitle="Full encode → SRTP → decode loopback on a single device"
+          badge={peerSnapshot.connectionState.toUpperCase()}
+          badgeColor={peerSnapshot.connectionState === 'connected' ? THEME.green : THEME.textMuted}
+        />
+
+        <Text fontSize={12} color={THEME.textSecondary}>
           {statusLog}
         </Text>
 
         {error !== undefined ? (
-          <View style={{ background: 0x5c1919ff, cornerRadius: 12 }} layout={{ padding: 12 }}>
-            <Text fontSize={13} color={0xffb4b4ff}>
+          <View style={{ background: 0x451218ff, cornerRadius: 12 }} layout={{ padding: 12 }}>
+            <Text fontSize={12} color={0xffb4b4ff}>
               {error.message}
             </Text>
           </View>
         ) : null}
 
+        {/* Side-by-side Local vs Decoded Remote Views */}
         <View layout={{ flexDirection: 'row', gap: 10 }}>
-          <View
-            style={{ background: 0x18181fff, cornerRadius: 18 }}
-            layout={{ flex: 1, height: 220, overflow: 'hidden' }}
-          >
-            <RTCVideoView
-              track={videoTrack}
-              mirror={mirror}
-              objectFit={fit}
-              enablePiP
-              layout={{ flex: 1 }}
-            />
+          <View style={{ background: THEME.border, cornerRadius: 18 }} layout={{ flex: 1, padding: 1 }}>
             <View
-              style={{ background: 0x00000099, cornerRadius: 8 }}
-              layout={{ position: 'absolute', left: 8, bottom: 8, paddingHorizontal: 8, paddingVertical: 4 }}
+              style={{ background: 0x0e1018ff, cornerRadius: 17 }}
+              layout={{ height: 240, overflow: 'hidden', position: 'relative' }}
             >
-              <Text fontSize={11} color="white">
-                Local Camera
-              </Text>
+              <RTCVideoView
+                track={videoTrack}
+                mirror={mirror}
+                objectFit={fit}
+                layout={{ flex: 1 }}
+              />
+              <View layout={{ position: 'absolute', top: 8, left: 8 }}>
+                <StatusPill label="LOCAL" color={THEME.cyan} bgColor={0x090a0fcc} />
+              </View>
             </View>
           </View>
 
-          <View
-            style={{ background: 0x18181fff, cornerRadius: 18 }}
-            layout={{ flex: 1, height: 220, overflow: 'hidden' }}
-          >
-            <RTCVideoView
-              track={remoteVideoTrack}
-              mirror={false}
-              objectFit={fit}
-              onFirstFrameRendered={() => {
-                if (callStartedAtRef.current > 0) {
-                  setFirstFrameMs(Math.round(performance.now() - callStartedAtRef.current))
+          <View style={{ background: THEME.border, cornerRadius: 18 }} layout={{ flex: 1, padding: 1 }}>
+            <View
+              style={{ background: 0x0e1018ff, cornerRadius: 17 }}
+              layout={{ height: 240, overflow: 'hidden', position: 'relative' }}
+            >
+              <RTCVideoView
+                track={remoteVideoTrack}
+                mirror={false}
+                objectFit={fit}
+                enablePiP={true}
+                onFirstFrameRendered={() => {
+                  if (callStartedAtRef.current > 0) {
+                    setFirstFrameMs(Math.round(performance.now() - callStartedAtRef.current))
+                  }
+                }}
+                onVideoSizeChanged={setRemoteDims}
+                layout={{ flex: 1 }}
+              />
+              <View layout={{ position: 'absolute', top: 8, left: 8 }}>
+                <StatusPill
+                  label={remoteDims ? `DECODED ${remoteDims.width}×${remoteDims.height}` : 'DECODED'}
+                  color={THEME.green}
+                  bgColor={0x090a0fcc}
+                />
+              </View>
+            </View>
+          </View>
+        </View>
+
+        <SectionCard title="Loopback Controls">
+          <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            <ActionButton
+              compact
+              label={isLoading ? 'Starting…' : videoTrack ? 'Stop Media' : 'Start Media'}
+              tone={videoTrack ? 'danger' : 'primary'}
+              onPress={() => {
+                if (videoTrack !== undefined) {
+                  VideoProcessor.clearFilter(videoTrack.id)
+                  setActiveFilter('none')
+                  stop()
+                } else {
+                  start().catch(() => {})
                 }
               }}
-              onVideoSizeChanged={(dims) => {
-                setRemoteDims(dims)
-              }}
-              layout={{ flex: 1 }}
             />
-            <View
-              style={{ background: 0x00000099, cornerRadius: 8 }}
-              layout={{ position: 'absolute', left: 8, bottom: 8, paddingHorizontal: 8, paddingVertical: 4 }}
-            >
-              <Text fontSize={11} color="white">
-                {remoteDims === undefined
-                  ? 'Remote Loopback'
-                  : `Remote ${remoteDims.width}×${remoteDims.height}`}
-              </Text>
-            </View>
+            <ActionButton
+              compact
+              label={callerPc ? 'Hang Up' : 'Start Loopback'}
+              tone={callerPc ? 'danger' : 'success'}
+              onPress={() => {
+                if (callerPc !== undefined) {
+                  hangup()
+                } else {
+                  startLoopbackCall().catch(() => {})
+                }
+              }}
+            />
+            <ActionButton compact label="Flip Cam" onPress={() => void switchCamera().catch(() => {})} />
+            <ActionButton
+              compact
+              label={isAudioEnabled ? 'Mic: ON' : 'Mic: OFF'}
+              tone={isAudioEnabled ? 'neutral' : 'danger'}
+              onPress={toggleAudio}
+            />
+            <ActionButton
+              compact
+              label={isVideoEnabled ? 'Cam: ON' : 'Cam: OFF'}
+              tone={isVideoEnabled ? 'neutral' : 'danger'}
+              onPress={toggleVideo}
+            />
+            <ActionButton compact label={`Mirror: ${mirror ? 'ON' : 'OFF'}`} onPress={() => setMirror((m) => !m)} />
+            <ActionButton compact label={`Fit: ${fit}`} onPress={() => setFit((f) => (f === 'cover' ? 'contain' : 'cover'))} />
           </View>
-        </View>
 
-        <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-          <ActionButton
-            label={isLoading ? 'Starting...' : videoTrack === undefined ? 'Start Media' : 'Stop Media'}
-            tone={videoTrack === undefined ? 'primary' : 'neutral'}
-            onPress={() => {
-              if (videoTrack === undefined) {
-                start().catch(() => {})
-              } else {
-                hangup()
-                stop()
-              }
-            }}
-          />
-          <ActionButton
-            label={callerPc === undefined ? 'Start Loopback' : 'Hang Up'}
-            tone={callerPc === undefined ? 'primary' : 'danger'}
-            onPress={() => {
-              if (callerPc === undefined) {
-                startLoopbackCall().catch(() => {})
-              } else {
-                hangup()
-              }
-            }}
-          />
-          <ActionButton
-            label="Flip Camera"
-            onPress={() => {
-              switchCamera().catch(() => {})
-            }}
-          />
-          <ActionButton
-            label={isAudioEnabled ? 'Mute Mic' : 'Unmute Mic'}
-            onPress={toggleAudio}
-          />
-          <ActionButton
-            label={isVideoEnabled ? 'Hide Cam' : 'Show Cam'}
-            onPress={toggleVideo}
-          />
-          <ActionButton
-            label={`Mirror: ${mirror ? 'ON' : 'OFF'}`}
-            onPress={() => setMirror((v) => !v)}
-          />
-          <ActionButton
-            label={`Fit: ${fit}`}
-            onPress={() => setFit((v) => (v === 'cover' ? 'contain' : 'cover'))}
-          />
-        </View>
+          <AudioLevelMeter level={micLevel.level} active={isAudioEnabled && audioTrack !== undefined} />
+        </SectionCard>
 
-        <View
-          style={{ background: 0x16161dff, cornerRadius: 16 }}
-          layout={{ padding: 14, gap: 6 }}
-        >
-          <Text fontSize={15} color="white">
-            Live Telemetry
-          </Text>
-          <Text fontSize={12} color={0xb4b4c0ff}>
-            {`PC: ${peerSnapshot.connectionState} | ICE: ${peerSnapshot.iceConnectionState} | Gathering: ${peerSnapshot.iceGatheringState}`}
-          </Text>
-          <Text fontSize={12} color={0xb4b4c0ff}>
-            {`Signaling: ${peerSnapshot.signalingState} | First Frame: ${firstFrameMs === undefined ? '—' : `${firstFrameMs} ms`}`}
-          </Text>
-          <Text fontSize={12} color={0xb4b4c0ff}>
-            {`Sent: ${(stats.bytesSent / 1024).toFixed(1)} KB | Recv: ${(stats.bytesReceived / 1024).toFixed(1)} KB | RTT: ${stats.currentRoundTripTimeMs === undefined ? '—' : `${stats.currentRoundTripTimeMs} ms`} | Lost: ${stats.packetsLost}`}
-          </Text>
-        </View>
+        <SectionCard title="Pre-Encode Video Filters" subtitle="Verify processed frames survive encode → decode loopback">
+          <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {LOOPBACK_FILTERS.map((f) => (
+              <ActionButton
+                key={f}
+                compact
+                label={f.toUpperCase()}
+                tone={activeFilter === f ? 'primary' : 'neutral'}
+                onPress={() => applyFilter(f)}
+              />
+            ))}
+          </View>
+        </SectionCard>
+
+        <SectionCard title="Loopback Telemetry" subtitle={`ICE: ${peerSnapshot.iceConnectionState} • Signaling: ${peerSnapshot.signalingState}`}>
+          <View layout={{ flexDirection: 'row', gap: 8 }}>
+            <MetricTile
+              label="RTT"
+              value={stats.currentRoundTripTimeMs !== undefined ? `${stats.currentRoundTripTimeMs} ms` : '—'}
+              accent={THEME.green}
+            />
+            <MetricTile
+              label="1ST FRAME"
+              value={firstFrameMs !== undefined ? `${firstFrameMs} ms` : '—'}
+              accent={THEME.cyan}
+            />
+            <MetricTile label="SENT" value={`${Math.round(stats.bytesSent / 1024)} KB`} />
+            <MetricTile label="RECV" value={`${Math.round(stats.bytesReceived / 1024)} KB`} />
+          </View>
+        </SectionCard>
       </ScrollViewContent>
     </ScrollView>
   )

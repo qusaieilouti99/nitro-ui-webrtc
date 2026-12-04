@@ -10,6 +10,7 @@ import {
 } from 'nitro-ui-webrtc'
 import { RTCPeerConnection, registerWebRTCGlobals } from 'nitro-ui-webrtc/web-compat'
 import { ActionButton } from '../components/ActionButton'
+import { MetricTile, ScreenHeader, SectionCard, StatusPill, THEME } from '../components/DesignSystem'
 
 export function AudioDiagnosticsScreen() {
   const insets = useSafeAreaInsets()
@@ -17,6 +18,7 @@ export function AudioDiagnosticsScreen() {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
   const [debugStats, setDebugStats] = useState<WebRTCDebugStats>(() => WebRTCDebug.getStats())
   const [compatStatus, setCompatStatus] = useState<string>('Not run yet')
+  const [compatPass, setCompatPass] = useState<boolean | undefined>(undefined)
 
   const reloadAll = useCallback(async () => {
     refresh()
@@ -34,7 +36,8 @@ export function AudioDiagnosticsScreen() {
   }, [reloadAll])
 
   const runWebCompatCheck = useCallback(async () => {
-    setCompatStatus('Running W3C web-compat RTCPeerConnection loopback check...')
+    setCompatPass(undefined)
+    setCompatStatus('Running W3C globalThis.RTCPeerConnection loopback check…')
     registerWebRTCGlobals()
     const a = new RTCPeerConnection()
     const b = new RTCPeerConnection()
@@ -61,9 +64,11 @@ export function AudioDiagnosticsScreen() {
       await a.setRemoteDescription(answer)
 
       const echoed = await received
-      setCompatStatus(`PASS — globalThis.RTCPeerConnection echoed "${echoed}"`)
+      setCompatPass(true)
+      setCompatStatus(`globalThis.RTCPeerConnection echoed "${echoed}"`)
     } catch (err) {
-      setCompatStatus(`FAIL — ${err instanceof Error ? err.message : String(err)}`)
+      setCompatPass(false)
+      setCompatStatus(err instanceof Error ? err.message : String(err))
     } finally {
       a.close()
       b.close()
@@ -72,48 +77,69 @@ export function AudioDiagnosticsScreen() {
   }, [])
 
   return (
-    <ScrollView layout={{ flex: 1 }} style={{ background: 0x0b0b0fff }}>
+    <ScrollView layout={{ flex: 1 }} style={{ background: THEME.bg }}>
       <ScrollViewContent
         layout={{
-          paddingTop: insets.top + 16,
-          paddingBottom: insets.bottom + 32,
-          paddingHorizontal: 16,
-          gap: 14,
+          paddingTop: insets.top + 12,
+          paddingBottom: insets.bottom + 36,
+          paddingHorizontal: 14,
+          gap: 12,
         }}
       >
-        <Text fontSize={24} color="white">
-          Audio & Diagnostics
-        </Text>
+        <ScreenHeader
+          title="Diagnostics"
+          subtitle={debugStats.platformEngine}
+          badge={`Chromium ${debugStats.chromiumMilestone}`}
+          badgeColor={THEME.cyan}
+        />
 
-        <View style={{ background: 0x16161dff, cornerRadius: 16 }} layout={{ padding: 14, gap: 8 }}>
-          <Text fontSize={15} color="white">
-            Engine & Resource Leak Inspector
-          </Text>
-          <Text fontSize={12} color={0x7dd3fcff}>
-            {`${debugStats.platformEngine} — Chromium ${debugStats.chromiumMilestone}`}
-          </Text>
-          <Text fontSize={12} color={0xb4b4c0ff}>
-            {`PeerConnections: ${debugStats.activePeerConnections} | VideoTracks: ${debugStats.activeVideoTracks} | AudioTracks: ${debugStats.activeAudioTracks}`}
-          </Text>
-          <Text fontSize={12} color={0xb4b4c0ff}>
-            {`DataChannels: ${debugStats.activeDataChannels} | VideoViews: ${debugStats.activeVideoViews}`}
-          </Text>
+        <SectionCard
+          title="Live Resource Leak Inspector"
+          subtitle="Native HybridObject counters decrement immediately on .close() / .stop()"
+        >
+          <View layout={{ flexDirection: 'row', gap: 8 }}>
+            <MetricTile
+              label="PEERS"
+              value={`${debugStats.activePeerConnections}`}
+              accent={debugStats.activePeerConnections === 0 ? THEME.green : THEME.cyan}
+            />
+            <MetricTile
+              label="VIDEO TRK"
+              value={`${debugStats.activeVideoTracks}`}
+            />
+            <MetricTile
+              label="AUDIO TRK"
+              value={`${debugStats.activeAudioTracks}`}
+            />
+          </View>
+          <View layout={{ flexDirection: 'row', gap: 8 }}>
+            <MetricTile
+              label="DATA CH"
+              value={`${debugStats.activeDataChannels}`}
+            />
+            <MetricTile
+              label="VIDEO VIEWS"
+              value={`${debugStats.activeVideoViews}`}
+            />
+          </View>
           <ActionButton
-            label="Refresh Diagnostics"
+            compact
+            label="Refresh Counters & Devices"
             onPress={() => {
               reloadAll().catch(() => {})
             }}
           />
-        </View>
+        </SectionCard>
 
-        <View style={{ background: 0x16161dff, cornerRadius: 16 }} layout={{ padding: 14, gap: 8 }}>
-          <Text fontSize={15} color="white">
-            Audio Routes
-          </Text>
+        <SectionCard
+          title="Audio Session & Routes"
+          subtitle="First-class output routing and Voice AI / Video Call presets"
+        >
           <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
             {routes.map((route) => (
               <ActionButton
                 key={route.id}
+                compact
                 label={`${route.isActive ? '● ' : ''}${route.name}`}
                 tone={route.isActive ? 'primary' : 'neutral'}
                 onPress={() => {
@@ -122,48 +148,79 @@ export function AudioDiagnosticsScreen() {
               />
             ))}
           </View>
-          <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+          <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
             <ActionButton
-              label="Mode: Voice AI"
+              compact
+              label="Preset: Voice AI"
               onPress={() => {
                 AudioSession.configure({ mode: 'voice-chat', defaultToSpeaker: true }).catch(() => {})
               }}
             />
             <ActionButton
-              label="Mode: Video Call"
+              compact
+              label="Preset: Video Call"
               onPress={() => {
                 AudioSession.configure({ mode: 'video-chat', defaultToSpeaker: true }).catch(() => {})
               }}
             />
           </View>
-        </View>
+        </SectionCard>
 
-        <View style={{ background: 0x16161dff, cornerRadius: 16 }} layout={{ padding: 14, gap: 8 }}>
-          <Text fontSize={15} color="white">
-            W3C web-compat Shim Verification
-          </Text>
-          <Text fontSize={12} color={0xb4b4c0ff}>
+        <SectionCard
+          title="W3C web-compat Shim"
+          subtitle="Drop-in compatibility for OpenAI Realtime, Gemini Live, mediasoup, Cloudflare Calls"
+          rightBadge={compatPass === undefined ? 'READY' : compatPass ? 'PASS' : 'FAIL'}
+          rightBadgeColor={
+            compatPass === undefined ? THEME.textMuted : compatPass ? THEME.green : THEME.red
+          }
+        >
+          <Text fontSize={12} color={THEME.textSecondary}>
             {compatStatus}
           </Text>
           <ActionButton
+            compact
             label="Run W3C Compat Self-Test"
             tone="primary"
             onPress={() => {
               runWebCompatCheck().catch(() => {})
             }}
           />
-        </View>
+        </SectionCard>
 
-        <View style={{ background: 0x16161dff, cornerRadius: 16 }} layout={{ padding: 14, gap: 6 }}>
-          <Text fontSize={15} color="white">
-            {`Enumerated Devices (${devices.length})`}
-          </Text>
-          {devices.map((d) => (
-            <Text key={`${d.kind}-${d.deviceId}`} fontSize={12} color={0xb4b4c0ff}>
-              {`[${d.kind}] ${d.label}${d.facing === undefined ? '' : ` (${d.facing})`}`}
-            </Text>
-          ))}
-        </View>
+        <SectionCard
+          title={`Hardware Devices (${devices.length})`}
+          subtitle="Enumerated natively via AVCaptureDevice (iOS) / Camera2 & AudioManager (Android)"
+        >
+          <View layout={{ gap: 6 }}>
+            {devices.map((d) => (
+              <View
+                key={`${d.kind}-${d.deviceId}`}
+                style={{ background: THEME.cardAlt, cornerRadius: 10 }}
+                layout={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 8,
+                  flexDirection: 'row',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <View layout={{ flex: 1 }}>
+                  <Text fontSize={12} color={THEME.textPrimary}>
+                    {d.label}
+                  </Text>
+                  <Text fontSize={10} color={THEME.textMuted}>
+                    {d.deviceId}
+                  </Text>
+                </View>
+                <StatusPill
+                  label={d.facing ? `${d.kind} · ${d.facing}` : d.kind}
+                  color={d.kind === 'videoinput' ? THEME.cyan : THEME.purple}
+                />
+              </View>
+            ))}
+          </View>
+        </SectionCard>
       </ScrollViewContent>
     </ScrollView>
   )
