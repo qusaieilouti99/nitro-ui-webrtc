@@ -13,6 +13,8 @@ target_include_directories(NitroWebRTCProcessors PRIVATE
 )
 target_sources(NitroWebRTCProcessors PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/NitroWebRTCProcessorsOnLoad.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JAudioFilterType.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JHybridAudioProcessorSpec.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JHybridVideoProcessorSpec.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JVideoFilterType.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/../shared/c++/NitroWebRTCProcessorsCxxModule.cpp"

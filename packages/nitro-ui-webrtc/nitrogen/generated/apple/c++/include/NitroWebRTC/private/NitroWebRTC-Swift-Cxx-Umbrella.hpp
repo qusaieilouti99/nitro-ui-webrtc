@@ -93,6 +93,7 @@
 #include <NitroWebRTC/private/RTCConfiguration-Swift.hpp>
 #include <NitroWebRTC/private/DegradationPreference-Swift.hpp>
 #include <NitroWebRTC/private/RtpSendParameters-Swift.hpp>
+#include <NitroWebRTC/private/RtpCodecCapability-Swift.hpp>
 #include <NitroWebRTC/private/VideoTrackSettings-Swift.hpp>
 #include <NitroWebRTC/private/HybridWebRTCDebugSpec_cxx-Swift.hpp>
 #include <NitroWebRTC/private/WebRTCDebugStats-Swift.hpp>

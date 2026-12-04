@@ -7,6 +7,7 @@
 internal import NitroModules
 internal import CxxStdlib
 internal import NitroWebRTCAppleCxx
+internal import NitroModulesAppleCxx
 
 /**
  * A class implementation that bridges HybridRtpTransceiverSpec over to C++.
@@ -163,9 +164,32 @@ public final class HybridRtpTransceiverSpec_cxx {
 
   // Methods
 
+  public final func setCodecPreferences(codecs: [RtpCodecCapability]) -> bridge.Result_void {
+    do {
+      try __implementation.setCodecPreferences(codecs: codecs)
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
+
   public final func stop() -> bridge.Result_void {
     do {
       try __implementation.stop()
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
+
+  // Static methods
+
+  public class func getCapabilities(kind: MediaKind, __onResult: UnsafeRawPointer) -> bridge.Result_void {
+    do {
+      let value = try HybridRtpTransceiver.getCapabilities(kind: kind)
+      withUnsafePointer(to: value) { pointer in
+        margelo.nitro.SwiftResultConsumer.consume(__onResult, UnsafeRawPointer(pointer))
+      }
       return bridge.Result_void.withValue()
     } catch {
       return bridge.Result_void.withError(error.toCpp())

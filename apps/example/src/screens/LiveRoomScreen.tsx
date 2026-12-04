@@ -37,7 +37,12 @@ import {
   type EncryptedMessageEvent,
   type FrameCryptorStats,
 } from 'nitro-ui-webrtc-e2ee'
-import { VideoProcessor, type VideoFilterType } from 'nitro-ui-webrtc-processors'
+import {
+  AudioProcessor,
+  VideoProcessor,
+  type AudioFilterType,
+  type VideoFilterType,
+} from 'nitro-ui-webrtc-processors'
 import { ActionButton } from '../components/ActionButton'
 import {
   AudioLevelMeter,
@@ -66,6 +71,15 @@ const FILTERS: readonly VideoFilterType[] = [
   'invert',
 ]
 
+const AUDIO_FILTERS: readonly AudioFilterType[] = [
+  'none',
+  'noise-gate',
+  'high-pass',
+  'voice-clarity',
+  'gain-boost',
+  'robot',
+]
+
 interface ChatLogItem {
   id: number
   direction: 'tx' | 'rx'
@@ -90,7 +104,7 @@ export function LiveRoomScreen({ embedded = false }: { embedded?: boolean }) {
   const insets = useSafeAreaInsets()
   const keyboardInset = useKeyboardInset()
   const deviceLabel = Platform.OS === 'ios' ? 'iPhone 15' : 'Galaxy S24 Ultra'
-  const gpuEngineLabel = Platform.OS === 'ios' ? 'Metal CoreImage' : 'Native I420 YUV'
+  const gpuEngineLabel = Platform.OS === 'ios' ? 'Metal CoreImage' : 'OpenGL ES 2.0 GPU'
 
   const [roomName, setRoomName] = useState<string>('demo')
   const [useUsbTunnel, setUseUsbTunnel] = useState(false)
@@ -116,6 +130,7 @@ export function LiveRoomScreen({ embedded = false }: { embedded?: boolean }) {
   const [fit, setFit] = useState<VideoFit>('cover')
   const [swapViews, setSwapViews] = useState(false)
   const [activeFilter, setActiveFilter] = useState<VideoFilterType>('none')
+  const [activeAudioFilter, setActiveAudioFilter] = useState<AudioFilterType>('none')
   const [remoteDims, setRemoteDims] = useState<VideoDimensions | undefined>(undefined)
   const [firstFrameMs, setFirstFrameMs] = useState<number | undefined>(undefined)
   const [snapshotInfo, setSnapshotInfo] = useState<string | undefined>(undefined)
@@ -235,12 +250,14 @@ export function LiveRoomScreen({ embedded = false }: { embedded?: boolean }) {
       localVideoRef.current = undefined
     }
     if (localAudioRef.current !== undefined) {
+      AudioProcessor.clearFilter('*')
       localAudioRef.current.stop()
       localAudioRef.current = undefined
     }
     setLocalVideoTrack(undefined)
     setLocalAudioTrack(undefined)
     setActiveFilter('none')
+    setActiveAudioFilter('none')
     setZoomFactor(1.0)
     setSwapViews(false)
     setRoomState('idle')
@@ -590,6 +607,15 @@ export function LiveRoomScreen({ embedded = false }: { embedded?: boolean }) {
       VideoProcessor.clearFilter(vt.id)
     } else {
       VideoProcessor.setFilter(vt.id, filter, 0.85)
+    }
+  }, [])
+
+  const applyAudioFilter = useCallback((filter: AudioFilterType) => {
+    setActiveAudioFilter(filter)
+    if (filter === 'none') {
+      AudioProcessor.clearFilter('*')
+    } else {
+      AudioProcessor.setFilter('*', filter, 0.75)
     }
   }, [])
 
@@ -1048,6 +1074,24 @@ export function LiveRoomScreen({ embedded = false }: { embedded?: boolean }) {
           rightBadgeColor={THEME.cyan}
         >
           <AudioLevelMeter level={micLevel.level} active={isMicOn && localAudioTrack !== undefined} />
+
+          {/* Pluggable Native Audio DSP Filters */}
+          <View layout={{ gap: 6 }}>
+            <Text fontSize={11} color={THEME.textMuted}>
+              Audio DSP (off UI thread):
+            </Text>
+            <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              {AUDIO_FILTERS.map((af) => (
+                <ActionButton
+                  key={af}
+                  compact
+                  label={af.toUpperCase()}
+                  tone={activeAudioFilter === af ? 'primary' : 'neutral'}
+                  onPress={() => applyAudioFilter(af)}
+                />
+              ))}
+            </View>
+          </View>
 
           <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
             <ActionButton compact label={isSpeaker ? 'Speaker' : 'Earpiece'} onPress={toggleSpeaker} />

@@ -67,6 +67,7 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
       }
 
       return Promise.parallel(WebRTCEngine.captureExecutor) {
+        ScreenCaptureForegroundService.start(ctx)
         val width = options.width?.toInt() ?: 1280
         val height = options.height?.toInt() ?: 720
         val fps = options.fps?.toInt() ?: 30
@@ -144,6 +145,7 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
       try { oldCapturer?.dispose() } catch (_: Throwable) {}
       try { oldHelper?.dispose() } catch (_: Throwable) {}
       try { oldSource?.dispose() } catch (_: Throwable) {}
+      try { ScreenCaptureForegroundService.stop(WebRTCEngine.requireContext()) } catch (_: Throwable) {}
 
       updateStatus(ScreenCaptureState.STOPPED, null, null)
     }

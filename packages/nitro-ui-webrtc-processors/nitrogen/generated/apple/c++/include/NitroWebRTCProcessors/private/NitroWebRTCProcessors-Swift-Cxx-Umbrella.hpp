@@ -27,9 +27,11 @@
 #endif
 
 
-#include <NitroWebRTCProcessors/private/HybridVideoProcessorSpec_cxx-Swift.hpp>
-#include <NitroWebRTCProcessors/private/VideoFilterType-Swift.hpp>
+#include <NitroWebRTCProcessors/private/HybridAudioProcessorSpec_cxx-Swift.hpp>
+#include <NitroWebRTCProcessors/private/AudioFilterType-Swift.hpp>
 #include <NitroModules/NitroModules-Swift-Cxx-Umbrella.hpp>
 #include <NitroModules/JSIConverter+SwiftString.hpp>
 #include <NitroModules/JSIConverter+SwiftOptional.hpp>
 #include <NitroModules/Result.hpp>
+#include <NitroWebRTCProcessors/private/HybridVideoProcessorSpec_cxx-Swift.hpp>
+#include <NitroWebRTCProcessors/private/VideoFilterType-Swift.hpp>

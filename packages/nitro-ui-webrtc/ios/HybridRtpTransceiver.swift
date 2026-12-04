@@ -45,7 +45,60 @@ final class HybridRtpTransceiver: HybridRtpTransceiverSpec {
     return try! HybridRtpReceiver(nativeReceiver: nativeTransceiver.receiver, peerConnection: peerConnection)
   }
 
+  func setCodecPreferences(codecs: [RtpCodecCapability]) throws {
+    let kindString = nativeTransceiver.mediaType == .audio
+      ? kRTCMediaStreamTrackKindAudio
+      : kRTCMediaStreamTrackKindVideo
+    let available = WebRTCEngine.shared.factory.rtpSenderCapabilities(forKind: kindString).codecs
+
+    var matched: [RTCRtpCodecCapability] = []
+    for requested in codecs {
+      let targetMime = requested.mimeType.lowercased()
+      if let found = available.first(where: { cap in
+        guard cap.mimeType.lowercased() == targetMime else { return false }
+        if let cr = cap.clockRate, cr.intValue != Int(requested.clockRate) {
+          return false
+        }
+        if let wantedFmtp = requested.sdpFmtpLine, !wantedFmtp.isEmpty {
+          let actualFmtp = Self.formatFmtp(cap.parameters)
+          if actualFmtp != wantedFmtp {
+            return false
+          }
+        }
+        return true
+      }) {
+        matched.append(found)
+      }
+    }
+
+    try nativeTransceiver.setCodecPreferences(matched)
+  }
+
+  static func getCapabilities(kind: MediaKind) throws -> [RtpCodecCapability] {
+    let kindString = kind == .audio
+      ? kRTCMediaStreamTrackKindAudio
+      : kRTCMediaStreamTrackKindVideo
+    let caps = WebRTCEngine.shared.factory.rtpSenderCapabilities(forKind: kindString).codecs
+    return caps.map { cap in
+      let fmtp = Self.formatFmtp(cap.parameters)
+      return RtpCodecCapability(
+        mimeType: cap.mimeType,
+        clockRate: cap.clockRate?.doubleValue ?? 0,
+        channels: cap.numChannels?.doubleValue,
+        sdpFmtpLine: fmtp.isEmpty ? nil : fmtp
+      )
+    }
+  }
+
   func stop() throws {
     nativeTransceiver.stopInternal()
+  }
+
+  private static func formatFmtp(_ parameters: [String: String]) -> String {
+    guard !parameters.isEmpty else { return "" }
+    return parameters
+      .sorted { $0.key < $1.key }
+      .map { "\($0.key)=\($0.value)" }
+      .joined(separator: ";")
   }
 }

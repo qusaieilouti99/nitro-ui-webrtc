@@ -21,13 +21,14 @@ public protocol HybridRtpTransceiverSpec_protocol: HybridRtpTransceiverSpec_base
   var receiver: (any HybridRtpReceiverSpec) { get }
 
   // Methods
+  func setCodecPreferences(codecs: [RtpCodecCapability]) throws -> Void
   func stop() throws -> Void
 
   // Static Properties
 
 
   // Static Methods
-
+  static func getCapabilities(kind: MediaKind) throws -> [RtpCodecCapability]
 }
 
 public extension HybridRtpTransceiverSpec_protocol {

@@ -68,6 +68,7 @@ target_sources(NitroWebRTC PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JRTCStatsEntry.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JRTCStatsReport.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JRtcpMuxPolicy.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JRtpCodecCapability.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JRtpEncodingParameters.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JRtpSendParameters.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JRtpTransceiverInit.cpp"

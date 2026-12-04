@@ -4,6 +4,7 @@ import androidx.annotation.Keep
 import com.facebook.proguard.annotations.DoNotStrip
 import com.margelo.nitro.webrtc.WebRTCEngine
 import org.webrtc.JavaI420Buffer
+import org.webrtc.TextureBufferImpl
 import org.webrtc.VideoFrame
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
@@ -16,6 +17,7 @@ import kotlin.math.roundToInt
 class HybridVideoProcessor : HybridVideoProcessorSpec() {
   companion object : HybridVideoProcessorSpec.Companion {
     private val activeFilters = ConcurrentHashMap<String, VideoFilterType>()
+    private val glRenderer = ThreadLocal.withInitial { GlVideoFilterRenderer() }
 
     override fun setFilter(trackId: String, filter: VideoFilterType, intensity: Double?) {
       if (filter == VideoFilterType.NONE) {
@@ -44,6 +46,20 @@ class HybridVideoProcessor : HybridVideoProcessorSpec() {
       intensity: Double,
       frame: VideoFrame
     ): VideoFrame {
+      // Fast zero-CPU-copy OpenGL ES 2.0 GPU shader path for hardware camera TextureBuffers.
+      val buffer = frame.buffer
+      if (buffer is TextureBufferImpl) {
+        val gpuFrame = try {
+          glRenderer.get()?.processTextureFrame(frame, buffer, filter, intensity)
+        } catch (_: Throwable) {
+          null
+        }
+        if (gpuFrame != null) {
+          return gpuFrame
+        }
+      }
+
+      // Software fallback for non-texture I420 frames.
       val srcI420 = frame.buffer.toI420() ?: return frame
       try {
         val width = srcI420.width

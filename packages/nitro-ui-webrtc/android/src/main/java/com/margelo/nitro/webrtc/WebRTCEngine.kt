@@ -42,6 +42,7 @@ object WebRTCEngine {
   private val activeVideoViews = AtomicInteger(0)
   private val videoTrackRegistry = ConcurrentHashMap<String, WeakReference<NativeVideoTrack>>()
   private val frameProcessors = ConcurrentHashMap<String, (VideoFrame) -> VideoFrame>()
+  private val audioProcessors = ConcurrentHashMap<String, (ByteArray, Int, Int) -> Unit>()
 
   fun registerVideoTrack(track: NativeVideoTrack) {
     videoTrackRegistry[track.id()] = WeakReference(track)
@@ -67,6 +68,19 @@ object WebRTCEngine {
   fun processCapturedFrame(trackId: String, frame: VideoFrame): VideoFrame {
     val proc = frameProcessors[trackId] ?: frameProcessors["*"] ?: return frame
     return proc(frame)
+  }
+
+  fun setAudioProcessor(trackId: String, processor: ((ByteArray, Int, Int) -> Unit)?) {
+    if (processor == null) {
+      audioProcessors.remove(trackId)
+    } else {
+      audioProcessors[trackId] = processor
+    }
+  }
+
+  fun processAudioSamples(trackId: String, pcm16: ByteArray, sampleRate: Int, channels: Int) {
+    val proc = audioProcessors[trackId] ?: audioProcessors["*"] ?: return
+    proc(pcm16, sampleRate, channels)
   }
 
   @Volatile
@@ -125,6 +139,16 @@ object WebRTCEngine {
         val audioDeviceModule = JavaAudioDeviceModule.builder(ctx)
           .setUseHardwareAcousticEchoCanceler(true)
           .setUseHardwareNoiseSuppressor(true)
+          .setSamplesReadyCallback { audioSamples ->
+            if (audioProcessors.isNotEmpty()) {
+              processAudioSamples(
+                "*",
+                audioSamples.data,
+                audioSamples.sampleRate,
+                audioSamples.channelCount
+              )
+            }
+          }
           .createAudioDeviceModule()
 
         val created = PeerConnectionFactory.builder()

@@ -24,6 +24,17 @@ export interface RtpSendParameters {
   degradationPreference?: DegradationPreference
 }
 
+export interface RtpCodecCapability {
+  /** Standard MIME type such as `"video/AV1"`, `"video/H264"`, `"video/VP9"`, or `"audio/opus"`. */
+  mimeType: string
+  /** Codec clock rate in Hz (e.g., `90000` for video, `48000` for Opus). */
+  clockRate: number
+  /** Audio channel count (e.g., `2` for stereo Opus); omitted for video codecs. */
+  channels?: number
+  /** Optional `a=fmtp` parameter string (e.g., `"profile-level-id=42e01f;level-asymmetry-allowed=1"`). */
+  sdpFmtpLine?: string
+}
+
 export interface RtpTransceiverInit {
   direction?: TransceiverDirection
   streamIds?: string[]

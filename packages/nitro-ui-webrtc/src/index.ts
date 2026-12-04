@@ -75,10 +75,17 @@ export type {
   RTCConfiguration,
   RtcpMuxPolicy,
 } from './specs/types/RTCConfiguration'
+export {
+  createSimulcastEncodings,
+  prioritizeCodecs,
+  type SimulcastPreset,
+} from './simulcast'
+
 export type {
   DegradationPreference,
   RTCStatsEntry,
   RTCStatsReport,
+  RtpCodecCapability,
   RtpEncodingParameters,
   RtpSendParameters,
   RtpTransceiverInit,

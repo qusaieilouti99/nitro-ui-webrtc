@@ -53,8 +53,8 @@ Install only what your app needs — **every sibling package is optional and rep
 | [`nitro-ui-webrtc`](./packages/nitro-ui-webrtc) | **Headless Core** — `PeerConnection`, `MediaDevices`, `AudioSession`, `VideoTrack`, `AudioTrack`, `DataChannel`, `RtpSender/Receiver/Transceiver`, `WebRTCDebug`, React 19 hooks & `web-compat` | Swift (iOS M158) + Kotlin (Android M150) | Core engine |
 | [`nitro-ui-webrtc-view`](./packages/nitro-ui-webrtc-view) | **Native Video Renderer** — `<RTCVideoView />` (`AVSampleBufferDisplayLayer` + Metal rotation + PiP on iOS; shared `EglBase` `TextureView`/`SurfaceView` on Android) | Swift + Kotlin | ✅ Yes (plug in custom Metal / Skia / 3D renderer) |
 | [`nitro-ui-webrtc-e2ee`](./packages/nitro-ui-webrtc-e2ee) | **End-to-End Encryption** — Zero-dependency C++20 SFrame + NIST AES-256-GCM + RFC 5869 HKDF-SHA256 (`KeyProvider`, `FrameCryptor`, `EncryptedDataChannel`) | **Shared C++20** (iOS & Android) | ✅ Yes (plug in BoringSSL / MLS / Signal / custom C++) |
-| [`nitro-ui-webrtc-processors`](./packages/nitro-ui-webrtc-processors) | **Pre-Encode Video Filters** — Real-time `blur`, `noir`, `sepia`, `pixelate`, `vivid`, `invert` applied before Chromium encodes | Metal CoreImage + NV12 pool (iOS) / I420 YUV (Android) | ✅ Yes (plug in CoreML / Vision / MediaPipe / OpenGL) |
-| [`nitro-ui-webrtc-screen`](./packages/nitro-ui-webrtc-screen) | **Screen Sharing** — iOS ReplayKit (in-app & Broadcast Picker) + Android `MediaProjection` (`ScreenCapturerAndroid`) | Swift + Kotlin | ✅ Yes |
+| [`nitro-ui-webrtc-processors`](./packages/nitro-ui-webrtc-processors) | **Pre-Encode GPU Video & Audio DSP** — Real-time video filters (`blur`, `noir`, `sepia`, `pixelate`, `vivid`, `invert`) + PCM16 audio DSP (`noise-gate`, `high-pass`, `voice-clarity`, `gain-boost`, `robot`) | Metal CoreImage (iOS) / **OpenGL ES 2.0 GPU Shaders** (Android) + Native PCM16 DSP | ✅ Yes (plug in CoreML / Vision / MediaPipe / RNNoise / Krisp) |
+| [`nitro-ui-webrtc-screen`](./packages/nitro-ui-webrtc-screen) | **Screen Sharing** — iOS ReplayKit (in-app + Broadcast Extension template) + Android 14+ `MediaProjection` Foreground Service (`ScreenCapturerAndroid`) | Swift + Kotlin | ✅ Yes |
 
 ---
 
@@ -265,18 +265,42 @@ rtpSender.setNativeFrameEncryptor(cryptor.getNativeEncryptorHandle())
 rtpReceiver.setNativeFrameDecryptor(cryptor.getNativeDecryptorHandle())
 ```
 
-### 4. 🔥 Pre-Encode Real-Time GPU Video Filters (`nitro-ui-webrtc-processors`)
+### 4. 🔥 Pre-Encode GPU Video Filters & Audio DSP (`nitro-ui-webrtc-processors`)
 
 ```ts
-import { VideoProcessor } from 'nitro-ui-webrtc-processors'
+import { AudioProcessor, VideoProcessor } from 'nitro-ui-webrtc-processors'
 
-// Runs pre-encode off the UI thread (Metal CoreImage on iOS, I420 YUV on Android)
+// Runs pre-encode off the UI thread (Metal CoreImage on iOS, OpenGL ES 2.0 GPU shaders on Android)
 // Both local preview AND remote peers see the filtered stream live!
 VideoProcessor.setFilter(videoTrack.id, 'noir', 0.85)
 VideoProcessor.clearFilter(videoTrack.id)
+
+// Native PCM16 Audio DSP off the UI thread ('noise-gate' | 'high-pass' | 'voice-clarity' | 'gain-boost' | 'robot')
+AudioProcessor.setFilter('*', 'voice-clarity', 0.75)
+AudioProcessor.clearFilter('*')
 ```
 
-### 5. 🌐 W3C `web-compat` Shim (OpenAI Realtime, Gemini Live, `mediasoup`, Cloudflare Calls)
+### 5. 📡 Simulcast, SVC & Codec Preferences (`nitro-ui-webrtc`)
+
+```ts
+import {
+  RtpTransceiver,
+  createSimulcastEncodings,
+  prioritizeCodecs,
+} from 'nitro-ui-webrtc'
+
+// 3-layer HD simulcast ('q' / 'h' / 'f') or AV1/VP9 SVC ('svc-l3t3')
+const transceiver = pc.addTransceiver(videoTrack, {
+  direction: 'sendonly',
+  sendEncodings: createSimulcastEncodings('hd'),
+})
+
+// Prioritize AV1 → H.265 → H.264 hardware codecs
+const videoCaps = RtpTransceiver.getCapabilities('video')
+transceiver.setCodecPreferences(prioritizeCodecs(videoCaps, ['video/AV1', 'video/H265', 'video/H264']))
+```
+
+### 6. 🌐 W3C `web-compat` Shim (OpenAI Realtime, Gemini Live, `mediasoup`, Cloudflare Calls)
 
 ```ts
 import { registerWebRTCGlobals } from 'nitro-ui-webrtc/web-compat'
@@ -294,6 +318,7 @@ registerWebRTCGlobals()
 | Plugin Type | Native Extension Point | Runs On |
 |---|---|---|
 | **Custom Video Processor** (e.g., CoreML background blur, MediaPipe face mesh, AR overlays) | **iOS:** `NitroWebRTCTrackRegistry.setFrameProcessorForTrackId:block:` (`(RTCVideoFrame) -> RTCVideoFrame`)<br>**Android:** `WebRTCEngine.setFrameProcessor(trackId, (VideoFrame) -> VideoFrame)` | Native capture / GPU thread (never NitroUI UI thread) |
+| **Custom Audio DSP Processor** (e.g., RNNoise, Krisp, custom C++ voice effects) | **iOS:** `NitroWebRTCTrackRegistry.setAudioProcessorForTrackId:block:`<br>**Android:** `WebRTCEngine.setAudioProcessor(trackId, (ByteArray, Int, Int) -> Unit)` | Native audio capture thread (never NitroUI UI thread) |
 | **Custom E2EE / Frame Cryptor** (e.g., MLS, Signal Protocol, BoringSSL, hardware enclave) | `RtpSender.setNativeFrameEncryptor(ptr: Int64)` & `RtpReceiver.setNativeFrameDecryptor(ptr: Int64)` (C++ `webrtc::FrameEncryptorInterface*` / `FrameDecryptorInterface*`) | Chromium C++ RTP media worker thread |
 | **Custom Video Renderer** (e.g., Skia, custom Metal shaders, 3D scene) | **iOS:** `NitroWebRTCTrackRegistry.trackForId:` (`RTCVideoTrack`)<br>**Android:** `WebRTCEngine.findVideoTrack(id)` + shared `WebRTCEngine.eglBase` | Native GPU compositor thread |
 | **Custom Signaling / SFU** | Signaling-agnostic core + `nitro-ui-webrtc/web-compat` | Async / JS |
@@ -376,15 +401,14 @@ Want to bump Chromium milestones or enable custom native C++ RTP hooks on iOS? E
 
 ## 🗺️ Roadmap to v1.0
 
-- [x] Headless core (`nitro-ui-webrtc`) with 11 Nitro v1 specs, zero-copy DataChannels, CallKit/Telecom-safe `AudioSession`, React 19 hooks, and W3C `web-compat`
+- [x] Headless core (`nitro-ui-webrtc`) with 11 Nitro v1 specs, zero-copy DataChannels, Simulcast/SVC & `setCodecPreferences`, CallKit/Telecom-safe `AudioSession`, React 19 hooks, and W3C `web-compat`
 - [x] Native `<RTCVideoView />` (`nitro-ui-webrtc-view`) with iOS `AVSampleBufferDisplayLayer` + Metal rotation + PiP & Android shared `EglBase`
 - [x] Shared C++20 SFrame AES-256-GCM + HKDF-SHA256 (`nitro-ui-webrtc-e2ee`) + live-toggleable `EncryptedDataChannel`
-- [x] Pre-encode native video filters (`nitro-ui-webrtc-processors`)
-- [x] Native screen sharing (`nitro-ui-webrtc-screen`)
+- [x] Pre-encode GPU video filters (iOS Metal + Android OpenGL ES 2.0 shaders) & pluggable Audio DSP (`nitro-ui-webrtc-processors`)
+- [x] Native screen sharing (`nitro-ui-webrtc-screen`) with Android 14+ `MediaProjection` Foreground Service & iOS Broadcast Upload Extension template
+- [x] Full CI verification (TypeScript, Bun unit tests, native Android Gradle APK build, native iOS Simulator `xcodebuild`)
 - [ ] Prebuilt Chromium iOS XCFramework release with `sdk/objc` `FrameEncryptorInterface` / `FrameDecryptorInterface` hooks for native iOS RTP video/audio packet E2EE
-- [ ] Android OpenGL ES shader path for `nitro-ui-webrtc-processors` & C++ Audio DSP processor hook
-- [ ] iOS Broadcast Upload Extension template & Android 14+ `MediaProjection` foreground service helper
-- [ ] npm package publishing pipeline & demo video showcase
+- [ ] npm v1.0.0 package publication & demo video showcase
 
 ---
 

@@ -56,6 +56,10 @@ abstract class HybridRtpTransceiverSpec: HybridObject() {
   // Methods
   @DoNotStrip
   @Keep
+  abstract fun setCodecPreferences(codecs: Array<RtpCodecCapability>): Unit
+
+  @DoNotStrip
+  @Keep
   abstract fun stop(): Unit
 
   // Default implementation of `HybridObject.toString()`
@@ -87,7 +91,7 @@ abstract class HybridRtpTransceiverSpec: HybridObject() {
 
 
     // Static Methods
-
+    fun getCapabilities(kind: MediaKind): Array<RtpCodecCapability>
   }
 
   protected companion object Bridge {
@@ -95,5 +99,13 @@ abstract class HybridRtpTransceiverSpec: HybridObject() {
 
     private val implementationCompanion: Companion
       get() = HybridRtpTransceiver
+
+    // Static methods
+    @JvmStatic
+    @DoNotStrip
+    @Keep
+    private fun getCapabilities_cxx(kind: MediaKind): Array<RtpCodecCapability> {
+      return HybridRtpTransceiver.getCapabilities(kind)
+    }
   }
 }

@@ -7,21 +7,37 @@
 
 #pragma once
 
-// Forward declaration of `HybridVideoProcessorSpec_cxx` to properly resolve imports.
-namespace NitroWebRTCProcessors { class HybridVideoProcessorSpec_cxx; }
-// Forward declaration of `VideoFilterType` to properly resolve imports.
-namespace NitroWebRTCProcessors { class VideoFilterType; }
+// Forward declaration of `HybridAudioProcessorSpec_cxx` to properly resolve imports.
+namespace NitroWebRTCProcessors { class HybridAudioProcessorSpec_cxx; }
+// Forward declaration of `AudioFilterType` to properly resolve imports.
+namespace NitroWebRTCProcessors { class AudioFilterType; }
 namespace swift { class String; }
 #ifndef SWIFT_SWIFT_H
 namespace swift { template <class T> class Optional; }
 #endif
 #include <NitroModules/Result.hpp>
+// Forward declaration of `HybridVideoProcessorSpec_cxx` to properly resolve imports.
+namespace NitroWebRTCProcessors { class HybridVideoProcessorSpec_cxx; }
+// Forward declaration of `VideoFilterType` to properly resolve imports.
+namespace NitroWebRTCProcessors { class VideoFilterType; }
 #include <NitroModules/HybridObject.hpp>
+// Forward declaration of `HybridAudioProcessorSpecSwift` to properly resolve imports.
+namespace margelo::nitro::webrtcprocessors { class HybridAudioProcessorSpecSwift; }
+#include <NitroModules/NitroDefines.hpp>
 // Forward declaration of `HybridVideoProcessorSpecSwift` to properly resolve imports.
 namespace margelo::nitro::webrtcprocessors { class HybridVideoProcessorSpecSwift; }
-#include <NitroModules/NitroDefines.hpp>
 
 namespace margelo::nitro::webrtcprocessors::swift_bridge {
+  using std__shared_ptr_margelo__nitro__webrtcprocessors__HybridAudioProcessorSpec_ = std::shared_ptr<margelo::nitro::webrtcprocessors::HybridAudioProcessorSpecSwift>;
+  using std__weak_ptr_margelo__nitro__webrtcprocessors__HybridAudioProcessorSpec_ = std::weak_ptr<margelo::nitro::webrtcprocessors::HybridAudioProcessorSpecSwift>;
+  inline std__weak_ptr_margelo__nitro__webrtcprocessors__HybridAudioProcessorSpec_ weakify_std__shared_ptr_margelo__nitro__webrtcprocessors__HybridAudioProcessorSpec_(const std__shared_ptr_margelo__nitro__webrtcprocessors__HybridAudioProcessorSpec_& value) {
+    return value;
+  }
+  std__shared_ptr_margelo__nitro__webrtcprocessors__HybridAudioProcessorSpec_ create_std__shared_ptr_margelo__nitro__webrtcprocessors__HybridAudioProcessorSpec_(void* NON_NULL pointer);
+  void* NON_NULL get_std__shared_ptr_margelo__nitro__webrtcprocessors__HybridAudioProcessorSpec_(const std::shared_ptr<HybridObject>& value);
+  // Distinct specializations prevent duplicate Swift metadata across module headers.
+  struct ResultTag {};
+  using Result_void = Result<void, margelo::nitro::webrtcprocessors::swift_bridge::ResultTag>;
   using std__shared_ptr_margelo__nitro__webrtcprocessors__HybridVideoProcessorSpec_ = std::shared_ptr<margelo::nitro::webrtcprocessors::HybridVideoProcessorSpecSwift>;
   using std__weak_ptr_margelo__nitro__webrtcprocessors__HybridVideoProcessorSpec_ = std::weak_ptr<margelo::nitro::webrtcprocessors::HybridVideoProcessorSpecSwift>;
   inline std__weak_ptr_margelo__nitro__webrtcprocessors__HybridVideoProcessorSpec_ weakify_std__shared_ptr_margelo__nitro__webrtcprocessors__HybridVideoProcessorSpec_(const std__shared_ptr_margelo__nitro__webrtcprocessors__HybridVideoProcessorSpec_& value) {
@@ -29,7 +45,4 @@ namespace margelo::nitro::webrtcprocessors::swift_bridge {
   }
   std__shared_ptr_margelo__nitro__webrtcprocessors__HybridVideoProcessorSpec_ create_std__shared_ptr_margelo__nitro__webrtcprocessors__HybridVideoProcessorSpec_(void* NON_NULL pointer);
   void* NON_NULL get_std__shared_ptr_margelo__nitro__webrtcprocessors__HybridVideoProcessorSpec_(const std::shared_ptr<HybridObject>& value);
-  // Distinct specializations prevent duplicate Swift metadata across module headers.
-  struct ResultTag {};
-  using Result_void = Result<void, margelo::nitro::webrtcprocessors::swift_bridge::ResultTag>;
 } // namespace margelo::nitro::webrtcprocessors::swift_bridge

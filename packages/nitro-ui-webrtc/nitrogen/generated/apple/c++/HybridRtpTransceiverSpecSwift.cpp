@@ -48,11 +48,30 @@ namespace margelo::nitro::webrtc {
 
   // Methods
 
+  void HybridRtpTransceiverSpecSwift::setCodecPreferences(const swift::Array<::NitroWebRTC::RtpCodecCapability>& codecs) {
+    auto __result = _swiftPart.setCodecPreferences(codecs);
+    if (__result.hasError()) [[unlikely]] {
+      std::rethrow_exception(__result.error());
+    }
+  }
+
   void HybridRtpTransceiverSpecSwift::stop() {
     auto __result = _swiftPart.stop();
     if (__result.hasError()) [[unlikely]] {
       std::rethrow_exception(__result.error());
     }
+  }
+
+  // Static methods
+
+  swift::Array<::NitroWebRTC::RtpCodecCapability> HybridRtpTransceiverSpecSwift::getCapabilities(::NitroWebRTC::MediaKind kind) {
+    auto __result = receiveSwiftResult<swift::Array<::NitroWebRTC::RtpCodecCapability>>([&](const void* __onResult) {
+      return ::NitroWebRTC::HybridRtpTransceiverSpec_cxx::getCapabilities(kind, __onResult);
+    });
+    if (__result.hasError()) [[unlikely]] {
+      std::rethrow_exception(__result.error());
+    }
+    return std::move(__result.value());
   }
 
   const std::shared_ptr<const HybridClass>& HybridRtpTransceiverSpecSwift::Class::get() {
@@ -63,7 +82,9 @@ namespace margelo::nitro::webrtc {
       clazz.registerHybridProperty("currentDirection", &HybridRtpTransceiverSpecSwift::getCurrentDirection);
       clazz.registerHybridProperty("sender", &HybridRtpTransceiverSpecSwift::getSender);
       clazz.registerHybridProperty("receiver", &HybridRtpTransceiverSpecSwift::getReceiver);
+      clazz.registerHybridMethod("setCodecPreferences", &HybridRtpTransceiverSpecSwift::setCodecPreferences);
       clazz.registerHybridMethod("stop", &HybridRtpTransceiverSpecSwift::stop);
+      clazz.registerStaticHybridMethod("getCapabilities", &HybridRtpTransceiverSpecSwift::getCapabilities);
     });
     return hybridClass;
   }

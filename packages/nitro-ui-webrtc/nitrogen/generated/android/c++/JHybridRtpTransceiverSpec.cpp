@@ -16,12 +16,19 @@
 #include <NitroModules/JNIConverter+HybridObject.hpp>
 #include <NitroModules/JSIConverter+JHybridObject.hpp>
 #include <NitroWebRTC/private/JHybridRtpReceiverSpec.hpp>
+#include <NitroWebRTC/private/JRtpCodecCapability.hpp>
+#include <NitroModules/JNIConverter+Array.hpp>
+#include <NitroModules/JSIConverter+JArrayClass.hpp>
 
 namespace margelo::nitro::webrtc {
 
   JHybridRtpTransceiverSpec::~JHybridRtpTransceiverSpec() = default;
 
-
+  jni::local_ref<jni::JArrayClass<JRtpCodecCapability>> JHybridRtpTransceiverSpec::getCapabilities(const jni::local_ref<JMediaKind>& kind) {
+    static const auto __method = JHybridRtpTransceiverSpec::JavaPart::javaClassStatic()->getStaticMethod<jni::local_ref<jni::JArrayClass<JRtpCodecCapability>>(jni::alias_ref<JMediaKind> /* kind */)>("getCapabilities_cxx");
+    auto __result = __method(JHybridRtpTransceiverSpec::JavaPart::javaClassStatic(), kind);
+    return __result;
+  }
 
   const std::shared_ptr<const HybridClass>& JHybridRtpTransceiverSpec::Class::get() {
     static const auto hybridClass = HybridClass::create<Class>([](HybridClass& clazz) {
@@ -31,7 +38,9 @@ namespace margelo::nitro::webrtc {
       clazz.registerHybridProperty("currentDirection", &JHybridRtpTransceiverSpec::getCurrentDirection);
       clazz.registerHybridProperty("sender", &JHybridRtpTransceiverSpec::getSender);
       clazz.registerHybridProperty("receiver", &JHybridRtpTransceiverSpec::getReceiver);
+      clazz.registerHybridMethod("setCodecPreferences", &JHybridRtpTransceiverSpec::setCodecPreferences);
       clazz.registerHybridMethod("stop", &JHybridRtpTransceiverSpec::stop);
+      clazz.registerStaticHybridMethod("getCapabilities", &JHybridRtpTransceiverSpec::getCapabilities);
     });
     return hybridClass;
   }
@@ -106,6 +115,10 @@ namespace margelo::nitro::webrtc {
   }
 
   // Methods
+  void JHybridRtpTransceiverSpec::setCodecPreferences(const jni::local_ref<jni::JArrayClass<JRtpCodecCapability>>& codecs) {
+    static const auto __method = CxxPart::getClass()->getNonvirtualMethod<void(jni::alias_ref<jni::JArrayClass<JRtpCodecCapability>> /* codecs */)>("setCodecPreferences");
+    __method(_javaPart, CxxPart::getClass(), codecs);
+  }
   void JHybridRtpTransceiverSpec::stop() {
     static const auto __method = CxxPart::getClass()->getNonvirtualMethod<void()>("stop");
     __method(_javaPart, CxxPart::getClass());

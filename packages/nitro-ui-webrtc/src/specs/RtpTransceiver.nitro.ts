@@ -2,7 +2,7 @@ import { Android, iOS, type HybridObject } from 'nitro-core'
 import type { RtpReceiver } from './RtpReceiver.nitro'
 import type { RtpSender } from './RtpSender.nitro'
 import type { MediaKind } from './types/MediaTypes'
-import type { TransceiverDirection } from './types/RtpTypes'
+import type { RtpCodecCapability, TransceiverDirection } from './types/RtpTypes'
 
 export * from '#nitro/RtpTransceiver'
 
@@ -16,6 +16,12 @@ export declare class RtpTransceiver extends HybridObject {
   readonly currentDirection?: TransceiverDirection
   readonly sender: RtpSender
   readonly receiver: RtpReceiver
+
+  /** Overrides the negotiated codec order for this transceiver (e.g., prioritize AV1 / H.265 / H.264 / VP9). */
+  setCodecPreferences(codecs: RtpCodecCapability[]): void
+
+  /** Queries hardware & software codecs supported by Chromium for `'audio'` or `'video'`. */
+  static getCapabilities(kind: MediaKind): RtpCodecCapability[]
 
   stop(): void
 }

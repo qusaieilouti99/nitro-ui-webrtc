@@ -22,6 +22,10 @@
 #include <NitroModules/JNIConverter+HybridObject.hpp>
 #include <NitroModules/JSIConverter+JHybridObject.hpp>
 #include <NitroWebRTC/private/JHybridRtpReceiverSpecJavaPart.hpp>
+#include <NitroWebRTC/private/JRtpCodecCapability.hpp>
+#include <NitroModules/JNIConverter+Array.hpp>
+#include <NitroModules/JSIConverter+JArrayClass.hpp>
+#include <NitroWebRTC/private/JHybridRtpTransceiverSpec.hpp>
 
 namespace margelo::nitro::webrtc {
 
@@ -77,11 +81,12 @@ namespace margelo::nitro::webrtc {
 
   public:
     // Methods
+    void setCodecPreferences(const jni::local_ref<jni::JArrayClass<JRtpCodecCapability>>& codecs);
     void stop();
 
   public:
     // Constructor and static members
-
+    static jni::local_ref<jni::JArrayClass<JRtpCodecCapability>> getCapabilities(const jni::local_ref<JMediaKind>& kind);
 
   protected:
     const std::shared_ptr<const HybridClass>& getHybridClass() override {

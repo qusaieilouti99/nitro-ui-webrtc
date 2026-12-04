@@ -11,6 +11,11 @@ final class NitroWebRTCTrackRegistry: NSObject {
   private static let lock = NSLock()
   private static let tracks = NSMapTable<NSString, RTCVideoTrack>.strongToWeakObjects()
   private static var processors: [String: FrameProcessorBlock] = [:]
+  private static var audioProcessors: [String: AudioProcessorBlock] = [:]
+
+  typealias AudioProcessorBlock = @convention(block) (
+    UnsafeMutablePointer<Int16>, Int32, Int32, Int32
+  ) -> Void
 
   static func register(_ track: RTCVideoTrack) {
     lock.lock()
@@ -63,6 +68,30 @@ final class NitroWebRTCTrackRegistry: NSObject {
       return processor(frame)
     }
     return frame
+  }
+
+  @objc(setAudioProcessorForTrackId:block:)
+  static func setAudioProcessor(forTrackId trackId: String, block: AnyObject?) {
+    lock.lock()
+    if let block {
+      audioProcessors[trackId] = unsafeBitCast(block, to: AudioProcessorBlock.self)
+    } else {
+      audioProcessors.removeValue(forKey: trackId)
+    }
+    lock.unlock()
+  }
+
+  static func processAudioSamples(
+    _ samples: UnsafeMutablePointer<Int16>,
+    frameCount: Int32,
+    sampleRate: Int32,
+    channels: Int32,
+    trackId: String
+  ) {
+    lock.lock()
+    let proc = audioProcessors[trackId] ?? audioProcessors["*"]
+    lock.unlock()
+    proc?(samples, frameCount, sampleRate, channels)
   }
 
   @objc(adjustVideoViews:)

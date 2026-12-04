@@ -134,6 +134,8 @@ namespace NitroWebRTC { class RTCConfiguration; }
 namespace NitroWebRTC { class DegradationPreference; }
 // Forward declaration of `RtpSendParameters` to properly resolve imports.
 namespace NitroWebRTC { class RtpSendParameters; }
+// Forward declaration of `RtpCodecCapability` to properly resolve imports.
+namespace NitroWebRTC { class RtpCodecCapability; }
 // Forward declaration of `VideoTrackSettings` to properly resolve imports.
 namespace NitroWebRTC { class VideoTrackSettings; }
 // Forward declaration of `HybridWebRTCDebugSpec_cxx` to properly resolve imports.

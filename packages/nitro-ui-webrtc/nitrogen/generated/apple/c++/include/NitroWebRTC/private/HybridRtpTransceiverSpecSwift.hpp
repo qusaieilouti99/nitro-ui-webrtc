@@ -64,7 +64,10 @@ namespace margelo::nitro::webrtc {
     ::NitroWebRTC::HybridRtpSenderSpec_cxx getSender();
     ::NitroWebRTC::HybridRtpReceiverSpec_cxx getReceiver();
     // Methods
+    void setCodecPreferences(const swift::Array<::NitroWebRTC::RtpCodecCapability>& codecs);
     void stop();
+    // Static methods
+    static swift::Array<::NitroWebRTC::RtpCodecCapability> getCapabilities(::NitroWebRTC::MediaKind kind);
 
   protected:
     const std::shared_ptr<const HybridClass>& getHybridClass() override {
