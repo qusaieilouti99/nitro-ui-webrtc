@@ -4,7 +4,7 @@ Upstream Chromium WebRTC's Android SDK (`sdk/android`) already exposes:
 - `RtpSender.setFrameEncryptor(FrameEncryptor)` (`long getNativeFrameEncryptor()`)
 - `RtpReceiver.setFrameDecryptor(FrameDecryptor)` (`long getNativeFrameDecryptor()`)
 
-On iOS (`sdk/objc`), `RTCRtpSender` and `RTCRtpReceiver` wrap `rtc::scoped_refptr<webrtc::RtpSenderInterface>` and `rtc::scoped_refptr<webrtc::RtpReceiverInterface>`, which already support `SetFrameEncryptor` / `SetFrameDecryptor` / `SetEncoderToPacketizerFrameTransformer` / `SetDepacketizerToDecoderFrameTransformer` in C++—they just lack Objective-C setter methods.
+On iOS (`sdk/objc`), `RTCRtpSender` and `RTCRtpReceiver` wrap `rtc::scoped_refptr<webrtc::RtpSenderInterface>` and `rtc::scoped_refptr<webrtc::RtpReceiverInterface>`, which already support `SetFrameEncryptor` / `SetFrameDecryptor` / `SetEncoderToPacketizerFrameTransformer` / `SetDepacketizerToDecoderFrameTransformer` in C++, but they lack Objective-C setter methods.
 
 `HybridRtpSender.swift` and `HybridRtpReceiver.swift` already check for these selectors at runtime:
 - `setNativeFrameEncryptorPointer:(NSNumber *)pointer` on `RTCRtpSender`

@@ -1,6 +1,6 @@
 # Pure Upstream Chromium WebRTC Engine Builder (`engine/`)
 
-`nitro-ui-webrtc` ships **100% pure upstream Chromium WebRTC** (`https://webrtc.googlesource.com/src`), with zero third-party vendor forks.
+`engine/` builds **upstream Chromium WebRTC** (`https://webrtc.googlesource.com/src`) into mobile binaries with our small `NitroFrameCryptorBridge` adapter. (Currently iOS already links our prebuilt upstream M150 E2EE binary; Android temporarily links `io.github.webrtc-sdk:android:150.7871.09` until our upstream Android E2EE AAR release is wired into `android/build.gradle`.)
 
 Because Google stopped publishing official prebuilt mobile binaries after M80, this directory provides reproducible scripts and a GitHub Actions workflow (`.github/workflows/build-chromium-webrtc.yml`) to compile any upstream Chromium Stable milestone (`branch-heads/<milestone>`) into:
 
@@ -28,10 +28,10 @@ Upstream Chromium's C++ core already has `webrtc::FrameEncryptorInterface` and `
 1. iOS's ObjC wrapper (`sdk/objc/api/peerconnection/RTCRtpSender.{h,mm}`) does not expose them to Swift/ObjC.
 2. Implementing them directly in a separate plugin normally forces every plugin author to compile against Chromium's multi-gigabyte C++ header tree.
 
-[`patches/apply-ios-frame-cryptor-hooks.py`](./patches/apply-ios-frame-cryptor-hooks.py) adds a tiny adapter inside `RTCRtpSender` / `RTCRtpReceiver` that accepts our pure-C `NitroFrameCryptorBridge` struct (magic `0x4E574331` / `'NWC1'`). Once compiled into the prebuilt engine binary, **any** developer can write a custom E2EE plugin (Signal Protocol, MLS, libsodium, Rust) using a 35-line pure-C header with zero Chromium headers and zero Chromium rebuilds. See [`docs/PLUGINS.md`](../docs/PLUGINS.md).
+[`patches/apply-ios-frame-cryptor-hooks.py`](./patches/apply-ios-frame-cryptor-hooks.py) (iOS `RTCRtpSender`/`RTCRtpReceiver`) and [`patches/apply-android-frame-cryptor-hooks.py`](./patches/apply-android-frame-cryptor-hooks.py) (Android JNI `RtpSender`/`RtpReceiver`) add a small adapter that accepts our pure-C `NitroFrameCryptorBridge` struct (magic `0x4E574331` / `'NWC1'`). Once compiled into the prebuilt engine binary, **any** developer can write a custom E2EE plugin (Signal Protocol, MLS, libsodium, Rust) using a small pure-C header with zero Chromium headers and zero Chromium rebuilds. See [`docs/PLUGINS.md`](../docs/PLUGINS.md).
 
 ## Triggering a New Chromium Milestone Release
 
 1. Find the latest Chromium Stable branch head at <https://chromiumdash.appspot.com/releases>.
 2. Run **Actions -> Build Chromium WebRTC Engine** with the milestone branch (e.g. `branch-heads/7871` for M150 or newer).
-3. Update `Package.swift` (iOS `binaryTarget` URL + checksum) and `android/build.gradle` (AAR version) in `packages/nitro-ui-webrtc/`.
+3. Update the root [`Package.swift`](../Package.swift) `binaryTarget` URL + checksum (and bump the SwiftPM tag referenced in `packages/*/Package.swift`), and update `packages/nitro-ui-webrtc/android/build.gradle` for Android.

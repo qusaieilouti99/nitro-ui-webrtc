@@ -1,9 +1,19 @@
 # `nitro-ui-webrtc-screen`
 
-**Native screen sharing plugin (iOS ReplayKit + Android 14+ `MediaProjection`) for [`nitro-ui-webrtc`](../nitro-ui-webrtc/README.md).**
+**Native screen capture preview plugin (iOS ReplayKit + Android `MediaProjection`) for [`nitro-ui-webrtc`](../nitro-ui-webrtc/README.md).**
 
-- **iOS:** Zero-setup in-app screen capture via `RPScreenRecorder`, plus `RPSystemBroadcastPickerView` system-wide broadcast support with a ready-to-drop Broadcast Upload Extension template in [`templates/ios-broadcast-extension/SampleHandler.swift`](./templates/ios-broadcast-extension/SampleHandler.swift).
-- **Android:** `MediaProjection` + `ScreenCapturerAndroid` paired with an Android 14+ compliant `ScreenCaptureForegroundService` (`FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION`) started and stopped automatically with capture lifecycle.
+> **Important limitation:** You **cannot send the captured screen over a `PeerConnection` from JavaScript yet**. `ScreenCapture.startCapture` registers the native `RTCVideoTrack` under `status.activeTrackId` so `<RTCVideoView />` can preview it locally, but does not yet return a JS `VideoTrack` `HybridObject` for `pc.addTrack(...)` or `sender.replaceTrack(...)`.
+
+---
+
+## Current Capabilities & Limitations
+
+- **iOS in-app capture (ready for local preview):** Calling `ScreenCapture.startCapture(...)` without `broadcastExtensionBundleId` uses `RPScreenRecorder` with zero extra Xcode targets and feeds a live native track under `status.activeTrackId`.
+- **iOS system-wide broadcast (extension template only):** Passing `broadcastExtensionBundleId` opens `RPSystemBroadcastPickerView`. A starter extension template that streams NV12 frames over an App Group Unix socket is included in [`templates/ios-broadcast-extension/SampleHandler.swift`](./templates/ios-broadcast-extension/SampleHandler.swift), **but the host-side socket receiver is not wired into `HybridScreenCapture.swift` yet**.
+- **Android `MediaProjection` (experimental / requires manual host wiring):** Uses `ScreenCapturerAndroid` + `ScreenCaptureForegroundService`, with three current caveats:
+  1. Your host `MainActivity` must forward `onActivityResult` (`requestCode == 0x5753`) to `HybridScreenCapture.provideMediaProjectionResult(resultCode, data)`.
+  2. `provideMediaProjectionResult` does not emit a status change event to JS, and denying the consent dialog leaves `status.state` at `'starting'`.
+  3. The consent `Intent` is currently cached across calls; Android 14+ rejects reusing a `MediaProjection` token across sessions.
 
 ---
 
@@ -14,9 +24,9 @@ bun add nitro-ui-webrtc nitro-ui-webrtc-screen
 bun run nitro-ui prepare
 ```
 
-### Android Manifest Registration (Android 14+)
+### Android Setup (Foreground Service for Android 14+)
 
-Add these permissions and service entry to your app's `AndroidManifest.xml`:
+1. Add the foreground service permission and `<service>` to your `AndroidManifest.xml`:
 
 ```xml
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -30,16 +40,36 @@ Add these permissions and service entry to your app's `AndroidManifest.xml`:
 </application>
 ```
 
+2. Forward the system `MediaProjection` consent dialog result in your host `MainActivity`:
+
+```kotlin
+import android.content.Intent
+import com.margelo.nitro.renderer.NitroActivity
+import com.margelo.nitro.webrtcscreen.HybridScreenCapture
+
+class MainActivity : NitroActivity() {
+  @Deprecated("Deprecated in Java")
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    super.onActivityResult(requestCode, resultCode, data)
+    if (requestCode == 0x5753) {
+      HybridScreenCapture.provideMediaProjectionResult(resultCode, data)
+    }
+  }
+}
+```
+
+The first call to `ScreenCapture.startCapture(...)` launches the system consent dialog and returns `state: 'starting'`. After the user approves and `provideMediaProjectionResult(...)` runs, call `ScreenCapture.startCapture(...)` again to begin capturing.
+
 ---
 
-## Usage (Capturing & Previewing with `<RTCVideoView>`)
+## Usage (Capturing & Previewing with `<RTCVideoView />`)
 
 ```tsx
 import { useEffect, useState } from 'react'
-import { RTCVideoView } from 'nitro-ui-webrtc-view'
+import { RTCVideoView } from 'nitro-ui-webrtc'
 import { ScreenCapture, type ScreenCaptureStatus } from 'nitro-ui-webrtc-screen'
 
-export function ScreenSharePreview() {
+export function ScreenSharePreview({ sharing }: { sharing: boolean }) {
   const [status, setStatus] = useState<ScreenCaptureStatus>(() => ScreenCapture.getStatus())
 
   useEffect(() => {
@@ -47,21 +77,15 @@ export function ScreenSharePreview() {
     return () => sub.remove()
   }, [])
 
-  async function toggleShare() {
-    if (status.state === 'capturing') {
-      await ScreenCapture.stopCapture()
-      return
+  useEffect(() => {
+    if (sharing) {
+      ScreenCapture.startCapture({ width: 1280, height: 720, fps: 30 })
+        .then(setStatus)
+        .catch(console.error)
+    } else {
+      ScreenCapture.stopCapture().catch(console.error)
     }
-    const next = await ScreenCapture.startCapture({
-      width: 1280,
-      height: 720,
-      fps: 30,
-      // Optional iOS system-wide Broadcast Upload Extension settings:
-      // appGroupId: 'group.com.yourapp.broadcast',
-      // broadcastExtensionBundleId: 'com.yourapp.broadcast',
-    })
-    setStatus(next)
-  }
+  }, [sharing])
 
   return (
     <RTCVideoView
@@ -83,13 +107,11 @@ export function ScreenSharePreview() {
 
 | Method | Signature | Description |
 |---|---|---|
-| `ScreenCapture.isSupported()` | `() => boolean` | Returns `true` if ReplayKit (iOS) or `MediaProjection` (Android) is available. |
-| `ScreenCapture.getStatus()` | `() => ScreenCaptureStatus` | Current state (`'idle' \| 'starting' \| 'capturing' \| 'stopped' \| 'error'`), `isSupported`, `activeTrackId`, `errorMessage`. |
-| `ScreenCapture.startCapture(options)` | `(options: ScreenCaptureOptions) => Promise<ScreenCaptureStatus>` | Requests system permission and starts screen capture. |
-| `ScreenCapture.stopCapture()` | `() => Promise<void>` | Stops capture and tears down the Android foreground service cleanly. |
-| `ScreenCapture.addOnStatusChangeListener(cb)` | `(cb: (status: ScreenCaptureStatus) => void) => { remove(): void }` | Subscribes to capture start, stop, and OS interruption events. |
-
----
+| `ScreenCapture.isSupported()` | `() => boolean` | Returns `true` if ReplayKit (iOS) or `MediaProjection` (Android API 21+) is available. |
+| `ScreenCapture.getStatus()` | `() => ScreenCaptureStatus` | Current `{ state, isSupported, activeTrackId?, errorMessage? }` snapshot. |
+| `ScreenCapture.startCapture(options)` | `(options: ScreenCaptureOptions) => Promise<ScreenCaptureStatus>` | Starts capture (or launches the Android `MediaProjection` consent prompt on the first call). |
+| `ScreenCapture.stopCapture()` | `() => Promise<void>` | Stops capture, unregisters the track, and stops the Android foreground service. |
+| `ScreenCapture.addOnStatusChangeListener(cb)` | `(cb: (status: ScreenCaptureStatus) => void) => { remove(): void }` | Subscribes to capture start, stop, and OS interruption updates. |
 
 ## License
 

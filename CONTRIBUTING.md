@@ -36,6 +36,6 @@ bun run test
 ## Engineering Guidelines
 
 1. **Protect NitroUI's Main (UI) Thread:** Never run blocking WebRTC, camera, crypto, or image-processing work synchronously on the UI thread. Use dedicated native queues/executors returning Nitro `Promise<T>` and keep synchronous getters strictly O(1).
-2. **Pure Upstream Chromium Only:** Do not introduce vendor WebRTC forks or proprietary binary SDKs.
+2. **Keep Chromium Upstream-Aligned:** Prefer upstream Chromium WebRTC (`engine/`) over proprietary SDKs, and keep custom patches minimal and ABI-stable.
 3. **Keep Core Modular & Pluggable:** New optional features belong in companion plugins using our native extension hooks (see [`docs/PLUGINS.md`](./docs/PLUGINS.md)).
 4. **Always Verify Both Platforms:** Changes to `.nitro.ts` specs must regenerate bindings (`bun run specs`) and compile cleanly for both iOS (Swift 6.4) and Android (Kotlin / NDK C++20).

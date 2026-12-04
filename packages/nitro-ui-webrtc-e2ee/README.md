@@ -2,51 +2,25 @@
 
 **Shared C++20 End-to-End Encryption plugin for [`nitro-ui-webrtc`](../nitro-ui-webrtc/README.md).**
 
-Compiled once from a single zero-dependency C++20 codebase for both iOS and Android via Nitro v1 C++ `HybridObject`s:
+Compiled from a single zero-dependency C++20 codebase for both iOS and Android via Nitro v1 C++ `HybridObject`s:
 
-- **NIST AES-256-GCM** authenticated encryption (16-byte authentication tag, 1-bit tamper rejection)
-- **RFC 5869 HKDF-SHA256** key derivation and forward-secret automatic key ratcheting
-- **SFrame framing** with compact key ID and frame counter headers
+- **AES-256-GCM** authenticated encryption (16-byte authentication tag, 1-bit tamper rejection)
+- **HKDF-SHA256** key derivation and forward-secret automatic key ratcheting
+- **SFrame-inspired packet framing** (key ID + frame counter header), plus H.264 Annex-B framing for native video RTP streams
+
+> **Security & interoperability scope:** The C++20 AES-256-GCM and SHA-256 primitives in this package are hand-written and have not undergone a third-party security audit, and key derivation uses custom HKDF labels (not wire-interoperable with RFC 9605 or other SFrame libraries). If you need audited primitives or Signal/MLS wire interoperability, swap in your own native cryptor via [`docs/PLUGINS.md`](../../docs/PLUGINS.md) without recompiling Chromium.
 
 ---
 
-## How It Works (Key Separation & Two Integration Paths)
+## Platform Support Today
 
-Following RFC 9605 (SFrame) and NIST AES-256-GCM rules, **never reuse the same key + counter across two independent senders or streams**. Use either a distinct `keyIndex` or a distinct `KeyProvider` `ratchetSalt` per direction and purpose (for example, one `KeyProvider` salt for DataChannels and another for outbound/inbound media):
-
-```ts
-import { FrameCryptor, KeyProvider } from 'nitro-ui-webrtc-e2ee'
-
-// Separate salts guarantee domain-separated AES-256-GCM keys from the same 32-byte room secret
-const chatKeys = new KeyProvider({
-  sharedKeyMode: true,
-  ratchetWindowSize: 16,
-  ratchetSalt: 'my-room-chat-v1',
-})
-chatKeys.setSharedKey(roomKey32Bytes, 0)
-
-const mediaKeys = new KeyProvider({
-  sharedKeyMode: false, // per-participant keys: caller and callee never share a nonce space
-  ratchetWindowSize: 16,
-  ratchetSalt: 'my-room-media-v1',
-})
-mediaKeys.setKey('local-user', localSenderKey32Bytes, 0)
-mediaKeys.setKey('remote-user', remoteSenderKey32Bytes, 0)
-
-const chatCryptor = new FrameCryptor('room-1', chatKeys)
-const outboundMediaCryptor = new FrameCryptor('local-user', mediaKeys)
-const inboundMediaCryptor = new FrameCryptor('remote-user', mediaKeys)
-```
-
-With that setup, `FrameCryptor` can protect **DataChannels**, **RTP audio/video media**, or **both**:
-
-| Mode | API | Where It Runs | Stock Chromium Binaries | Custom E2EE Chromium (`engine/`) |
+| Mode | API | Thread | iOS (`nitro-ui-webrtc` default) | Android (`nitro-ui-webrtc` default) |
 |---|---|---|---|---|
-| **DataChannel E2EE** | `new EncryptedDataChannel(dataChannel, cryptor)` | C++20 before/after SCTP | Supported (iOS & Android) | Supported (iOS & Android) |
-| **RTP Media E2EE (Audio & Video)** | `attachFrameCryptor(sender, cryptor)` / `attachFrameDecryptor(receiver, cryptor)` | Chromium native media thread (post-encode / pre-decode) | Throws clear error (check `isNativeMediaEncryptionSupported`) | Supported via ABI-stable `NitroFrameCryptorBridge` |
+| **DataChannel E2EE** | `new EncryptedDataChannel(dc, cryptor)` | Synchronous C++20 on JS thread | Ready out of the box | Ready out of the box |
+| **Raw Buffer E2EE** | `cryptor.encryptFrame` / `decryptFrame` | Synchronous C++20 on JS thread | Ready out of the box | Ready out of the box |
+| **Native RTP Media E2EE (Audio & Video)** | `attachFrameCryptor` / `attachFrameDecryptor` | Chromium C++ media worker thread | **Ready out of the box** (H.264 + Opus verified live on iPhone 15; both peers must link E2EE hooks) | **Requires custom Android E2EE AAR** (current Maven AAR returns `false` from `isNativeMediaEncryptionSupported()`) |
 
-> **Why is there a `getNativeEncryptorHandle()` / `setNativeFrameEncryptor()`?**
-> They do **not** create a separate decryptor. They are the low-level C pointer bridge that lets Chromium's native media thread invoke your `FrameCryptor` directly off the JS thread. Normal app code should use the high-level `attachFrameCryptor(sender, cryptor)` and `attachFrameDecryptor(receiver, cryptor)` helpers below, which verify platform support and retain `cryptor` safely until `detach()` is called.
+Always check `isNativeMediaEncryptionSupported(sender)` / `isNativeMediaEncryptionSupported(receiver)` before attaching. On builds without `NitroFrameCryptorBridge`, `attachFrameCryptor` throws a descriptive error instead of crashing.
 
 ---
 
@@ -59,36 +33,44 @@ bun run nitro-ui prepare
 
 ---
 
-## 1. End-to-End Encrypted DataChannel (Works on All Builds)
+## Key Separation Rule (Critical for AES-GCM Safety)
 
-Wrap the `DataChannel` returned by `pc.createDataChannel(...)` (caller) or `pc.addOnDataChannelListener(...)` (callee):
+`SFrameCrypto` computes the 12-byte AES-GCM nonce as `baseSalt XOR frameCounter` without mixing in a participant ID, and each `EncryptedDataChannel` / `FrameCryptor` starts its counter at `1`.
+
+**Never reuse the same derived key across two independent senders or directions.** Always assign:
+- A distinct 32-byte key per direction (`caller -> callee` vs `callee -> caller`), so Peer A's `'local'` key equals Peer B's `'remote'` key, and Peer A's `'remote'` key equals Peer B's `'local'` key.
+- A distinct `ratchetSalt` per purpose (for example `'room-chat-v1'` for DataChannels and `'room-media-v1'` for RTP media).
+
+---
+
+## 1. End-to-End Encrypted DataChannel (iOS & Android)
+
+Use one `EncryptedDataChannel` wrapper for sending (outbound key) and a second wrapper on the same `DataChannel` for receiving (inbound key). You do **not** need `requireFrameEncryption: true` for DataChannels.
 
 ```ts
-import { PeerConnection } from 'nitro-ui-webrtc'
+import { PeerConnection, type DataChannel } from 'nitro-ui-webrtc'
 import { EncryptedDataChannel, FrameCryptor, KeyProvider } from 'nitro-ui-webrtc-e2ee'
 
-const pc = new PeerConnection({
-  iceServers: [{ urls: ['stun:stun.l.google.com:19302'] }],
-  // Required for whole-frame video E2EE: switches Chromium to opaque generic RTP packetization
-  // so H.264/VP8/AV1 packetizers never try to parse encrypted ciphertext as codec NAL headers.
-  requireFrameEncryption: true,
-})
+// Peer A passes (keyAtoB, keyBtoA); Peer B passes (keyBtoA, keyAtoB)
+function wireSecureChat(
+  rawChannel: DataChannel,
+  outboundKey32Bytes: ArrayBuffer,
+  inboundKey32Bytes: ArrayBuffer
+) {
+  const keys = new KeyProvider({
+    sharedKeyMode: false,
+    ratchetWindowSize: 16,
+    ratchetSalt: 'my-app-chat-v1',
+  })
+  keys.setKey('local', outboundKey32Bytes, 0)
+  keys.setKey('remote', inboundKey32Bytes, 0)
 
-const keys = new KeyProvider({
-  sharedKeyMode: true,
-  ratchetWindowSize: 16,
-  ratchetSalt: 'my-app-e2ee-v1',
-})
-keys.setSharedKey(roomKey32Bytes, 0)
+  const outbox = new EncryptedDataChannel(rawChannel, new FrameCryptor('local', keys), true)
+  const inbox = new EncryptedDataChannel(rawChannel, new FrameCryptor('remote', keys), true)
 
-const cryptor = new FrameCryptor('room-1', keys)
-
-function wireSecureChannel(rawChannel: ReturnType<PeerConnection['createDataChannel']>) {
-  const secure = new EncryptedDataChannel(rawChannel, cryptor, true)
-
-  const sub = secure.addOnMessageListener((event) => {
+  const msgSub = inbox.addOnMessageListener((event) => {
     if (event.wireEncrypted && event.verified) {
-      console.log('Verified AES-256-GCM:', event.text, 'Wire bytes:', event.wireHexPreview)
+      console.log('Verified AES-256-GCM:', event.text, 'Wire hex:', event.wireHexPreview)
     } else if (!event.wireEncrypted) {
       console.log('Plaintext:', event.text)
     } else {
@@ -96,35 +78,33 @@ function wireSecureChannel(rawChannel: ReturnType<PeerConnection['createDataChan
     }
   })
 
-  // Send authenticated ciphertext over SCTP
-  secure.sendText('Hello over AES-256-GCM')
+  const stateSub = rawChannel.addOnStateChangeListener((state) => {
+    if (state === 'open') {
+      outbox.sendText('Hello over AES-256-GCM')
 
-  // Forward-secret key rotation: receiver auto-ratchets up to ratchetWindowSize steps
-  keys.ratchetSharedKey(0)
-  secure.sendText('Sent under ratcheted key epoch 1')
+      // Forward-secret key rotation: receiver auto-ratchets up to ratchetWindowSize steps
+      keys.ratchetKey('local', 0)
+      outbox.sendText('Sent under ratcheted key epoch 1')
+    }
+  })
 
-  // Optional mid-call toggle to plaintext
-  secure.enabled = false
-  secure.sendText('Plaintext message')
-
-  return () => sub.remove()
+  return {
+    outbox,
+    cleanup() {
+      msgSub.remove()
+      stateSub.remove()
+    },
+  }
 }
-
-// Caller side:
-const outboundChannel = pc.createDataChannel('e2ee-chat', { ordered: true })
-wireSecureChannel(outboundChannel)
-
-// Callee side:
-pc.addOnDataChannelListener((inboundChannel) => {
-  wireSecureChannel(inboundChannel)
-})
 ```
 
 ---
 
-## 2. Native RTP Audio & Video Packet Encryption
+## 2. Native RTP Audio & Video Encryption
 
-Attach your `FrameCryptor` directly to the `RtpSender` returned by `pc.addTrack(...)` and the `RtpReceiver` delivered by `pc.addOnTrackListener(...)`:
+Attach `FrameCryptor` instances to each outbound `RtpSender` and inbound `RtpReceiver`.
+
+**Lifetime rule:** Keep every returned `MediaCryptorAttachment` handle (or the `sender`/`receiver`) strongly referenced for the life of the call, and call `attachment.detach()` on all of them **before** calling `pc.close()`. Because Chromium's native media thread holds a raw bridge pointer, letting both the sender and handle be garbage-collected while media is still flowing risks a dangling pointer.
 
 ```ts
 import { MediaDevices, PeerConnection } from 'nitro-ui-webrtc'
@@ -137,54 +117,74 @@ import {
   type MediaCryptorAttachment,
 } from 'nitro-ui-webrtc-e2ee'
 
-const pc = new PeerConnection({
-  iceServers: [{ urls: ['stun:stun.l.google.com:19302'] }],
-  // Required for whole-frame video E2EE: switches Chromium to opaque generic RTP packetization
-  // so H.264/VP8/AV1 packetizers never try to parse encrypted ciphertext as codec NAL headers.
-  requireFrameEncryption: true,
-})
+// Peer A passes (mediaKeyAtoB, mediaKeyBtoA); Peer B passes (mediaKeyBtoA, mediaKeyAtoB)
+async function startEncryptedMedia(
+  pc: PeerConnection,
+  outboundKey32Bytes: ArrayBuffer,
+  inboundKey32Bytes: ArrayBuffer
+) {
+  const mediaKeys = new KeyProvider({
+    sharedKeyMode: false,
+    ratchetWindowSize: 16,
+    ratchetSalt: 'my-app-media-v1',
+  })
+  mediaKeys.setKey('local', outboundKey32Bytes, 0)
+  mediaKeys.setKey('remote', inboundKey32Bytes, 0)
 
-const keys = new KeyProvider({ sharedKeyMode: true, ratchetWindowSize: 16 })
-keys.setSharedKey(roomKey32Bytes, 0)
+  const outboundCryptor = new FrameCryptor('local', mediaKeys)
+  const inboundCryptor = new FrameCryptor('remote', mediaKeys)
+  const attachments: MediaCryptorAttachment[] = []
 
-const outboundCryptor = new FrameCryptor('local-user', keys)
-const inboundCryptor = new FrameCryptor('remote-user', keys)
-const attachments: MediaCryptorAttachment[] = []
-
-// 1. Encrypt outbound audio & video tracks after addTrack()
-const media = await MediaDevices.getUserMedia({ enableVideo: true, enableAudio: true })
-for (const track of [media.videoTrack, media.audioTrack]) {
-  if (!track) continue
-  const sender = pc.addTrack(track, ['local-stream'])
-  if (isNativeMediaEncryptionSupported(sender)) {
-    attachments.push(attachFrameCryptor(sender, outboundCryptor))
+  const media = await MediaDevices.getUserMedia({ enableVideo: true, enableAudio: true })
+  for (const track of [media.videoTrack, media.audioTrack]) {
+    if (!track) continue
+    const sender = pc.addTrack(track, ['local-stream'])
+    if (isNativeMediaEncryptionSupported(sender)) {
+      attachments.push(attachFrameCryptor(sender, outboundCryptor))
+    }
   }
-}
 
-// 2. Decrypt inbound audio & video tracks inside onTrack
-const trackSub = pc.addOnTrackListener((event) => {
-  if (isNativeMediaEncryptionSupported(event.receiver)) {
-    attachments.push(attachFrameDecryptor(event.receiver, inboundCryptor))
-  }
-})
+  const trackSub = pc.addOnTrackListener((event) => {
+    if (isNativeMediaEncryptionSupported(event.receiver)) {
+      attachments.push(attachFrameDecryptor(event.receiver, inboundCryptor))
+    }
+  })
 
-// 3. Clean up before closing PeerConnection
-function cleanup() {
-  trackSub.remove()
-  for (const attachment of attachments) {
-    attachment.detach()
+  return {
+    outboundCryptor,
+    inboundCryptor,
+    rotateOutboundKey() {
+      mediaKeys.ratchetKey('local', 0)
+    },
+    cleanup() {
+      trackSub.remove()
+      // Always detach before closing PeerConnection
+      for (const attachment of attachments) {
+        attachment.detach()
+      }
+      media.videoTrack?.stop()
+      media.audioTrack?.stop()
+      pc.close()
+    },
   }
-  pc.close()
 }
 ```
 
-> **Note on Chromium Engine Requirement:** Stock upstream precompiled Chromium binaries (`WebRTC.xcframework` / `libwebrtc.aar`) do not expose the ABI-stable `NitroFrameCryptorBridge` selector. Calling `attachFrameCryptor` on a stock build throws a descriptive error instead of crashing. To enable native RTP media encryption, link the Chromium engine built with [`engine/README.md`](../../engine/README.md).
+### Coordinated Mid-Call Toggling
+
+Setting `outboundCryptor.enabled = false` passes outbound frames through unencrypted, **but a remote `inboundCryptor` with `enabled = true` drops plaintext frames**. If your app supports toggling media encryption mid-call, coordinate both peers over a control DataChannel (enable the receiver's decryptor *before* enabling the sender's encryptor, and keep the receiver's decryptor enabled for a short grace window after disabling the sender so in-flight encrypted frames are not handed to the decoder). See `apps/example/src/call/CallEnd.ts` for a working implementation.
+
+### How H.264 & Other Video Codecs Are Framed
+
+Chromium's H.264 packetizer (`RtpPacketizerH264`) and decoder tracker (`H264SpsPpsTracker`) expect Annex-B NAL start codes (`00 00 00 01`) and drop keyframes until `SPS`/`PPS` parameter sets have been seen.
+
+- **H.264 video (default on iOS):** When encrypting an Annex-B frame, `HybridFrameCryptor` leaves leading non-VCL parameter/metadata NALs (`SPS = 7`, `PPS = 8`, `SEI = 6`, `AUD = 9`, which contain zero image pixels) in the clear so Chromium initializes on Frame #1, encrypts and authenticates the full original frame with AES-256-GCM, applies ITU-T RBSP emulation prevention (`00 00 03`), and wraps the ciphertext in an Annex-B NAL (`00 00 00 01 <0x65|0x41> 0xEE`). On decrypt, the exact original H.264 bitstream is restored.
+- **Opus audio:** Encrypted directly as SFrame-formatted AES-256-GCM packets.
+- **AV1 / VP8 / VP9 video:** `HybridFrameCryptor` writes raw SFrame payloads. If you negotiate non-H.264 video codecs with native media E2EE, pass `requireFrameEncryption: true` to `new PeerConnection(...)` on **both** peers so Chromium switches to generic frame packetization (note: `requireFrameEncryption: true` blocks media until an encryptor/decryptor is attached on every sender/receiver).
 
 ---
 
-## 3. Low-Level Buffer API (`encryptFrame` / `decryptFrame`)
-
-You can also call C++20 SFrame encryption directly on any `ArrayBuffer`:
+## 3. Low-Level Buffer API
 
 ```ts
 const ciphertext = cryptor.encryptFrame(plaintextArrayBuffer, 1)
@@ -196,16 +196,14 @@ const stats = cryptor.getStats() // { encryptedFrames, decryptedFrames, decrypti
 
 ## API Reference
 
-| Export | Purpose |
+| Export | Summary |
 |---|---|
-| `KeyProvider` | Stores shared or per-participant 32-byte keys, derives AES-256-GCM + SFrame salt material via HKDF-SHA256, and advances keys via `ratchetSharedKey(keyIndex)` / `ratchetKey(participantId, keyIndex)`. |
-| `FrameCryptor` | Shared C++20 SFrame encryptor/decryptor (`enabled`, `keyIndex`, `encryptFrame`, `decryptFrame`, `getStats`, `resetStats`). |
-| `EncryptedDataChannel` | Wraps any `nitro-ui-webrtc` `DataChannel` for authenticated AES-256-GCM messaging with mid-call `enabled` toggling and hex wire inspection. |
-| `attachFrameCryptor(sender, cryptor)` | Attaches `cryptor` to an `RtpSender`, retains `cryptor` for safety, and returns `{ detach() }`. |
-| `attachFrameDecryptor(receiver, cryptor)` | Attaches `cryptor` to an `RtpReceiver`, retains `cryptor` for safety, and returns `{ detach() }`. |
-| `isNativeMediaEncryptionSupported(sender \| receiver)` | Runtime check for whether the linked Chromium binary supports native RTP media E2EE hooks. |
-
----
+| `KeyProvider` | Stores per-participant (`sharedKeyMode: false`, recommended) or shared (`sharedKeyMode: true`) 32-byte keys, derives AES-256-GCM + salt material via HKDF-SHA256 (`ratchetSalt` required), and advances keys with `ratchetKey(participantId, keyIndex)` / `ratchetSharedKey(keyIndex)`. |
+| `FrameCryptor` | Shared C++20 encryptor/decryptor (`participantId`, `enabled`, `keyIndex`, `encryptFrame`, `decryptFrame`, `getStats`, `resetStats`, `getNativeEncryptorHandle`, `getNativeDecryptorHandle`). |
+| `EncryptedDataChannel` | Wraps a `DataChannel` for AES-256-GCM text messaging with `enabled` toggling and hex wire preview. Use separate outbound and inbound wrappers with distinct keys. |
+| `attachFrameCryptor(sender, cryptor)` | Verifies native support, retains `cryptor` via a `WeakMap` + handle closure, attaches it to `RtpSender`, and returns `{ detach() }`. Keep the handle alive until `detach()`. |
+| `attachFrameDecryptor(receiver, cryptor)` | Verifies native support, retains `cryptor` via a `WeakMap` + handle closure, attaches it to `RtpReceiver`, and returns `{ detach() }`. Keep the handle alive until `detach()`. |
+| `isNativeMediaEncryptionSupported(target)` | Returns `true` if the linked Chromium binary exposes `NitroFrameCryptorBridge` hooks on that `RtpSender` or `RtpReceiver`. |
 
 ## License
 

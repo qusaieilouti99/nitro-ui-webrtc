@@ -6,8 +6,8 @@ All notable changes to `nitro-ui-webrtc` and its companion packages are document
 
 ### Added
 - **`nitro-ui-webrtc` (Headless Core):**
-  - 11 Nitro v1 `HybridObject` specs (`PeerConnection`, `MediaDevices`, `AudioSession`, `MediaStreamTrack`, `VideoTrack`, `AudioTrack`, `DataChannel`, `RtpSender`, `RtpReceiver`, `RtpTransceiver`, `WebRTCDebug`) backed by pure upstream Chromium WebRTC (iOS M158, Android M150).
-  - Zero-copy `ArrayBuffer` binary DataChannels with separate text/binary listeners and pre-listener event buffering.
+  - 11 Nitro v1 `HybridObject` specs (`PeerConnection`, `MediaDevices`, `AudioSession`, `MediaStreamTrack`, `VideoTrack`, `AudioTrack`, `DataChannel`, `RtpSender`, `RtpReceiver`, `RtpTransceiver`, `WebRTCDebug`) backed by Chromium M150 WebRTC (prebuilt upstream iOS M150 E2EE XCFramework, Android M150 AAR).
+  - Binary `ArrayBuffer` DataChannels (no Base64) with separate text/binary listeners and pre-listener event buffering.
   - Simulcast & SVC helpers (`createSimulcastEncodings`, `prioritizeCodecs`) and `RtpTransceiver.setCodecPreferences()` / `getCapabilities()`.
   - CallKit & Android Telecom safe `AudioSession` (`manualAudioSession: true` handoff to Chromium's `RTCAudioSession` on iOS and `AudioManager` on Android).
   - React 19 hooks (`useUserMedia`, `usePeerConnectionState`, `useConnectionStats`, `useAudioRoute`, `useAudioLevel`).
@@ -21,7 +21,7 @@ All notable changes to `nitro-ui-webrtc` and its companion packages are document
   - `EncryptedDataChannel` high-level wrapper with live mid-call `enabled` toggling and wire hex inspection.
   - ABI-stable pure-C `NitroFrameCryptorBridge` (`NWC1`) for zero-header-coupling RTP packet encryption.
 - **`nitro-ui-webrtc-processors`:**
-  - Pre-encode real-time GPU video filters (`blur`, `noir`, `sepia`, `pixelate`, `vivid`, `invert`) via Metal CoreImage + NV12 `CVPixelBufferPool` on iOS and OpenGL ES 2.0 unified shaders + 3-slot FBO ring pool on Android.
+  - Pre-encode real-time GPU video filters (`blur`, `noir`, `sepia`, `pixelate`, `vivid`, `invert`) via Metal CoreImage + NV12 `CVPixelBufferPool` on iOS and OpenGL ES 2.0 unified shaders + 6-slot FBO pool on Android.
   - Off-UI-thread PCM16 `AudioProcessor` DSP filters (`noise-gate`, `high-pass`, `voice-clarity`, `gain-boost`, `robot`).
 - **`nitro-ui-webrtc-screen`:**
   - Native iOS ReplayKit capture + Broadcast Upload Extension template (`SampleHandler.swift`).
