@@ -102,8 +102,8 @@ export function ScreenShareScreen() {
 
       <Body>
         {Platform.OS === 'ios'
-          ? 'ReplayKit captures this app into a video track. Add it to a call like a camera.'
-          : 'Android asks first, then MediaProjection captures the whole screen into a video track. Add it to a call like a camera.'}
+          ? 'ReplayKit captures this app into a live local video track previewed above.'
+          : 'MediaProjection captures the screen into a live local video track previewed above (requires Activity.onActivityResult forwarding on Android).'}
       </Body>
     </View>
   )

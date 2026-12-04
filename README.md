@@ -84,7 +84,6 @@ No `stream.toURL()` string registries and no Base64 encoding on binary DataChann
 - **Native RTP media E2EE:** Works out of the box on both iOS and Android (H.264 + Opus verified live on physical iPhone 15 and Galaxy S24 Ultra; non-H.264 video codecs require `requireFrameEncryption: true` on both peers). Always check `isNativeMediaEncryptionSupported()` if you swap in a custom Chromium binary.
 - **Screen capture:** Currently previews in `<RTCVideoView />` via `activeTrackId`; attaching a captured screen track to `PeerConnection` from JS is not wired yet.
 - **Audio DSP & levels:** `AudioProcessor` has no audible effect on outbound audio today (core uses Chromium's default ADM), and `useAudioLevel` emits a constant placeholder value rather than real mic RMS.
-- **Android permissions:** `requestPermissions()` returns before the system dialog closes on first launch (see [`packages/nitro-ui-webrtc/README.md`](./packages/nitro-ui-webrtc/README.md)).
 
 ---
 

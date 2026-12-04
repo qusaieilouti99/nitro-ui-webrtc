@@ -10,6 +10,7 @@ final class NitroWebRTCTrackRegistry: NSObject {
 
   private static let lock = NSLock()
   private static let tracks = NSMapTable<NSString, RTCVideoTrack>.strongToWeakObjects()
+  private static var registrationCounts: [String: Int] = [:]
   private static var processors: [String: FrameProcessorBlock] = [:]
   private static var audioProcessors: [String: AudioProcessorBlock] = [:]
 
@@ -19,14 +20,22 @@ final class NitroWebRTCTrackRegistry: NSObject {
 
   static func register(_ track: RTCVideoTrack) {
     lock.lock()
-    tracks.setObject(track, forKey: track.trackId as NSString)
+    let id = track.trackId
+    tracks.setObject(track, forKey: id as NSString)
+    registrationCounts[id, default: 0] += 1
     lock.unlock()
   }
 
   static func unregister(trackId: String) {
     lock.lock()
-    tracks.removeObject(forKey: trackId as NSString)
-    processors.removeValue(forKey: trackId)
+    let remaining = (registrationCounts[trackId] ?? 1) - 1
+    if remaining <= 0 {
+      registrationCounts.removeValue(forKey: trackId)
+      tracks.removeObject(forKey: trackId as NSString)
+      processors.removeValue(forKey: trackId)
+    } else {
+      registrationCounts[trackId] = remaining
+    }
     lock.unlock()
   }
 

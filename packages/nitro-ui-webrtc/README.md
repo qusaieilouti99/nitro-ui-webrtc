@@ -107,8 +107,6 @@ export function CallScreen({
 
       const perms = await MediaDevices.requestPermissions(true, true)
       if (perms.camera !== 'granted' || perms.microphone !== 'granted') {
-        // Note: on Android first launch, requestPermissions resolves while the system dialog is
-        // still open; retry start() once the user grants camera/microphone permissions.
         return
       }
 
@@ -188,10 +186,6 @@ export function CallScreen({
   )
 }
 ```
-
-### Android Permission Caveat
-
-On Android, `MediaDevices.requestPermissions(camera, microphone)` launches the system dialog via `ActivityCompat.requestPermissions(...)` and resolves immediately with the *current* status (and `checkPermissions()` reports `'not-determined'` rather than `'denied'`). If permissions are not yet `'granted'`, call `getUserMedia` only after the user approves the dialog and you retry.
 
 ---
 

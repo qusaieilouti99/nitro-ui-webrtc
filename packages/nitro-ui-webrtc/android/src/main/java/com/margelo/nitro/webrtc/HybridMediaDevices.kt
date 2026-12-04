@@ -5,7 +5,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
-import androidx.core.app.ActivityCompat
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import com.margelo.nitro.core.Promise
 import org.webrtc.Camera1Enumerator
@@ -97,8 +98,32 @@ class HybridMediaDevices : HybridMediaDevicesSpec() {
 
       val promise = Promise<MediaPermissions>()
       activity.runOnUiThread {
-        ActivityCompat.requestPermissions(activity, toRequest.toTypedArray(), PERMISSION_REQUEST_CODE)
-        promise.resolve(readCurrentPermissions())
+        var launcher: ActivityResultLauncher<Array<String>>? = null
+        val key = "nitro-webrtc-permissions-${UUID.randomUUID()}"
+        launcher = activity.activityResultRegistry.register(
+          key,
+          ActivityResultContracts.RequestMultiplePermissions()
+        ) { grants ->
+          launcher?.unregister()
+          val cam = when {
+            ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED ->
+              PermissionState.GRANTED
+            grants.containsKey(Manifest.permission.CAMERA) ->
+              PermissionState.DENIED
+            else ->
+              PermissionState.NOT_DETERMINED
+          }
+          val mic = when {
+            ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED ->
+              PermissionState.GRANTED
+            grants.containsKey(Manifest.permission.RECORD_AUDIO) ->
+              PermissionState.DENIED
+            else ->
+              PermissionState.NOT_DETERMINED
+          }
+          promise.resolve(MediaPermissions(camera = cam, microphone = mic))
+        }
+        launcher.launch(toRequest.toTypedArray())
       }
       return promise
     }
