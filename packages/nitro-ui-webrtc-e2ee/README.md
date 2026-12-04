@@ -69,6 +69,9 @@ import { EncryptedDataChannel, FrameCryptor, KeyProvider } from 'nitro-ui-webrtc
 
 const pc = new PeerConnection({
   iceServers: [{ urls: ['stun:stun.l.google.com:19302'] }],
+  // Required for whole-frame video E2EE: switches Chromium to opaque generic RTP packetization
+  // so H.264/VP8/AV1 packetizers never try to parse encrypted ciphertext as codec NAL headers.
+  requireFrameEncryption: true,
 })
 
 const keys = new KeyProvider({
@@ -136,6 +139,9 @@ import {
 
 const pc = new PeerConnection({
   iceServers: [{ urls: ['stun:stun.l.google.com:19302'] }],
+  // Required for whole-frame video E2EE: switches Chromium to opaque generic RTP packetization
+  // so H.264/VP8/AV1 packetizers never try to parse encrypted ciphertext as codec NAL headers.
+  requireFrameEncryption: true,
 })
 
 const keys = new KeyProvider({ sharedKeyMode: true, ratchetWindowSize: 16 })

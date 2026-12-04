@@ -74,9 +74,13 @@ final class WebRTCEngine {
   func debugSnapshot() -> WebRTCDebugStats {
     lock.lock()
     defer { lock.unlock() }
+    let hasE2EEHooks = RTCRtpSender.instancesRespond(
+      to: NSSelectorFromString("setNativeFrameEncryptorPointer:")
+    )
     return WebRTCDebugStats(
       chromiumMilestone: Self.chromiumMilestone,
       platformEngine: "Chromium WebRTC (iOS)",
+      supportsNativeFrameEncryption: hasE2EEHooks,
       activePeerConnections: Double(_activePeerConnections),
       activeVideoTracks: Double(_activeVideoTracks),
       activeAudioTracks: Double(_activeAudioTracks),

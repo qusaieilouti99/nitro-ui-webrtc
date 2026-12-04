@@ -34,7 +34,10 @@ data class RTCConfiguration(
   val iceCandidatePoolSize: Double?,
   @DoNotStrip
   @Keep
-  val continualGatheringPolicy: ContinualGatheringPolicy?
+  val continualGatheringPolicy: ContinualGatheringPolicy?,
+  @DoNotStrip
+  @Keep
+  val requireFrameEncryption: Boolean?
 ) {
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -45,6 +48,7 @@ data class RTCConfiguration(
       && (this.rtcpMuxPolicy == null && other.rtcpMuxPolicy == null || this.rtcpMuxPolicy != null && other.rtcpMuxPolicy != null && this.rtcpMuxPolicy == other.rtcpMuxPolicy)
       && (this.iceCandidatePoolSize == null && other.iceCandidatePoolSize == null || this.iceCandidatePoolSize != null && other.iceCandidatePoolSize != null && this.iceCandidatePoolSize.toBits() == other.iceCandidatePoolSize.toBits())
       && (this.continualGatheringPolicy == null && other.continualGatheringPolicy == null || this.continualGatheringPolicy != null && other.continualGatheringPolicy != null && this.continualGatheringPolicy == other.continualGatheringPolicy)
+      && (this.requireFrameEncryption == null && other.requireFrameEncryption == null || this.requireFrameEncryption != null && other.requireFrameEncryption != null && this.requireFrameEncryption == other.requireFrameEncryption)
   }
 
   override fun hashCode(): Int {
@@ -54,6 +58,7 @@ data class RTCConfiguration(
     result = 31 * result + (if (this.rtcpMuxPolicy != null) this.rtcpMuxPolicy.hashCode() else 0)
     result = 31 * result + (if (this.iceCandidatePoolSize != null) this.iceCandidatePoolSize.hashCode() else 0)
     result = 31 * result + (if (this.continualGatheringPolicy != null) this.continualGatheringPolicy.hashCode() else 0)
+    result = 31 * result + (if (this.requireFrameEncryption != null) this.requireFrameEncryption.hashCode() else 0)
     return result
   }
 
@@ -65,8 +70,8 @@ data class RTCConfiguration(
     @Keep
     @Suppress("unused")
     @JvmStatic
-    private fun fromCpp(iceServers: Array<IceServer>?, iceTransportPolicy: IceTransportPolicy?, bundlePolicy: BundlePolicy?, rtcpMuxPolicy: RtcpMuxPolicy?, iceCandidatePoolSize: Double?, continualGatheringPolicy: ContinualGatheringPolicy?): RTCConfiguration {
-      return RTCConfiguration(iceServers, iceTransportPolicy, bundlePolicy, rtcpMuxPolicy, iceCandidatePoolSize, continualGatheringPolicy)
+    private fun fromCpp(iceServers: Array<IceServer>?, iceTransportPolicy: IceTransportPolicy?, bundlePolicy: BundlePolicy?, rtcpMuxPolicy: RtcpMuxPolicy?, iceCandidatePoolSize: Double?, continualGatheringPolicy: ContinualGatheringPolicy?, requireFrameEncryption: Boolean?): RTCConfiguration {
+      return RTCConfiguration(iceServers, iceTransportPolicy, bundlePolicy, rtcpMuxPolicy, iceCandidatePoolSize, continualGatheringPolicy, requireFrameEncryption)
     }
   }
 }

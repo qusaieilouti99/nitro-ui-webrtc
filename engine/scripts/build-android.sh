@@ -35,7 +35,7 @@ if [ "$APPLY_E2EE_HOOKS" = "1" ] && [ -f "$PATCH_SCRIPT" ]; then
 fi
 
 python3 tools_webrtc/android/build_aar.py \
-  --build-dir "$WORK_DIR/out_android" \
+  --build-dir "$WORK_DIR/src/out_android" \
   --output "$OUT_DIR/libwebrtc.aar" \
   --arch arm64-v8a armeabi-v7a x86_64 \
   --extra-gn-args 'is_java_debug=false rtc_include_tests=false rtc_build_examples=false rtc_use_h264=true'

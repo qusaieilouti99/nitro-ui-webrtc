@@ -201,6 +201,9 @@ export class CallEnd {
     connection.addOnTrackListener((event) => {
       if (this.closed) return
       this.receivers.push(event.receiver)
+      if (options.configuration.requireFrameEncryption) {
+        this.openReceivers()
+      }
       if (this.sealAsked) this.answerSeal()
       else if (this.openerOn) this.openReceivers()
       this.events.onTrack(event)
@@ -208,6 +211,9 @@ export class CallEnd {
 
     for (const track of [options.video, options.audio]) {
       if (track !== undefined) this.senders.push(connection.addTrack(track, ['local']))
+    }
+    if (options.configuration.requireFrameEncryption) {
+      this.attachSealing()
     }
     this.media = this.senders.length === 0 ? 'off' : this.senders.every(canSeal) ? 'asking' : 'unsupported'
 

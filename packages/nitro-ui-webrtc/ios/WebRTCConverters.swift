@@ -50,6 +50,17 @@ enum WebRTCConverters {
       }
     }
 
+    if config.requireFrameEncryption == true {
+      native.cryptoOptions = RTCCryptoOptions(
+        srtpEnableGcmCryptoSuites: true,
+        srtpPreferGcmCryptoSuites: true,
+        srtpEnableAes128Sha1_32CryptoCipher: false,
+        srtpEnableAes128Sha1_80CryptoCipher: false,
+        srtpEnableEncryptedRtpHeaderExtensions: false,
+        sframeRequireFrameEncryption: true
+      )
+    }
+
     return native
   }
 

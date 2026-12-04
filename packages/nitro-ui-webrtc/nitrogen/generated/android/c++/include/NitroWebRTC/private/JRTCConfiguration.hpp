@@ -29,10 +29,10 @@ namespace margelo::nitro::webrtc {
   struct JRTCConfiguration final : public jni::JavaClass<JRTCConfiguration> {
     static constexpr auto kJavaDescriptor = "Lcom/margelo/nitro/webrtc/RTCConfiguration;";
 
-    static jni::local_ref<JRTCConfiguration> create(jni::alias_ref<JOptional<jni::JArrayClass<JIceServer>>> iceServers, jni::alias_ref<JOptional<JIceTransportPolicy>> iceTransportPolicy, jni::alias_ref<JOptional<JBundlePolicy>> bundlePolicy, jni::alias_ref<JOptional<JRtcpMuxPolicy>> rtcpMuxPolicy, jni::alias_ref<JOptional<jni::JDouble>> iceCandidatePoolSize, jni::alias_ref<JOptional<JContinualGatheringPolicy>> continualGatheringPolicy) {
+    static jni::local_ref<JRTCConfiguration> create(jni::alias_ref<JOptional<jni::JArrayClass<JIceServer>>> iceServers, jni::alias_ref<JOptional<JIceTransportPolicy>> iceTransportPolicy, jni::alias_ref<JOptional<JBundlePolicy>> bundlePolicy, jni::alias_ref<JOptional<JRtcpMuxPolicy>> rtcpMuxPolicy, jni::alias_ref<JOptional<jni::JDouble>> iceCandidatePoolSize, jni::alias_ref<JOptional<JContinualGatheringPolicy>> continualGatheringPolicy, jni::alias_ref<JOptional<jni::JBoolean>> requireFrameEncryption) {
       static const auto clazz = javaClassStatic();
-      static const auto create = clazz->getStaticMethod<JRTCConfiguration(jni::alias_ref<JOptional<jni::JArrayClass<JIceServer>>>, jni::alias_ref<JOptional<JIceTransportPolicy>>, jni::alias_ref<JOptional<JBundlePolicy>>, jni::alias_ref<JOptional<JRtcpMuxPolicy>>, jni::alias_ref<JOptional<jni::JDouble>>, jni::alias_ref<JOptional<JContinualGatheringPolicy>>)>("fromCpp");
-      return create(clazz, iceServers, iceTransportPolicy, bundlePolicy, rtcpMuxPolicy, iceCandidatePoolSize, continualGatheringPolicy);
+      static const auto create = clazz->getStaticMethod<JRTCConfiguration(jni::alias_ref<JOptional<jni::JArrayClass<JIceServer>>>, jni::alias_ref<JOptional<JIceTransportPolicy>>, jni::alias_ref<JOptional<JBundlePolicy>>, jni::alias_ref<JOptional<JRtcpMuxPolicy>>, jni::alias_ref<JOptional<jni::JDouble>>, jni::alias_ref<JOptional<JContinualGatheringPolicy>>, jni::alias_ref<JOptional<jni::JBoolean>>)>("fromCpp");
+      return create(clazz, iceServers, iceTransportPolicy, bundlePolicy, rtcpMuxPolicy, iceCandidatePoolSize, continualGatheringPolicy, requireFrameEncryption);
     }
 
     jni::local_ref<JOptional<jni::JArrayClass<JIceServer>>> getIceServers() const {
@@ -62,6 +62,11 @@ namespace margelo::nitro::webrtc {
 
     jni::local_ref<JOptional<JContinualGatheringPolicy>> getContinualGatheringPolicy() const {
       static const auto field = javaClassStatic()->getField<JOptional<JContinualGatheringPolicy>>("continualGatheringPolicy");
+      return getFieldValue(field);
+    }
+
+    jni::local_ref<JOptional<jni::JBoolean>> getRequireFrameEncryption() const {
+      static const auto field = javaClassStatic()->getField<JOptional<jni::JBoolean>>("requireFrameEncryption");
       return getFieldValue(field);
     }
   };

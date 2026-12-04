@@ -184,9 +184,19 @@ object WebRTCEngine {
   }
 
   fun debugSnapshot(): WebRTCDebugStats {
+    val hasE2EEHooks = try {
+      org.webrtc.RtpSender::class.java.getMethod(
+        "setNitroFrameEncryptorBridge",
+        Long::class.javaPrimitiveType
+      )
+      true
+    } catch (_: NoSuchMethodException) {
+      false
+    }
     return WebRTCDebugStats(
       chromiumMilestone = CHROMIUM_MILESTONE,
       platformEngine = "Chromium WebRTC (Android)",
+      supportsNativeFrameEncryption = hasE2EEHooks,
       activePeerConnections = activePeerConnections.get().toDouble(),
       activeVideoTracks = activeVideoTracks.get().toDouble(),
       activeAudioTracks = activeAudioTracks.get().toDouble(),

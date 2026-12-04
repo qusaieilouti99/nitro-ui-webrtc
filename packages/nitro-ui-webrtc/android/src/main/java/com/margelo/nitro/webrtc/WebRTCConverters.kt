@@ -1,5 +1,6 @@
 package com.margelo.nitro.webrtc
 
+import org.webrtc.CryptoOptions
 import org.webrtc.DataChannel as NativeDataChannel
 import org.webrtc.IceCandidate as NativeIceCandidate
 import org.webrtc.MediaConstraints
@@ -57,6 +58,12 @@ internal object WebRTCConverters {
           ContinualGatheringPolicy.GATHER_CONTINUALLY ->
             NativePeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
         }
+      }
+
+      if (config.requireFrameEncryption == true) {
+        cryptoOptions = CryptoOptions.builder()
+          .setSFrameRequireFrameEncryption(true)
+          .createCryptoOptions()
       }
     }
   }

@@ -16,19 +16,21 @@ public struct RTCConfiguration: Equatable, Hashable, Sendable {
   public let rtcpMuxPolicy: RtcpMuxPolicy?
   public let iceCandidatePoolSize: Double?
   public let continualGatheringPolicy: ContinualGatheringPolicy?
+  public let requireFrameEncryption: Bool?
 
-  public init(iceServers: [IceServer]?, iceTransportPolicy: IceTransportPolicy?, bundlePolicy: BundlePolicy?, rtcpMuxPolicy: RtcpMuxPolicy?, iceCandidatePoolSize: Double?, continualGatheringPolicy: ContinualGatheringPolicy?) {
+  public init(iceServers: [IceServer]?, iceTransportPolicy: IceTransportPolicy?, bundlePolicy: BundlePolicy?, rtcpMuxPolicy: RtcpMuxPolicy?, iceCandidatePoolSize: Double?, continualGatheringPolicy: ContinualGatheringPolicy?, requireFrameEncryption: Bool?) {
     self.iceServers = iceServers
     self.iceTransportPolicy = iceTransportPolicy
     self.bundlePolicy = bundlePolicy
     self.rtcpMuxPolicy = rtcpMuxPolicy
     self.iceCandidatePoolSize = iceCandidatePoolSize
     self.continualGatheringPolicy = continualGatheringPolicy
+    self.requireFrameEncryption = requireFrameEncryption
   }
 
   @_spi(NitroCxx)
-  public static func init_cxx(_ iceServers: [IceServer]?, _ iceTransportPolicy: IceTransportPolicy?, _ bundlePolicy: BundlePolicy?, _ rtcpMuxPolicy: RtcpMuxPolicy?, _ iceCandidatePoolSize: Double?, _ continualGatheringPolicy: ContinualGatheringPolicy?) -> Self {
-    return Self(iceServers: iceServers, iceTransportPolicy: iceTransportPolicy, bundlePolicy: bundlePolicy, rtcpMuxPolicy: rtcpMuxPolicy, iceCandidatePoolSize: iceCandidatePoolSize, continualGatheringPolicy: continualGatheringPolicy)
+  public static func init_cxx(_ iceServers: [IceServer]?, _ iceTransportPolicy: IceTransportPolicy?, _ bundlePolicy: BundlePolicy?, _ rtcpMuxPolicy: RtcpMuxPolicy?, _ iceCandidatePoolSize: Double?, _ continualGatheringPolicy: ContinualGatheringPolicy?, _ requireFrameEncryption: Bool?) -> Self {
+    return Self(iceServers: iceServers, iceTransportPolicy: iceTransportPolicy, bundlePolicy: bundlePolicy, rtcpMuxPolicy: rtcpMuxPolicy, iceCandidatePoolSize: iceCandidatePoolSize, continualGatheringPolicy: continualGatheringPolicy, requireFrameEncryption: requireFrameEncryption)
   }
 
   @_spi(NitroCxx)
@@ -59,5 +61,10 @@ public struct RTCConfiguration: Equatable, Hashable, Sendable {
   @_spi(NitroCxx)
   public borrowing func getContinualGatheringPolicy_cxx() -> ContinualGatheringPolicy? {
     return self.continualGatheringPolicy
+  }
+
+  @_spi(NitroCxx)
+  public borrowing func getRequireFrameEncryption_cxx() -> Bool? {
+    return self.requireFrameEncryption
   }
 }
