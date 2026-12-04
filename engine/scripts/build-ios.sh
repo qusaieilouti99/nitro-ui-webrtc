@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Pure upstream Chromium WebRTC iOS XCFramework builder.
+# Pure upstream Chromium WebRTC iOS XCFramework builder with optional ABI-stable E2EE hooks.
 # Usage: ./engine/scripts/build-ios.sh <chromium-branch-head> [output-dir]
 # Example: ./engine/scripts/build-ios.sh branch-heads/7871 ./out/ios
 
-BRANCH="${1:?Usage: build-ios.sh <branch-head> [output-dir]}"
+BRANCH="${1:?Usage: build-ios.sh <chromium-branch-head> [output-dir]}"
 OUT_DIR="${2:-$(pwd)/out/ios}"
 WORK_DIR="${WORK_DIR:-$(pwd)/.webrtc-build-ios}"
+APPLY_E2EE_HOOKS="${APPLY_E2EE_HOOKS:-1}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 mkdir -p "$WORK_DIR" "$OUT_DIR"
 
@@ -26,6 +29,11 @@ git fetch origin "$BRANCH"
 git checkout -f FETCH_HEAD
 gclient sync --with_branch_heads --nohooks --jobs 8
 gclient runhooks
+
+if [ "$APPLY_E2EE_HOOKS" = "1" ]; then
+  echo "Applying nitro-ui-webrtc iOS sdk/objc FrameCryptor hooks..."
+  python3 "$REPO_ROOT/engine/patches/apply-ios-frame-cryptor-hooks.py" "$WORK_DIR/src"
+fi
 
 python3 tools_webrtc/ios/build_ios_libs.py \
   --build_config release \

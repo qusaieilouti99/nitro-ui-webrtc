@@ -2,6 +2,7 @@
 
 #include <NitroWebRTCE2EE/HybridFrameCryptorSpec.hpp>
 #include <NitroWebRTCE2EE/HybridKeyProvider.hpp>
+#include <NitroWebRTCE2EE/NitroFrameCryptorBridge.h>
 
 #include <atomic>
 #include <cstdint>
@@ -29,15 +30,32 @@ public:
   FrameCryptorStats getStats() override;
   void resetStats() override;
 
+  // Native RTP media-packet callbacks invoked off the UI thread by Chromium's media worker.
+  int encryptRawPacket(
+      const uint8_t* inData,
+      size_t inSize,
+      uint8_t* outData,
+      size_t outCapacity,
+      size_t* outWritten);
+
+  int decryptRawPacket(
+      const uint8_t* inData,
+      size_t inSize,
+      uint8_t* outData,
+      size_t outCapacity,
+      size_t* outWritten);
+
 private:
   const std::string _participantId;
   std::shared_ptr<HybridKeyProvider> _keyProvider;
   std::atomic<bool> _enabled{true};
   std::atomic<uint32_t> _keyIndex{0};
+  std::atomic<uint64_t> _mediaFrameCounter{1};
   std::atomic<uint64_t> _encryptedFrames{0};
   std::atomic<uint64_t> _decryptedFrames{0};
   std::atomic<uint64_t> _decryptionFailures{0};
   std::atomic<uint64_t> _keyRatchets{0};
+  NitroFrameCryptorBridge _bridge{};
 };
 
 } // namespace margelo::nitro::webrtce2ee

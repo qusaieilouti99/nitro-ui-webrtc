@@ -1,8 +1,50 @@
 #include <NitroWebRTCE2EE/HybridFrameCryptor.hpp>
 
+#include <cstring>
 #include <stdexcept>
 
 namespace margelo::nitro::webrtce2ee {
+
+namespace {
+
+int bridgeEncryptThunk(
+    void* context,
+    int /*mediaType*/,
+    uint32_t /*ssrc*/,
+    const uint8_t* inData,
+    size_t inSize,
+    uint8_t* outData,
+    size_t outCapacity,
+    size_t* outWritten) {
+  auto* self = static_cast<HybridFrameCryptor*>(context);
+  if (!self) return -1;
+  return self->encryptRawPacket(inData, inSize, outData, outCapacity, outWritten);
+}
+
+int bridgeDecryptThunk(
+    void* context,
+    int /*mediaType*/,
+    uint32_t /*ssrc*/,
+    const uint8_t* inData,
+    size_t inSize,
+    uint8_t* outData,
+    size_t outCapacity,
+    size_t* outWritten) {
+  auto* self = static_cast<HybridFrameCryptor*>(context);
+  if (!self) return -1;
+  return self->decryptRawPacket(inData, inSize, outData, outCapacity, outWritten);
+}
+
+size_t bridgeMaxCiphertextThunk(void* /*context*/, size_t plaintextSize) {
+  // Max SFrame header (17 bytes) + 16-byte AES-256-GCM tag + safety margin.
+  return plaintextSize + 48;
+}
+
+size_t bridgeMaxPlaintextThunk(void* /*context*/, size_t ciphertextSize) {
+  return ciphertextSize;
+}
+
+} // namespace
 
 HybridFrameCryptor::HybridFrameCryptor(
     const std::string& participantId,
@@ -12,6 +54,13 @@ HybridFrameCryptor::HybridFrameCryptor(
   if (!_keyProvider) {
     throw std::invalid_argument("FrameCryptor requires a valid KeyProvider instance.");
   }
+  _bridge.magic = NITRO_FRAME_CRYPTOR_BRIDGE_MAGIC;
+  _bridge.version = NITRO_FRAME_CRYPTOR_BRIDGE_VERSION;
+  _bridge.context = this;
+  _bridge.encrypt = &bridgeEncryptThunk;
+  _bridge.decrypt = &bridgeDecryptThunk;
+  _bridge.maxCiphertextByteSize = &bridgeMaxCiphertextThunk;
+  _bridge.maxPlaintextByteSize = &bridgeMaxPlaintextThunk;
 }
 
 std::string HybridFrameCryptor::getParticipantId() {
@@ -35,6 +84,91 @@ void HybridFrameCryptor::setKeyIndex(double keyIndex) {
     throw std::invalid_argument("keyIndex must be between 0 and 255.");
   }
   _keyIndex.store(static_cast<uint32_t>(keyIndex));
+}
+
+int HybridFrameCryptor::encryptRawPacket(
+    const uint8_t* inData,
+    size_t inSize,
+    uint8_t* outData,
+    size_t outCapacity,
+    size_t* outWritten) {
+  if (!inData || !outData || !outWritten) return -1;
+  if (!_enabled.load()) {
+    if (inSize > outCapacity) return -2;
+    std::memcpy(outData, inData, inSize);
+    *outWritten = inSize;
+    return 0;
+  }
+  const uint32_t idx = _keyIndex.load();
+  auto material = _keyProvider->getDerivedKey(_participantId, idx);
+  if (!material) return -3;
+
+  const uint64_t ctr = _mediaFrameCounter.fetch_add(1);
+  auto packet = crypto::sframeEncrypt(
+      *material,
+      idx,
+      ctr,
+      std::span<const uint8_t>(inData, inSize));
+  if (packet.size() > outCapacity) return -4;
+  std::memcpy(outData, packet.data(), packet.size());
+  *outWritten = packet.size();
+  _encryptedFrames.fetch_add(1);
+  return 0;
+}
+
+int HybridFrameCryptor::decryptRawPacket(
+    const uint8_t* inData,
+    size_t inSize,
+    uint8_t* outData,
+    size_t outCapacity,
+    size_t* outWritten) {
+  if (!inData || !outData || !outWritten) return -1;
+  if (!_enabled.load()) {
+    if (inSize > outCapacity) return -2;
+    std::memcpy(outData, inData, inSize);
+    *outWritten = inSize;
+    return 0;
+  }
+  const std::span<const uint8_t> packet(inData, inSize);
+  crypto::SFrameHeader header{};
+  if (!crypto::parseSFrameHeader(packet, header)) {
+    _decryptionFailures.fetch_add(1);
+    return -3;
+  }
+
+  auto material = _keyProvider->getDerivedKey(_participantId, header.keyId);
+  if (!material) {
+    _decryptionFailures.fetch_add(1);
+    return -4;
+  }
+
+  std::vector<uint8_t> outPlaintext;
+  if (crypto::sframeDecrypt(*material, header, packet, outPlaintext)) {
+    if (outPlaintext.size() > outCapacity) return -5;
+    std::memcpy(outData, outPlaintext.data(), outPlaintext.size());
+    *outWritten = outPlaintext.size();
+    _decryptedFrames.fetch_add(1);
+    return 0;
+  }
+
+  const size_t maxSteps = _keyProvider->ratchetWindowSize();
+  auto candidate = *material;
+  for (size_t step = 1; step <= maxSteps; ++step) {
+    auto nextRaw = crypto::ratchetRawKey(candidate.rawKey, _keyProvider->ratchetSalt());
+    candidate = crypto::deriveSFrameMaterial(nextRaw, _keyProvider->ratchetSalt());
+    if (crypto::sframeDecrypt(candidate, header, packet, outPlaintext)) {
+      _keyProvider->commitRatchetedKey(_participantId, header.keyId, candidate);
+      _keyRatchets.fetch_add(step);
+      if (outPlaintext.size() > outCapacity) return -5;
+      std::memcpy(outData, outPlaintext.data(), outPlaintext.size());
+      *outWritten = outPlaintext.size();
+      _decryptedFrames.fetch_add(1);
+      return 0;
+    }
+  }
+
+  _decryptionFailures.fetch_add(1);
+  return -6;
 }
 
 ArrayBuffer HybridFrameCryptor::encryptFrame(const ArrayBuffer& plaintext, double frameCounter) {
@@ -102,11 +236,11 @@ ArrayBuffer HybridFrameCryptor::decryptFrame(const ArrayBuffer& ciphertext) {
 }
 
 int64_t HybridFrameCryptor::getNativeEncryptorHandle() {
-  return reinterpret_cast<int64_t>(this);
+  return reinterpret_cast<int64_t>(&_bridge);
 }
 
 int64_t HybridFrameCryptor::getNativeDecryptorHandle() {
-  return reinterpret_cast<int64_t>(this);
+  return reinterpret_cast<int64_t>(&_bridge);
 }
 
 FrameCryptorStats HybridFrameCryptor::getStats() {
