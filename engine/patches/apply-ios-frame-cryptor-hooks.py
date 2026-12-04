@@ -27,6 +27,7 @@ BRIDGE_COMMON_CPP = r"""
 // --- nitro-ui-webrtc ABI-stable FrameCryptor bridge ---
 #include <cstdint>
 #include <cstring>
+#include "api/array_view.h"
 #include "api/crypto/frame_encryptor_interface.h"
 #include "api/crypto/frame_decryptor_interface.h"
 #include "api/make_ref_counted.h"
@@ -60,7 +61,7 @@ struct NitroFrameCryptorBridgeC {
 """
 
 SENDER_BRIDGE_CPP = BRIDGE_COMMON_CPP + r"""
-class NitroBridgeFrameEncryptor final : public webrtc::FrameEncryptorInterface {
+class NitroBridgeFrameEncryptor : public webrtc::FrameEncryptorInterface {
  public:
   explicit NitroBridgeFrameEncryptor(const NitroFrameCryptorBridgeC* bridge)
       : bridge_(bridge) {}
@@ -99,7 +100,7 @@ class NitroBridgeFrameEncryptor final : public webrtc::FrameEncryptorInterface {
 """
 
 RECEIVER_BRIDGE_CPP = BRIDGE_COMMON_CPP + r"""
-class NitroBridgeFrameDecryptor final : public webrtc::FrameDecryptorInterface {
+class NitroBridgeFrameDecryptor : public webrtc::FrameDecryptorInterface {
  public:
   explicit NitroBridgeFrameDecryptor(const NitroFrameCryptorBridgeC* bridge)
       : bridge_(bridge) {}
