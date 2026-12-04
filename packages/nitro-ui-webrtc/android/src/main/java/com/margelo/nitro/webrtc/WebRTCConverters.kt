@@ -203,6 +203,26 @@ internal object WebRTCConverters {
     return constraints
   }
 
+  fun getScalabilityMode(enc: RtpParameters.Encoding): String? {
+    return try {
+      enc.javaClass.getField("scalabilityMode").get(enc) as? String
+    } catch (_: NoSuchFieldException) {
+      enc.numTemporalLayers?.let { "L1T$it" }
+    }
+  }
+
+  fun setScalabilityMode(enc: RtpParameters.Encoding, mode: String) {
+    try {
+      enc.javaClass.getField("scalabilityMode").set(enc, mode)
+    } catch (_: NoSuchFieldException) {
+      // Upstream Android RtpParameters.Encoding exposes numTemporalLayers instead of scalabilityMode.
+      val temporal = Regex("T(\\d+)").find(mode)?.groupValues?.getOrNull(1)?.toIntOrNull()
+      if (temporal != null) {
+        enc.numTemporalLayers = temporal
+      }
+    }
+  }
+
   fun toSendParameters(params: RtpParameters): RtpSendParameters {
     val encodings = params.encodings.map { enc ->
       RtpEncodingParameters(
@@ -211,7 +231,7 @@ internal object WebRTCConverters {
         maxBitrateBps = enc.maxBitrateBps?.toDouble(),
         maxFramerate = enc.maxFramerate?.toDouble(),
         scaleResolutionDownBy = enc.scaleResolutionDownBy,
-        scalabilityMode = enc.scalabilityMode
+        scalabilityMode = getScalabilityMode(enc)
       )
     }.toTypedArray()
 
@@ -239,7 +259,7 @@ internal object WebRTCConverters {
         nativeEnc.maxBitrateBps = enc.maxBitrateBps?.toInt()
         nativeEnc.maxFramerate = enc.maxFramerate?.toInt()
         nativeEnc.scaleResolutionDownBy = enc.scaleResolutionDownBy
-        enc.scalabilityMode?.let { nativeEnc.scalabilityMode = it }
+        enc.scalabilityMode?.let { setScalabilityMode(nativeEnc, it) }
       }
     }
 

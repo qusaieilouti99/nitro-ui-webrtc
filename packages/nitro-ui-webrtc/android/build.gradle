@@ -1,6 +1,69 @@
+import java.security.MessageDigest
+
+// Pure upstream Chromium WebRTC M150 AAR with ABI-stable NitroFrameCryptorBridge E2EE hooks.
+// Downloaded once into Gradle's user cache and verified by SHA-256 (works under FAIL_ON_PROJECT_REPOS).
+def nitroWebRtcVersion = "M150-e2ee"
+def nitroWebRtcUrl = "https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/download/webrtc-${nitroWebRtcVersion}/libwebrtc.aar"
+def nitroWebRtcSha256 = "76dd55c99095f6f5e8a89ac0502a2a7903437fa02d4c35e188df7a57d08e1e22"
+
+def nitroCacheDir = new File(gradle.gradleUserHomeDir, "caches/nitro-ui-webrtc")
+def nitroWebRtcAar = new File(nitroCacheDir, "libwebrtc-${nitroWebRtcVersion}-${nitroWebRtcSha256.take(12)}.aar")
+
+def computeSha256 = { File file ->
+  def digest = MessageDigest.getInstance("SHA-256")
+  file.withInputStream { stream ->
+    byte[] buffer = new byte[65536]
+    int read
+    while ((read = stream.read(buffer)) != -1) {
+      digest.update(buffer, 0, read)
+    }
+  }
+  digest.digest().collect { String.format("%02x", it) }.join()
+}
+
+if (!nitroWebRtcAar.isFile() || computeSha256(nitroWebRtcAar) != nitroWebRtcSha256) {
+  nitroCacheDir.mkdirs()
+  def tmpFile = new File(nitroCacheDir, "${nitroWebRtcAar.name}.${System.nanoTime()}.tmp")
+  logger.lifecycle("Downloading pure upstream Chromium WebRTC Android AAR (${nitroWebRtcVersion})...")
+  try {
+    def conn = (HttpURLConnection) new URL(nitroWebRtcUrl).openConnection()
+    conn.instanceFollowRedirects = true
+    conn.connectTimeout = 30_000
+    conn.readTimeout = 120_000
+    conn.connect()
+    // Follow cross-host redirects (GitHub Releases -> objects.githubusercontent.com)
+    while (conn.responseCode in [301, 302, 303, 307, 308]) {
+      def nextUrl = conn.getHeaderField("Location")
+      conn.disconnect()
+      conn = (HttpURLConnection) new URL(nextUrl).openConnection()
+      conn.instanceFollowRedirects = true
+      conn.connectTimeout = 30_000
+      conn.readTimeout = 120_000
+      conn.connect()
+    }
+    if (conn.responseCode != 200) {
+      throw new GradleException("Failed to download ${nitroWebRtcUrl} (HTTP ${conn.responseCode}).")
+    }
+    conn.inputStream.withCloseable { input ->
+      tmpFile.withOutputStream { output -> output << input }
+    }
+    def actualSha = computeSha256(tmpFile)
+    if (actualSha != nitroWebRtcSha256) {
+      tmpFile.delete()
+      throw new GradleException(
+        "SHA-256 mismatch for ${nitroWebRtcUrl}: expected ${nitroWebRtcSha256}, got ${actualSha}."
+      )
+    }
+    if (!tmpFile.renameTo(nitroWebRtcAar)) {
+      nitroWebRtcAar.bytes = tmpFile.bytes
+      tmpFile.delete()
+    }
+  } finally {
+    if (tmpFile.exists()) tmpFile.delete()
+  }
+}
+
 dependencies {
-  // Upstream Chromium WebRTC M150 standard org.webrtc.* AAR
-  // (replaceable with our own nitro-ui-webrtc engine Maven artifact).
-  implementation("io.github.webrtc-sdk:android:150.7871.09")
+  implementation(files(nitroWebRtcAar))
   implementation("androidx.annotation:annotation:1.9.1")
 }

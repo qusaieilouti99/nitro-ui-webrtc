@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![NitroUI](https://img.shields.io/badge/NitroUI-0.3.x-7c3aed.svg)](https://nitro-ui.com)
 [![iOS Engine](https://img.shields.io/badge/iOS-Chromium%20M150%20E2EE-2563eb.svg)](./engine/README.md)
-[![Android Engine](https://img.shields.io/badge/Android-M150%20(webrtc--sdk)-16a34a.svg)](./engine/README.md)
+[![Android Engine](https://img.shields.io/badge/Android-Chromium%20M150%20E2EE-16a34a.svg)](./engine/README.md)
 
 Precompiled Chromium M150 · Nitro v1 `HybridObject`s · Binary `ArrayBuffer` DataChannels (no Base64) · Shared C++20 E2EE · Pre-encode GPU filters · W3C `web-compat` subset
 
@@ -67,12 +67,12 @@ No `stream.toURL()` string registries and no Base64 encoding on binary DataChann
 
 | Feature | iOS | Android |
 |---|---|---|
-| **Chromium Engine** | Upstream M150 (E2EE hooks, SwiftPM) | M150 (`webrtc-sdk` Maven; E2EE AAR in progress) |
+| **Chromium Engine** | Upstream M150 (E2EE hooks, SwiftPM) | Upstream M150 (E2EE hooks, Gradle) |
 | **Calls, Simulcast & Codecs** | Ready | Ready |
 | **Native `<RTCVideoView />`** | Ready (`AVSampleBufferDisplayLayer`, PiP) | Ready (shared `EglBase`, Activity PiP) |
 | **Binary DataChannels** | Ready (`ArrayBuffer`, no Base64) | Ready (`ArrayBuffer`, no Base64) |
 | **DataChannel E2EE** | Ready (C++20 AES-256-GCM + HKDF) | Ready (C++20 AES-256-GCM + HKDF) |
-| **Native RTP Media E2EE** | Ready (H.264 + Opus out of the box) | Needs custom Android E2EE AAR |
+| **Native RTP Media E2EE** | Ready (H.264 + Opus out of the box) | Ready (H.264 + Opus out of the box) |
 | **GPU Video Filters** | Ready (Metal CoreImage) | Ready (OpenGL ES 2.0 + I420 fallback) |
 | **Audio Routing & CallKit/Telecom** | Ready (`manualAudioSession`) | Partial (`manualAudioSession`; no audio focus) |
 | **W3C `web-compat` Shim** | Basic subset | Basic subset |
@@ -81,7 +81,7 @@ No `stream.toURL()` string registries and no Base64 encoding on binary DataChann
 | **Audio Levels (`useAudioLevel`)** | Placeholder stub | Placeholder stub |
 
 **Key caveats to know upfront:**
-- **Native RTP media E2EE:** Works out of the box on iOS (H.264 + Opus; non-H.264 video requires `requireFrameEncryption: true` on both peers). On Android, the current Maven AAR returns `false` from `isNativeMediaEncryptionSupported()` and throws a clear error instead of crashing.
+- **Native RTP media E2EE:** Works out of the box on both iOS and Android (H.264 + Opus verified live on physical iPhone 15 and Galaxy S24 Ultra; non-H.264 video codecs require `requireFrameEncryption: true` on both peers). Always check `isNativeMediaEncryptionSupported()` if you swap in a custom Chromium binary.
 - **Screen capture:** Currently previews in `<RTCVideoView />` via `activeTrackId`; attaching a captured screen track to `PeerConnection` from JS is not wired yet.
 - **Audio DSP & levels:** `AudioProcessor` has no audible effect on outbound audio today (core uses Chromium's default ADM), and `useAudioLevel` emits a constant placeholder value rather than real mic RMS.
 - **Android permissions:** `requestPermissions()` returns before the system dialog closes on first launch (see [`packages/nitro-ui-webrtc/README.md`](./packages/nitro-ui-webrtc/README.md)).
@@ -218,7 +218,7 @@ dc.addOnStateChangeListener((s) => {
   if (s === 'open') outbox.sendText('Authenticated AES-256-GCM message')
 })
 
-// Native RTP media encryption (iOS M150 E2EE out of the box; retain attachments until cleanup)
+// Native RTP media encryption (iOS & Android M150 E2EE out of the box; retain attachments until cleanup)
 const mediaKeys = new KeyProvider({ ratchetSalt: 'room-media-v1', ratchetWindowSize: 16 })
 mediaKeys.setKey('local', outboundMediaKey32Bytes, 0)
 mediaKeys.setKey('remote', inboundMediaKey32Bytes, 0)
@@ -269,7 +269,7 @@ Measured on physical devices during development:
 | Test | Devices | Result |
 |---|---|---|
 | **2-Phone Video + Audio + E2EE Chat** | iPhone 15 + Galaxy S24 Ultra | `720x1280` upright video, `5-10 ms` LAN RTT, 0 loss, GPU filters |
-| **Native RTP Media E2EE** | Physical iPhone 15 (M150 E2EE) | Smooth H.264 from Frame #1 (`1,457+` frames), live toggle & rotation |
+| **Native RTP Media E2EE** | Physical iPhone 15 & Galaxy S24 Ultra | Smooth H.264 from Frame #1 (`1,457+` iOS / `1,525+` Android frames sealed & opened, 0 refused) |
 | **1 MB Binary DataChannel** | Samsung Galaxy S24 Ultra | `11.22 MB/s` (`89 ms` incl. ICE/DTLS), 100% checksum match |
 | **C++20 AES-256-GCM Suite** | Samsung Galaxy S24 Ultra (debug) | `2.8 MB/s` (100x4 KB), 1-bit tamper rejection, +2 ratchet recovery |
 | **Hardware Video Codecs** | Samsung Galaxy S24 Ultra (M150) | `AV1`, `H265`, `H264`, `VP9`, `VP8` + `RTX`, `RED`, `ULPFEC` |

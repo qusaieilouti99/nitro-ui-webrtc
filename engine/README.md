@@ -1,6 +1,6 @@
 # Pure Upstream Chromium WebRTC Engine Builder (`engine/`)
 
-`engine/` builds **upstream Chromium WebRTC** (`https://webrtc.googlesource.com/src`) into mobile binaries with our small `NitroFrameCryptorBridge` adapter. (Currently iOS already links our prebuilt upstream M150 E2EE binary; Android temporarily links `io.github.webrtc-sdk:android:150.7871.09` until our upstream Android E2EE AAR release is wired into `android/build.gradle`.)
+`engine/` builds **pure upstream Chromium WebRTC** (`https://webrtc.googlesource.com/src`) into mobile binaries for both iOS and Android with our small `NitroFrameCryptorBridge` adapter (zero vendor forks).
 
 Because Google stopped publishing official prebuilt mobile binaries after M80, this directory provides reproducible scripts and a GitHub Actions workflow (`.github/workflows/build-chromium-webrtc.yml`) to compile any upstream Chromium Stable milestone (`branch-heads/<milestone>`) into:
 
@@ -11,9 +11,9 @@ Because Google stopped publishing official prebuilt mobile binaries after M80, t
 
 App developers and custom E2EE plugin authors **never** need to compile Chromium. We compile upstream Chromium once in GitHub Actions with our ~60-line ABI-stable `NitroFrameCryptorBridge` adapter and publish the binary to GitHub Releases:
 
-- **iOS M150 with E2EE FrameCryptor Hooks (`webrtc-M150-e2ee`):**
+- **iOS & Android M150 with E2EE FrameCryptor Hooks (`webrtc-M150-e2ee`):**
   - Release: <https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/tag/webrtc-M150-e2ee>
-  - SwiftPM binaryTarget:
+  - **iOS SwiftPM `binaryTarget`:**
     ```swift
     .binaryTarget(
       name: "WebRTC",
@@ -21,6 +21,9 @@ App developers and custom E2EE plugin authors **never** need to compile Chromium
       checksum: "f70f1954a7bf69ed346e043abd9ab83afbe0cd162f2c68e243bdcfe4f37918ea"
     )
     ```
+  - **Android `libwebrtc.aar` (arm64-v8a, armeabi-v7a, x86_64):**
+    - URL: `https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/download/webrtc-M150-e2ee/libwebrtc.aar`
+    - SHA-256: `76dd55c99095f6f5e8a89ac0502a2a7903437fa02d4c35e188df7a57d08e1e22`
 
 ## Why We Patch Upstream Chromium Once (`engine/patches/`)
 

@@ -18,7 +18,7 @@ Compiled from a single zero-dependency C++20 codebase for both iOS and Android v
 |---|---|---|
 | **DataChannel E2EE** (`EncryptedDataChannel`) | Ready | Ready |
 | **Raw Buffer E2EE** (`encryptFrame` / `decryptFrame`) | Ready | Ready |
-| **Native RTP Media E2EE** (`attachFrameCryptor` / `attachFrameDecryptor`) | Ready (H.264 + Opus) | Needs custom Android E2EE AAR |
+| **Native RTP Media E2EE** (`attachFrameCryptor` / `attachFrameDecryptor`) | Ready (H.264 + Opus) | Ready (H.264 + Opus) |
 
 - Native RTP media E2EE runs on Chromium's C++ media worker thread; `EncryptedDataChannel` and direct `encryptFrame` / `decryptFrame` calls run synchronously in C++20.
 - Always check `isNativeMediaEncryptionSupported(sender)` / `isNativeMediaEncryptionSupported(receiver)` before attaching. On builds without `NitroFrameCryptorBridge`, `attachFrameCryptor` throws a descriptive error instead of crashing.

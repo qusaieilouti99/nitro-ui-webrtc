@@ -16,9 +16,9 @@
    - Signaling, stats, camera capture, audio-session configuration, and frame snapshots run on dedicated off-main-thread queues/executors (`signaling`, `capture`, `audio`, `render`) and return Nitro `Promise<T>`s.
    - TypeScript layers (`hooks`, `web-compat`) are strictly typed for Static Hermes AOT compilation.
 
-3. **Chromium WebRTC Engine (Layer 0)**
-   - **iOS:** Built from upstream Chromium **M150** (`https://webrtc.googlesource.com/src`) via [`engine/`](./engine/README.md) with our small `NitroFrameCryptorBridge` adapter (`engine/patches/apply-ios-frame-cryptor-hooks.py`), linked as `WebRTC.xcframework` (`150.7871.1`) via SwiftPM.
-   - **Android:** Currently links `io.github.webrtc-sdk:android:150.7871.09` (**M150** community build via Maven); our matching upstream Android E2EE patcher (`engine/patches/apply-android-frame-cryptor-hooks.py`) and GitHub Actions builder live in [`engine/`](./engine/README.md).
+3. **Pure Upstream Chromium WebRTC Engine (Layer 0)**
+   - **iOS:** Built from upstream Chromium **M150** (`https://webrtc.googlesource.com/src`) via [`engine/`](./engine/README.md) with our `NitroFrameCryptorBridge` adapter (`engine/patches/apply-ios-frame-cryptor-hooks.py`), linked as `WebRTC.xcframework` (`150.7871.1`) via SwiftPM.
+   - **Android:** Built from upstream Chromium **M150** (`branch-heads/7871`) via [`engine/`](./engine/README.md) with our `NitroFrameCryptorBridge` JNI adapter (`engine/patches/apply-android-frame-cryptor-hooks.py`), downloaded and SHA-256-verified automatically in `packages/nitro-ui-webrtc/android/build.gradle`.
 
 4. **Core + Native View Split (`nitro-ui-webrtc` + `nitro-ui-webrtc-view`)**
    - **`nitro-ui-webrtc`** owns the native WebRTC engine (`nitro-core` + Chromium `WebRTC` only at the native Swift/Kotlin target level, keeping `ArrayBuffer` DataChannels isolated from Swift 6.4's `NitroUIRenderer-Swift.h` C++ header). At the JS package level it depends on and re-exports `nitro-ui-webrtc-view` for single-import convenience, while still letting apps run audio/DataChannel calls without mounting any views.
@@ -35,7 +35,7 @@
    - **W3C Compatibility Shim (`nitro-ui-webrtc/web-compat`):** Pure-TS subset exposing `RTCPeerConnection`, `MediaStream`, `RTCDataChannel`, `navigator.mediaDevices`, and `registerWebRTCGlobals()` for simple Web-first integrations.
 
 7. **Pluggable Native Extension Points**
-   - **Native RTP E2EE:** `RtpSender.setNativeFrameEncryptor(ptr)` and `RtpReceiver.setNativeFrameDecryptor(ptr)` accept an ABI-stable C `NitroFrameCryptorBridge*` pointer (`magic: 'NWC1'`), gated by `supportsNativeFrameEncryption` / `supportsNativeFrameDecryption` (active out of the box on iOS M150 E2EE; returns `false` on the current Android Maven AAR until our custom Android E2EE AAR is linked).
+   - **Native RTP E2EE:** `RtpSender.setNativeFrameEncryptor(ptr)` and `RtpReceiver.setNativeFrameDecryptor(ptr)` accept an ABI-stable C `NitroFrameCryptorBridge*` pointer (`magic: 'NWC1'`), gated by `supportsNativeFrameEncryption` / `supportsNativeFrameDecryption` (active out of the box on both iOS and Android M150 E2EE builds).
    - **Pre-Encode Video Filters:** `NitroWebRTCTrackRegistry.setFrameProcessorForTrackId:block:` (iOS) and `WebRTCEngine.setFrameProcessor(trackId, ...)` (Android) transform camera frames off the UI thread before encoding so both local preview and remote peers see the result.
    - **Companion Packages:**
      - `nitro-ui-webrtc-e2ee`: Shared C++20 SFrame-inspired AES-256-GCM + HKDF-SHA256 (`KeyProvider`, `FrameCryptor`, `EncryptedDataChannel`, H.264 Annex-B RTP framing).

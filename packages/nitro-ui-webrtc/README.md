@@ -4,7 +4,7 @@
 
 `nitro-ui-webrtc` runs capture, encoding/decoding, signaling, ICE/DTLS/SCTP, and stats polling off NitroUI's synchronous main UI thread.
 - **iOS:** Links our prebuilt upstream Chromium **M150** `WebRTC.xcframework` (`150.7871.1`) via SwiftPM with `NitroFrameCryptorBridge` E2EE hooks.
-- **Android:** Currently links `io.github.webrtc-sdk:android:150.7871.09` via Maven (`engine/` contains our upstream M150 E2EE AAR builder).
+- **Android:** Downloads and SHA-256-verifies our prebuilt upstream Chromium **M150** `libwebrtc.aar` (`webrtc-M150-e2ee`) with `NitroFrameCryptorBridge` E2EE hooks into Gradle's cache automatically.
 
 For convenience, `nitro-ui-webrtc` depends on [`nitro-ui-webrtc-view`](../nitro-ui-webrtc-view/README.md) and re-exports `RTCVideoView`. You do not need to mount any views to run audio-only or DataChannel sessions.
 

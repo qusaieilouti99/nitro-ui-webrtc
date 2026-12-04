@@ -269,7 +269,7 @@ class HybridPeerConnection private constructor(
       RtpParameters.Encoding(enc.rid, enc.active, enc.scaleResolutionDownBy).apply {
         maxBitrateBps = enc.maxBitrateBps?.toInt()
         maxFramerate = enc.maxFramerate?.toInt()
-        enc.scalabilityMode?.let { scalabilityMode = it }
+        enc.scalabilityMode?.let { WebRTCConverters.setScalabilityMode(this, it) }
       }
     } ?: emptyList()
 
