@@ -2,7 +2,15 @@ import { useCallback, useState } from 'react'
 import { ScrollView, ScrollViewContent, Text, View, useSafeAreaInsets } from 'nitro-ui-renderer'
 import { PeerConnection } from 'nitro-ui-webrtc'
 import { ActionButton } from '../components/ActionButton'
-import { MetricTile, ScreenHeader, SectionCard, THEME } from '../components/DesignSystem'
+import {
+  MetricTile,
+  ScreenHeader,
+  SectionCard,
+  SegmentedControl,
+  THEME,
+  TYPE,
+  withAlpha,
+} from '../components/DesignSystem'
 
 const PAYLOAD_PRESETS = [
   { label: '256 KB', chunks: 16 },
@@ -130,40 +138,39 @@ export function DataChannelLabScreen({ embedded = false }: { embedded?: boolean 
     }
   }, [running, preset, appendLog])
 
+  const presetOptions = PAYLOAD_PRESETS.map((p, idx) => ({ value: `${idx}`, label: p.label }))
+
   return (
-    <ScrollView layout={{ flex: 1 }} style={{ background: THEME.bg }}>
+    <ScrollView layout={{ flex: 1 }} style={{ background: THEME.bg }} showsVerticalScrollIndicator={false}>
       <ScrollViewContent
         layout={{
-          paddingTop: embedded ? 6 : insets.top + 12,
+          paddingTop: embedded ? 10 : insets.top + 12,
           paddingBottom: insets.bottom + 36,
-          paddingHorizontal: 14,
-          gap: 12,
+          paddingHorizontal: 16,
+          gap: 14,
         }}
       >
         <ScreenHeader
-          title="DataChannel Lab"
-          subtitle="Zero-copy ArrayBuffer over Chromium SCTP (zero Base64)"
+          eyebrow="LABS"
+          title="DataChannel"
+          subtitle="Zero-copy ArrayBuffer over Chromium SCTP — no Base64"
           badge={summary ? (summary.integrityPass ? 'PASS' : 'FAIL') : 'SCTP'}
           badgeColor={summary ? (summary.integrityPass ? THEME.green : THEME.red) : THEME.cyan}
         />
 
         <SectionCard
-          title="Payload Benchmark"
-          subtitle="Includes full DTLS + ICE + SCTP handshake and per-chunk checksum verification"
+          eyebrow="BENCHMARK"
+          title="Binary payload throughput"
+          subtitle="Includes the full DTLS + ICE + SCTP handshake and per-chunk checksums"
         >
-          <View layout={{ flexDirection: 'row', gap: 8 }}>
-            {PAYLOAD_PRESETS.map((p, idx) => (
-              <ActionButton
-                key={p.label}
-                compact
-                label={p.label}
-                tone={selectedPresetIdx === idx ? 'primary' : 'neutral'}
-                onPress={() => setSelectedPresetIdx(idx)}
-              />
-            ))}
-          </View>
+          <SegmentedControl
+            options={presetOptions}
+            value={`${selectedPresetIdx}`}
+            onChange={(v) => setSelectedPresetIdx(Number(v))}
+            disabled={running}
+          />
           <ActionButton
-            label={running ? `Streaming ${preset.label}…` : `Run ${preset.label} Binary Benchmark`}
+            label={running ? `Streaming ${preset.label}…` : `Run ${preset.label} Benchmark`}
             tone="primary"
             onPress={() => {
               runBenchmark().catch(() => {})
@@ -172,35 +179,43 @@ export function DataChannelLabScreen({ embedded = false }: { embedded?: boolean 
         </SectionCard>
 
         {summary !== undefined ? (
-          <View layout={{ flexDirection: 'row', gap: 8 }}>
-            <MetricTile
-              label="THROUGHPUT"
-              value={`${summary.mbPerSec.toFixed(2)} MB/s`}
-              accent={THEME.green}
-            />
-            <MetricTile
-              label="END-TO-END"
-              value={`${summary.endToEndMs.toFixed(0)} ms`}
-              accent={THEME.cyan}
-            />
-            <MetricTile
-              label="ENQUEUE"
-              value={`${summary.enqueueMs.toFixed(1)} ms`}
-            />
-            <MetricTile
-              label="CHECKSUM"
-              value={summary.integrityPass ? 'PASS' : 'FAIL'}
-              accent={summary.integrityPass ? THEME.green : THEME.red}
-            />
+          <View
+            style={{ background: withAlpha(summary.integrityPass ? THEME.green : THEME.red, 0x40), cornerRadius: 22 }}
+            layout={{ padding: 1 }}
+          >
+            <View style={{ background: THEME.surface, cornerRadius: 21 }} layout={{ padding: 16, gap: 12 }}>
+              <View layout={{ gap: 2 }}>
+                <Text fontSize={TYPE.micro} fontWeight="semibold" color={THEME.green}>
+                  {`${summary.sizeLabel} · SCTP THROUGHPUT`}
+                </Text>
+                <Text fontSize={36} fontWeight="bold" color={THEME.textPrimary}>
+                  {`${summary.mbPerSec.toFixed(2)} MB/s`}
+                </Text>
+                <Text fontSize={11} color={THEME.textSecondary}>
+                  {`Text echo: "${summary.textEcho}"`}
+                </Text>
+              </View>
+              <View layout={{ flexDirection: 'row', gap: 8 }}>
+                <MetricTile label="END-TO-END" value={`${summary.endToEndMs.toFixed(0)} ms`} accent={THEME.cyan} />
+                <MetricTile label="JS ENQUEUE" value={`${summary.enqueueMs.toFixed(1)} ms`} />
+                <MetricTile
+                  label="CHECKSUM"
+                  value={summary.integrityPass ? 'PASS' : 'FAIL'}
+                  accent={summary.integrityPass ? THEME.green : THEME.red}
+                />
+              </View>
+            </View>
           </View>
         ) : null}
 
-        <SectionCard title="Benchmark Log">
-          {results.map((line, index) => (
-            <Text key={index} fontSize={12} color={THEME.textSecondary}>
-              {line}
-            </Text>
-          ))}
+        <SectionCard eyebrow="LOG" title="Benchmark log">
+          <View style={{ background: THEME.surfaceSunken, cornerRadius: 14 }} layout={{ padding: 12, gap: 6 }}>
+            {results.map((line, index) => (
+              <Text key={index} fontSize={11} fontWeight="medium" color={THEME.textSecondary} lineHeight={16}>
+                {`›  ${line}`}
+              </Text>
+            ))}
+          </View>
         </SectionCard>
       </ScrollViewContent>
     </ScrollView>

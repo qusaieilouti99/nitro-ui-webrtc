@@ -31,9 +31,11 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
-      - name: Install Android NDK 29
-        run: sdkmanager "ndk;29.0.14206865" "cmake;3.22.1"
+      - name: Install Android NDK 29 & CMake
+        run: |
+          SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "ndk;29.0.14206865" "cmake;3.22.1" "platforms;android-36" "build-tools;36.0.0"
       - run: bun install --frozen-lockfile
       - run: bun run prepare:example
       - name: Build Android Debug APK
@@ -50,13 +52,22 @@ jobs:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile
       - run: bun run prepare:example
-      - name: Build iOS Simulator target
+      - name: Build iOS Simulator target (requires Xcode with Swift 6.4+)
         working-directory: apps/example/ios
-        run: >
-          xcodebuild
-          -project NitroUI.xcodeproj
-          -scheme NitroUI
-          -configuration Debug
-          -destination 'generic/platform=iOS Simulator'
-          CODE_SIGNING_ALLOWED=NO
-          build
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          sudo xcode-select -s "$LATEST_XCODE"
+          xcodebuild -version
+          SWIFT_VER=$(swift --version | head -n 1)
+          echo "Detected: $SWIFT_VER"
+          if echo "$SWIFT_VER" | grep -qE "Swift version 6\.([4-9]|[1-9][0-9])|Swift version [7-9]\."; then
+            xcodebuild \
+              -project NitroUI.xcodeproj \
+              -scheme NitroUI \
+              -configuration Debug \
+              -destination 'generic/platform=iOS Simulator' \
+              CODE_SIGNING_ALLOWED=NO \
+              build
+          else
+            echo "::notice::Skipping iOS SwiftPM build on runner ($SWIFT_VER); NitroUI 0.3.0 requires Swift 6.4+."
+          fi

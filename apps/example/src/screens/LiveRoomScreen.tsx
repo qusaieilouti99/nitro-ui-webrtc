@@ -46,11 +46,26 @@ import {
 import { ActionButton } from '../components/ActionButton'
 import {
   AudioLevelMeter,
+  CallButton,
+  Chip,
+  Dot,
+  Eyebrow,
+  FilterSwatch,
+  HexDump,
+  Icon,
+  KeyValueRow,
   MetricTile,
-  ScreenHeader,
   SectionCard,
+  SegmentedControl,
   StatusPill,
+  Surface,
   THEME,
+  ToggleTile,
+  TYPE,
+  useTap,
+  VIDEO_FILTER_SWATCHES,
+  withAlpha,
+  type IconName,
 } from '../components/DesignSystem'
 
 const LAN_SIGNALING_URL = 'ws://192.168.100.38:9090'
@@ -61,30 +76,43 @@ const PARTICIPANT_KEY_ID = 'room-demo'
 const VALID_PASSPHRASE = 'nitro-ui-webrtc-e2ee-room-demo-2026'
 const WRONG_PASSPHRASE = 'wrong-key-for-tamper-verification!!'
 
-const FILTERS: readonly VideoFilterType[] = [
-  'none',
-  'blur',
-  'noir',
-  'sepia',
-  'pixelate',
-  'vivid',
-  'invert',
+
+const AUDIO_FILTERS: readonly { id: AudioFilterType; label: string }[] = [
+  { id: 'none', label: 'Off' },
+  { id: 'noise-gate', label: 'Noise Gate' },
+  { id: 'high-pass', label: 'High-Pass' },
+  { id: 'voice-clarity', label: 'Voice Clarity' },
+  { id: 'gain-boost', label: 'Gain Boost' },
+  { id: 'robot', label: 'Robot' },
 ]
 
-const AUDIO_FILTERS: readonly AudioFilterType[] = [
-  'none',
-  'noise-gate',
-  'high-pass',
-  'voice-clarity',
-  'gain-boost',
-  'robot',
-]
+const ZOOM_OPTIONS = ZOOM_PRESETS.map((z) => ({ value: z.toFixed(1), label: `${z % 1 === 0 ? z.toFixed(0) : z.toFixed(1)}×` }))
+const ROOM_OPTIONS = ROOMS.map((r) => ({ value: r, label: r }))
+const SIGNALING_OPTIONS = [
+  { value: 'lan', label: 'LAN · .100.38' },
+  { value: 'usb', label: 'USB · 127.0.0.1' },
+] as const
+const PANEL_OPTIONS = [
+  { value: 'e2ee', label: 'E2EE' },
+  { value: 'media', label: 'Camera & Audio' },
+  { value: 'telemetry', label: 'Telemetry' },
+] as const
+type Panel = (typeof PANEL_OPTIONS)[number]['value']
+
+/** What the wire inspector proves about a packet. */
+type PacketKind = 'verified' | 'sealed' | 'plaintext' | 'rejected'
+
+const PACKET_META: Record<PacketKind, { badge: string; color: number; icon: IconName; textLabel: string }> = {
+  verified: { badge: 'AES-256-GCM VERIFIED', color: THEME.green, icon: 'lock', textLabel: 'DECRYPTED' },
+  sealed: { badge: 'AES-256-GCM SEALED', color: THEME.cyan, icon: 'lock', textLabel: 'PLAINTEXT IN' },
+  plaintext: { badge: 'UNENCRYPTED PLAINTEXT', color: THEME.amber, icon: 'lockOpen', textLabel: 'READABLE BY ANYONE' },
+  rejected: { badge: 'TAMPER / KEY REJECTED', color: THEME.red, icon: 'lock', textLabel: 'GCM AUTH FAILED' },
+}
 
 interface ChatLogItem {
   id: number
   direction: 'tx' | 'rx'
-  badge: string
-  badgeColor: number
+  kind: PacketKind
   text: string
   wireHexPreview: string
   wireBytes: number
@@ -104,7 +132,7 @@ export function LiveRoomScreen({ embedded = false }: { embedded?: boolean }) {
   const insets = useSafeAreaInsets()
   const keyboardInset = useKeyboardInset()
   const deviceLabel = Platform.OS === 'ios' ? 'iPhone 15' : 'Galaxy S24 Ultra'
-  const gpuEngineLabel = Platform.OS === 'ios' ? 'Metal CoreImage' : 'OpenGL ES 2.0 GPU'
+  const gpuEngineLabel = Platform.OS === 'ios' ? 'Metal GPU' : 'OpenGL ES 2.0 GPU'
 
   const [roomName, setRoomName] = useState<string>('demo')
   const [useUsbTunnel, setUseUsbTunnel] = useState(false)
@@ -144,6 +172,7 @@ export function LiveRoomScreen({ embedded = false }: { embedded?: boolean }) {
   const [draftMessage, setDraftMessage] = useState('')
   const [chatLog, setChatLog] = useState<ChatLogItem[]>([])
   const [cryptorStats, setCryptorStats] = useState<FrameCryptorStats | undefined>(undefined)
+  const [panel, setPanel] = useState<Panel>('e2ee')
 
   const wsRef = useRef<WebSocket | undefined>(undefined)
   const pcRef = useRef<PeerConnection | undefined>(undefined)
@@ -166,11 +195,7 @@ export function LiveRoomScreen({ embedded = false }: { embedded?: boolean }) {
   const stats = useConnectionStats(pc, 1000)
   const micLevel = useAudioLevel(localAudioTrack)
 
-  const pipTapGestures = useMemo(() => {
-    const tap = new TapGestureRecognizer()
-    tap.onTap = () => setSwapViews((prev) => !prev)
-    return [tap]
-  }, [])
+  const pipTapGestures = useTap(() => setSwapViews((prev) => !prev))
 
   const stageTapGestures = useMemo(() => {
     const tap = new TapGestureRecognizer()
@@ -303,8 +328,7 @@ export function LiveRoomScreen({ embedded = false }: { embedded?: boolean }) {
         if (evt.wireEncrypted && evt.verified) {
           appendChatLog({
             direction: 'rx',
-            badge: 'RX AES-256-GCM VERIFIED',
-            badgeColor: THEME.green,
+            kind: 'verified',
             text: evt.text ?? '',
             wireHexPreview: evt.wireHexPreview,
             wireBytes: evt.wireBytes,
@@ -312,8 +336,7 @@ export function LiveRoomScreen({ embedded = false }: { embedded?: boolean }) {
         } else if (!evt.wireEncrypted) {
           appendChatLog({
             direction: 'rx',
-            badge: 'RX PLAINTEXT (UNENCRYPTED)',
-            badgeColor: THEME.amber,
+            kind: 'plaintext',
             text: evt.text ?? '',
             wireHexPreview: evt.wireHexPreview,
             wireBytes: evt.wireBytes,
@@ -321,8 +344,7 @@ export function LiveRoomScreen({ embedded = false }: { embedded?: boolean }) {
         } else {
           appendChatLog({
             direction: 'rx',
-            badge: 'RX LOCKED / AUTH FAILED',
-            badgeColor: THEME.red,
+            kind: 'rejected',
             text: evt.error ?? 'Decryption failed',
             wireHexPreview: evt.wireHexPreview,
             wireBytes: evt.wireBytes,
@@ -584,8 +606,7 @@ export function LiveRoomScreen({ embedded = false }: { embedded?: boolean }) {
       refreshCryptorStats()
       appendChatLog({
         direction: 'tx',
-        badge: res.encrypted ? 'TX AES-256-GCM' : 'TX PLAINTEXT',
-        badgeColor: res.encrypted ? THEME.cyan : THEME.amber,
+        kind: res.encrypted ? 'sealed' : 'plaintext',
         text,
         wireHexPreview: res.wireHexPreview,
         wireBytes: res.wireBytes,
@@ -689,62 +710,107 @@ export function LiveRoomScreen({ embedded = false }: { embedded?: boolean }) {
   const primaryMirror = swapViews
   const pipMirror = !swapViews
 
-  const stateBadgeColor =
-    peerSnapshot.connectionState === 'connected'
-      ? THEME.green
-      : roomState === 'waiting' || roomState === 'joining'
-        ? THEME.amber
-        : THEME.textMuted
+  const isConnected = peerSnapshot.connectionState === 'connected'
+  const isInRoom = roomState !== 'idle'
+  const stateColor = isConnected
+    ? THEME.green
+    : roomState === 'waiting' || roomState === 'joining' || roomState === 'connected'
+      ? THEME.amber
+      : THEME.textMuted
+  const stateLabel = isConnected
+    ? 'CONNECTED'
+    : roomState === 'joining'
+      ? 'JOINING'
+      : roomState === 'waiting'
+        ? 'WAITING'
+        : roomState === 'connected'
+          ? peerSnapshot.connectionState.toUpperCase()
+          : 'IDLE'
 
-  const e2eeShieldColor = usingWrongKey
-    ? THEME.red
+  // E2EE shield shown on the video HUD + dock
+  const shield: { label: string; color: number; icon: IconName; headline: string } = usingWrongKey
+    ? { label: 'KEY MISMATCH', color: THEME.red, icon: 'lock', headline: 'Key mismatch — packets rejected' }
     : e2eeEnabled
-      ? THEME.green
-      : THEME.amber
-  const e2eeShieldLabel = usingWrongKey
-    ? 'WRONG KEY'
-    : e2eeEnabled
-      ? `E2EE E${keyEpoch}`
-      : 'PLAINTEXT'
+      ? { label: 'E2EE · AES-256-GCM', color: THEME.green, icon: 'lock', headline: 'End-to-end encrypted' }
+      : { label: 'PLAINTEXT', color: THEME.amber, icon: 'lockOpen', headline: 'Encryption off — plaintext' }
+
+  const rttMs = stats.currentRoundTripTimeMs
+  const rttColor = rttMs === undefined ? THEME.textMuted : rttMs < 80 ? THEME.green : rttMs < 200 ? THEME.amber : THEME.red
+
+  // Packet loss % from the raw inbound-rtp stats
+  let packetsReceived = 0
+  for (const entry of stats.report?.entries ?? []) {
+    if (entry.type === 'inbound-rtp') {
+      const recv = entry.values.packetsReceived
+      if (typeof recv === 'number') packetsReceived += recv
+    }
+  }
+  const lossTotal = packetsReceived + stats.packetsLost
+  const lossPct = lossTotal > 0 ? (stats.packetsLost / lossTotal) * 100 : 0
+  const lossColor = lossPct < 1 ? THEME.green : lossPct < 5 ? THEME.amber : THEME.red
+
+  const primaryName = swapViews ? `${deviceLabel} · You` : remoteName
+  const hudDetail = (() => {
+    if (!isInRoom) return 'Not connected'
+    if (roomState === 'joining') return 'Connecting to signaling…'
+    if (roomState === 'waiting') return `Room "${roomName}" · waiting`
+    const parts: string[] = []
+    if (remoteDims !== undefined && !swapViews) parts.push(`${remoteDims.width}×${remoteDims.height}`)
+    parts.push(rttMs !== undefined ? `${rttMs} ms RTT` : 'measuring RTT')
+    return parts.join(' · ')
+  })()
+
+  const emptyTitle =
+    roomState === 'joining'
+      ? 'Connecting…'
+      : roomState === 'waiting'
+        ? 'Waiting for the second phone'
+        : roomState === 'connected'
+          ? 'Negotiating media…'
+          : 'Ready for a live call'
+  const emptySubtitle =
+    roomState === 'waiting'
+      ? `Open the app on your other device and join room "${roomName}".`
+      : roomState === 'idle'
+        ? 'Peer-to-peer Chromium WebRTC · hardware VideoToolbox / MediaCodec'
+        : 'Exchanging SDP & ICE candidates over the signaling socket'
+
+  const dismissKeyboard = () => {
+    Keyboard.dismiss({ animated: true }).catch(() => {})
+  }
 
   return (
-    <ScrollView layout={{ flex: 1 }} style={{ background: THEME.bg }}>
+    <ScrollView layout={{ flex: 1 }} style={{ background: THEME.bg }} showsVerticalScrollIndicator={false}>
       <ScrollViewContent
         layout={{
-          paddingTop: embedded ? 6 : insets.top + 12,
+          paddingTop: embedded ? 10 : insets.top + 12,
           paddingBottom: insets.bottom + 36 + keyboardInset,
-          paddingHorizontal: 14,
-          gap: 12,
+          paddingHorizontal: 16,
+          gap: 14,
         }}
       >
-        <ScreenHeader
-          title="Live Room"
-          subtitle={`${deviceLabel} • room "${roomName}" • role: ${role}`}
-          badge={peerSnapshot.connectionState.toUpperCase()}
-          badgeColor={stateBadgeColor}
-          rightSlot={
-            <ActionButton
-              compact
-              label={useUsbTunnel ? 'USB :9090' : 'LAN .100.38'}
-              tone="neutral"
-              onPress={() => setUseUsbTunnel((v) => !v)}
-            />
-          }
-        />
+        {/* ───────────── Header ───────────── */}
+        <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+          <View layout={{ flex: 1, gap: 2 }}>
+            <Text fontSize={26} fontWeight="bold" color={THEME.textPrimary} numberOfLines={1}>
+              Live Room
+            </Text>
+            <Text fontSize={TYPE.caption} color={THEME.textSecondary} numberOfLines={1}>
+              {`${deviceLabel} · room "${roomName}"${role !== '—' ? ` · ${role}` : ''}`}
+            </Text>
+          </View>
+          <StatusPill label={stateLabel} color={stateColor} dot size="md" />
+        </View>
 
-        <Text fontSize={12} color={THEME.textSecondary}>
-          {statusLog}
-        </Text>
-
-        {/* Cinematic Remote + Swappable Floating PiP Video Stage */}
+        {/* ───────────── Cinema stage ───────────── */}
         <View
-          style={{ background: THEME.border, cornerRadius: 22 }}
+          style={{ background: THEME.hairline, cornerRadius: 28 }}
           layout={{ padding: 1 }}
           gestureRecognizers={stageTapGestures}
         >
           <View
-            style={{ background: 0x0e1018ff, cornerRadius: 21 }}
-            layout={{ height: 370, width: '100%', overflow: 'hidden', position: 'relative' }}
+            style={{ background: 0x07080cff, cornerRadius: 27 }}
+            layout={{ height: 480, width: '100%', overflow: 'hidden', position: 'relative' }}
           >
             <RTCVideoView
               ref={remoteViewRef}
@@ -761,8 +827,17 @@ export function LiveRoomScreen({ embedded = false }: { embedded?: boolean }) {
               layout={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
             />
 
+            {/* Empty / waiting state */}
             {primaryTrack === undefined ? (
               <View
+                style={{
+                  background: {
+                    type: 'linear-gradient',
+                    colors: [0x111628ff, 0x07080cff],
+                    start: { x: 0.2, y: 0 },
+                    end: { x: 0.8, y: 1 },
+                  },
+                }}
                 layout={{
                   position: 'absolute',
                   top: 0,
@@ -772,29 +847,67 @@ export function LiveRoomScreen({ embedded = false }: { embedded?: boolean }) {
                   alignItems: 'center',
                   justifyContent: 'center',
                   paddingHorizontal: 28,
-                  gap: 6,
+                  paddingBottom: pipTrack !== undefined ? 156 : 60,
+                  gap: 10,
                 }}
               >
-                <Text fontSize={16} color={THEME.textPrimary}>
-                  {roomState === 'waiting'
-                    ? 'Waiting for second phone…'
-                    : 'Ready for Live WebRTC Call'}
+                <View
+                  style={{
+                    background: {
+                      type: 'linear-gradient',
+                      colors: [THEME.accent, THEME.purple],
+                      start: { x: 0, y: 0 },
+                      end: { x: 1, y: 1 },
+                    },
+                    cornerRadius: 36,
+                  }}
+                  layout={{ width: 72, height: 72, alignItems: 'center', justifyContent: 'center', marginBottom: 6 }}
+                >
+                  <Icon name={roomState === 'idle' ? 'cam' : 'call'} size={32} color={0xffffffff} />
+                </View>
+                <Text fontSize={20} fontWeight="bold" color={THEME.textPrimary} textAlign="center">
+                  {emptyTitle}
                 </Text>
-                <Text fontSize={12} color={THEME.textMuted}>
-                  {roomState === 'waiting'
-                    ? `Open the app on your other device and join room "${roomName}".`
-                    : 'Pure Chromium WebRTC • Hardware VideoToolbox / MediaCodec'}
+                <Text fontSize={13} color={THEME.textSecondary} textAlign="center" lineHeight={18}>
+                  {emptySubtitle}
+                </Text>
+                <View layout={{ flexDirection: 'row', gap: 6, marginTop: 4 }}>
+                  <StatusPill label={`ROOM · ${roomName.toUpperCase()}`} color={THEME.accent} />
+                  <StatusPill label={useUsbTunnel ? 'USB TUNNEL' : 'LAN 192.168.100.38'} color={THEME.textSecondary} />
+                </View>
+              </View>
+            ) : null}
+
+            {/* Local camera disabled while shown full-screen */}
+            {primaryTrack !== undefined && swapViews && !isCamOn ? (
+              <View
+                style={{ background: 0x07080cf2 }}
+                layout={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', gap: 8 }}
+              >
+                <Icon name="camOff" size={36} color={THEME.textSecondary} />
+                <Text fontSize={15} fontWeight="semibold" color={THEME.textSecondary}>
+                  Camera Off
                 </Text>
               </View>
             ) : null}
 
-            {/* Top Translucent HUD */}
+            {/* Cinematic scrims so the HUD reads on any frame */}
+            <View
+              style={{ background: { type: 'linear-gradient', colors: [0x000000a6, 0x00000000] } }}
+              layout={{ position: 'absolute', top: 0, left: 0, right: 0, height: 120 }}
+            />
+            <View
+              style={{ background: { type: 'linear-gradient', colors: [0x00000000, 0x000000b3] } }}
+              layout={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 170 }}
+            />
+
+            {/* Top HUD */}
             <View
               layout={{
                 position: 'absolute',
-                top: 10,
-                left: 10,
-                right: 10,
+                top: 12,
+                left: 12,
+                right: 12,
                 flexDirection: 'row',
                 justifyContent: 'space-between',
                 alignItems: 'flex-start',
@@ -802,382 +915,433 @@ export function LiveRoomScreen({ embedded = false }: { embedded?: boolean }) {
               }}
             >
               <View
-                style={{ background: 0x090a0fcc, cornerRadius: 12 }}
-                layout={{ paddingHorizontal: 10, paddingVertical: 6, gap: 2 }}
+                style={{ background: 0x0a0c12b3, cornerRadius: 16 }}
+                layout={{ flexShrink: 1, paddingHorizontal: 12, paddingVertical: 8, gap: 2 }}
               >
-                <Text fontSize={12} color={THEME.textPrimary}>
-                  {`${swapViews ? deviceLabel : remoteName}${remoteDims && !swapViews ? ` • ${remoteDims.width}×${remoteDims.height}` : ''}`}
-                </Text>
-                <Text fontSize={10} color={THEME.textSecondary}>
-                  {`Peer E2EE: ${remoteE2eeBanner} • Tap PiP to swap`}
+                <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                  <Dot color={stateColor} size={8} />
+                  <Text fontSize={14} fontWeight="semibold" color={0xffffffff} numberOfLines={1}>
+                    {primaryName}
+                  </Text>
+                </View>
+                <Text fontSize={11} fontWeight="medium" color={0xffffffb3} numberOfLines={1}>
+                  {hudDetail}
                 </Text>
               </View>
 
-              <StatusPill
-                label={e2eeShieldLabel}
-                color={e2eeShieldColor}
-                bgColor={0x090a0fdd}
-              />
+              <StatusPill label={shield.label} color={shield.color} icon={shield.icon} bgColor={0x0a0c12d9} size="md" />
             </View>
 
-            {/* Bottom-left active filter / zoom pill */}
+            {/* Active filter / zoom tags */}
             {activeFilter !== 'none' || zoomFactor > 1.0 ? (
-              <View
-                layout={{
-                  position: 'absolute',
-                  bottom: 12,
-                  left: 12,
-                  flexDirection: 'row',
-                  gap: 6,
-                }}
-              >
+              <View layout={{ position: 'absolute', top: 72, left: 12, flexDirection: 'row', gap: 6 }}>
                 {activeFilter !== 'none' ? (
-                  <StatusPill
-                    label={`FILTER: ${activeFilter.toUpperCase()}`}
-                    color={THEME.purple}
-                    bgColor={0x090a0fdd}
-                  />
+                  <StatusPill label={`${activeFilter.toUpperCase()} · GPU`} color={THEME.purple} bgColor={0x0a0c12cc} />
                 ) : null}
                 {zoomFactor > 1.0 ? (
-                  <StatusPill
-                    label={`${zoomFactor.toFixed(1)}× ZOOM`}
-                    color={THEME.cyan}
-                    bgColor={0x090a0fdd}
-                  />
+                  <StatusPill label={`${zoomFactor.toFixed(1)}× ZOOM`} color={THEME.cyan} bgColor={0x0a0c12cc} />
                 ) : null}
               </View>
             ) : null}
 
-            {/* Swappable Floating PiP */}
-            <View
-              style={{ background: 0xffffff44, cornerRadius: 16 }}
-              layout={{
-                position: 'absolute',
-                bottom: 12,
-                right: 12,
-                width: 112,
-                height: 156,
-                padding: 1.5,
-              }}
-              gestureRecognizers={pipTapGestures}
-            >
+            {/* Floating local PiP (tap to swap) */}
+            {localVideoTrack !== undefined ? (
               <View
-                style={{ background: 0x0b0d14ff, cornerRadius: 14.5 }}
-                layout={{ flex: 1, overflow: 'hidden', position: 'relative' }}
+                style={{ background: 0xffffff59, cornerRadius: 20 }}
+                layout={{ position: 'absolute', bottom: 96, right: 12, width: 100, height: 140, padding: 1.5 }}
+                gestureRecognizers={pipTapGestures}
               >
-                <RTCVideoView
-                  track={pipTrack}
-                  mirror={pipMirror}
-                  objectFit="cover"
-                  layout={{ flex: 1 }}
-                />
-                {!isCamOn && !swapViews ? (
+                <View
+                  style={{ background: 0x0b0d14ff, cornerRadius: 18.5 }}
+                  layout={{ flex: 1, overflow: 'hidden', position: 'relative' }}
+                >
+                  <RTCVideoView track={pipTrack} mirror={pipMirror} objectFit="cover" layout={{ flex: 1 }} />
+                  {!isCamOn && !swapViews ? (
+                    <View
+                      style={{ background: 0x0b0d14f2 }}
+                      layout={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 6,
+                      }}
+                    >
+                      <Icon name="camOff" size={22} color={THEME.textSecondary} />
+                      <Text fontSize={11} fontWeight="semibold" color={THEME.textSecondary}>
+                        Camera Off
+                      </Text>
+                    </View>
+                  ) : null}
                   <View
-                    style={{ background: 0x090a0fcc }}
-                    layout={{
-                      position: 'absolute',
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
+                    style={{ background: 0x0a0c12b3, cornerRadius: 8 }}
+                    layout={{ position: 'absolute', left: 6, bottom: 6, paddingHorizontal: 6, paddingVertical: 2 }}
                   >
-                    <Text fontSize={11} color={THEME.textSecondary}>
-                      Cam Off
+                    <Text fontSize={9} fontWeight="semibold" color={0xffffffe6}>
+                      {swapViews ? 'PEER' : 'YOU'}
                     </Text>
                   </View>
-                ) : null}
+                </View>
               </View>
+            ) : null}
+
+            {/* Floating call-control dock */}
+            <View
+              layout={{
+                position: 'absolute',
+                left: 0,
+                right: 0,
+                bottom: 16,
+                flexDirection: 'row',
+                justifyContent: 'center',
+                alignItems: 'center',
+                gap: 14,
+              }}
+            >
+              {isInRoom ? (
+                <>
+                  <CallButton icon={isMicOn ? 'mic' : 'micOff'} tone={isMicOn ? 'glass' : 'off'} onPress={toggleMic} />
+                  <CallButton icon={isCamOn ? 'cam' : 'camOff'} tone={isCamOn ? 'glass' : 'off'} onPress={toggleCam} />
+                  <CallButton icon="flip" onPress={flipCamera} />
+                  <CallButton
+                    icon={shield.icon}
+                    tone={usingWrongKey ? 'danger' : e2eeEnabled ? 'secure' : 'warning'}
+                    onPress={toggleE2ee}
+                  />
+                  <CallButton icon="callEnd" tone="danger" onPress={leaveRoom} />
+                </>
+              ) : (
+                <>
+                  <CallButton icon={shield.icon} tone={e2eeEnabled ? 'secure' : 'warning'} onPress={toggleE2ee} />
+                  <ActionButton label="Join Live Room" icon="call" tone="success" onPress={() => void joinRoom()} />
+                </>
+              )}
             </View>
           </View>
         </View>
 
-        {/* Primary Call Action Bar — Hero controls right below the video stage */}
-        <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-          {roomState === 'idle' ? (
-            <ActionButton label="Join Live Room" tone="primary" onPress={() => void joinRoom()} />
-          ) : (
-            <ActionButton label="Leave" tone="danger" onPress={leaveRoom} />
-          )}
-          <ActionButton
-            compact
-            label={e2eeEnabled ? 'E2EE: ON' : 'E2EE: OFF'}
-            tone={e2eeEnabled ? 'success' : 'warning'}
-            onPress={toggleE2ee}
-          />
-          <ActionButton compact label="Flip" onPress={flipCamera} />
-          <ActionButton
-            compact
-            label={isMicOn ? 'Mic' : 'Muted'}
-            tone={isMicOn ? 'neutral' : 'danger'}
-            onPress={toggleMic}
-          />
-          <ActionButton
-            compact
-            label={isCamOn ? 'Cam' : 'Cam Off'}
-            tone={isCamOn ? 'neutral' : 'danger'}
-            onPress={toggleCam}
-          />
+        {/* Status line */}
+        <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4 }}>
+          <Dot color={stateColor} size={6} />
+          <Text fontSize={TYPE.caption} color={THEME.textSecondary} numberOfLines={2} lineHeight={16}>
+            {statusLog}
+          </Text>
         </View>
 
-        {/* Pre-Encode GPU Video Filters */}
-        <SectionCard
-          title="Pre-Encode Video Processors"
-          subtitle="Runs off the UI thread before Chromium encodes — remote phone sees filters live"
-          rightBadge={gpuEngineLabel}
-          rightBadgeColor={THEME.purple}
-        >
-          <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-            {FILTERS.map((f) => (
-              <ActionButton
-                key={f}
-                compact
-                label={f.toUpperCase()}
-                tone={activeFilter === f ? 'primary' : 'neutral'}
-                onPress={() => applyFilter(f)}
+        {/* ───────────── Instant GPU filter strip ───────────── */}
+        <Surface radius={22} layout={{ paddingHorizontal: 12, paddingTop: 12, paddingBottom: 10, gap: 10 }}>
+          <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 4 }}>
+            <Eyebrow label="PRE-ENCODE VIDEO FILTER" />
+            <StatusPill label={gpuEngineLabel} color={THEME.purple} />
+          </View>
+          <View layout={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+            {VIDEO_FILTER_SWATCHES.map((f) => (
+              <FilterSwatch
+                key={f.id}
+                label={f.label}
+                colors={f.colors}
+                selected={activeFilter === f.id}
+                onPress={() => applyFilter(f.id)}
               />
             ))}
           </View>
-        </SectionCard>
+        </Surface>
 
-        {/* Live E2EE Section */}
-        <SectionCard
-          title="Live E2EE Channel"
-          subtitle="Shared C++20 SFrame + AES-256-GCM + HKDF-SHA256 key ratcheting"
-          rightBadge={dcReady ? 'SCTP OPEN' : 'WAITING'}
-          rightBadgeColor={dcReady ? THEME.green : THEME.amber}
-        >
-          <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            <ActionButton
-              compact
-              label={e2eeEnabled ? 'E2EE: ON' : 'E2EE: OFF'}
-              tone={e2eeEnabled ? 'success' : 'warning'}
-              onPress={toggleE2ee}
-            />
-            <ActionButton
-              compact
-              label={`Ratchet (+1 → E${keyEpoch + 1})`}
-              tone="primary"
-              onPress={ratchetLocalKey}
-            />
-            <ActionButton
-              compact
-              label={usingWrongKey ? 'Restore Key' : 'Wrong Key Test'}
-              tone={usingWrongKey ? 'danger' : 'neutral'}
-              onPress={toggleWrongKey}
-            />
-          </View>
+        {/* ───────────── Drawer sub-tabs ───────────── */}
+        <SegmentedControl options={PANEL_OPTIONS} value={panel} onChange={setPanel} />
 
-          {/* Custom message input + Send + Keyboard Dismiss ("Done") */}
-          <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <View
-              style={{ background: THEME.cardAlt, cornerRadius: 12 }}
-              layout={{ flex: 1, paddingHorizontal: 12, paddingVertical: 8 }}
-            >
-              <TextInput
-                ref={messageInputRef}
-                placeholder="Type an encrypted message…"
-                onTextChanged={(ev) => setDraftMessage(ev.text)}
-                layout={{ height: 24 }}
-              />
-            </View>
-            <ActionButton compact label="Send" tone="primary" onPress={() => sendMessage()} />
-            {keyboardInset > 0 ? (
-              <ActionButton
-                compact
-                label="Done"
-                tone="neutral"
-                onPress={() => {
-                  Keyboard.dismiss({ animated: true }).catch(() => {})
-                }}
-              />
-            ) : null}
-          </View>
-
-          <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-            <ActionButton compact label="Quick Ping" onPress={() => sendMessage('')} />
-            <ActionButton
-              compact
-              label="Hello NitroUI!"
-              onPress={() => sendMessage(`Hello from ${deviceLabel}!`)}
-            />
-            <ActionButton
-              compact
-              label="Verify Cipher"
-              onPress={() => sendMessage(`SFrame AES-256-GCM verify @ E${keyEpoch}`)}
-            />
-          </View>
-
-          {/* Live C++20 Crypto KPIs */}
-          <View layout={{ flexDirection: 'row', gap: 8 }}>
-            <MetricTile
-              label="ENCRYPTED"
-              value={`${cryptorStats?.encryptedFrames ?? 0}`}
-              accent={THEME.cyan}
-            />
-            <MetricTile
-              label="DECRYPTED"
-              value={`${cryptorStats?.decryptedFrames ?? 0}`}
-              accent={THEME.green}
-            />
-            <MetricTile
-              label="AUTH FAILS"
-              value={`${cryptorStats?.decryptionFailures ?? 0}`}
-              accent={(cryptorStats?.decryptionFailures ?? 0) > 0 ? THEME.red : THEME.textSecondary}
-            />
-            <MetricTile
-              label="RATCHETS"
-              value={`${cryptorStats?.keyRatchets ?? 0}`}
-              accent={THEME.purple}
-            />
-          </View>
-
-          {chatLog.length === 0 ? (
-            <Text fontSize={12} color={THEME.textMuted}>
-              Send a message to compare AES-256-GCM wire ciphertext vs plaintext live across phones.
-            </Text>
-          ) : (
-            <View layout={{ gap: 6 }}>
-              {chatLog.map((item) => (
+        {panel === 'e2ee' ? (
+          <>
+            <Surface radius={22} layout={{ padding: 16, gap: 14 }}>
+              <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                 <View
-                  key={item.id}
-                  style={{ background: THEME.cardAlt, cornerRadius: 12 }}
-                  layout={{ padding: 10, gap: 3 }}
+                  style={{ background: withAlpha(shield.color, 0x2e), cornerRadius: 22 }}
+                  layout={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}
                 >
-                  <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Text fontSize={11} color={item.badgeColor}>
-                      {item.badge}
-                    </Text>
-                    <Text fontSize={10} color={THEME.textMuted}>
-                      {`${item.wireBytes} B`}
-                    </Text>
-                  </View>
-                  <Text fontSize={13} color={THEME.textPrimary}>
-                    {item.text}
+                  <Icon name={shield.icon} size={22} color={shield.color} />
+                </View>
+                <View layout={{ flex: 1, gap: 2 }}>
+                  <Text fontSize={TYPE.title} fontWeight="bold" color={THEME.textPrimary} numberOfLines={1}>
+                    {shield.headline}
                   </Text>
-                  <Text fontSize={10} color={THEME.textMuted}>
-                    {`Wire: ${item.wireHexPreview}`}
+                  <Text fontSize={11} color={THEME.textSecondary} numberOfLines={1}>
+                    {`C++20 SFrame · AES-256-GCM · HKDF · epoch E${keyEpoch}`}
                   </Text>
                 </View>
-              ))}
-            </View>
-          )}
-        </SectionCard>
+              </View>
 
-        {/* Secondary Hardware Controls + Live Mic Level */}
-        <SectionCard
-          title="Camera, Audio & Room"
-          subtitle="Speaker/earpiece, torch, zoom, native PiP, PNG snapshots & rooms"
-          rightBadge={isSpeaker ? 'SPEAKER' : 'EARPIECE'}
-          rightBadgeColor={THEME.cyan}
-        >
-          <AudioLevelMeter level={micLevel.level} active={isMicOn && localAudioTrack !== undefined} />
-
-          {/* Pluggable Native Audio DSP Filters */}
-          <View layout={{ gap: 6 }}>
-            <Text fontSize={11} color={THEME.textMuted}>
-              Audio DSP (off UI thread):
-            </Text>
-            <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-              {AUDIO_FILTERS.map((af) => (
-                <ActionButton
-                  key={af}
-                  compact
-                  label={af.toUpperCase()}
-                  tone={activeAudioFilter === af ? 'primary' : 'neutral'}
-                  onPress={() => applyAudioFilter(af)}
+              <View layout={{ flexDirection: 'row', gap: 8 }}>
+                <StatusPill
+                  label={dcReady ? 'SCTP CHANNEL OPEN' : 'CHANNEL WAITING'}
+                  color={dcReady ? THEME.green : THEME.amber}
+                  dot
                 />
-              ))}
-            </View>
-          </View>
-
-          <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            <ActionButton compact label={isSpeaker ? 'Speaker' : 'Earpiece'} onPress={toggleSpeaker} />
-            <ActionButton
-              compact
-              label={isTorchOn ? 'Torch: ON' : 'Torch'}
-              tone={isTorchOn ? 'warning' : 'neutral'}
-              onPress={toggleTorch}
-            />
-            <ActionButton
-              compact
-              label={`Fit: ${fit}`}
-              onPress={() => setFit((f) => (f === 'cover' ? 'contain' : 'cover'))}
-            />
-            <ActionButton compact label="PiP" onPress={triggerPiP} />
-            <ActionButton compact label="Snapshot" onPress={takeSnapshot} />
-          </View>
-
-          {/* Zoom + Room Presets */}
-          <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-            <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Text fontSize={11} color={THEME.textMuted}>
-                Zoom:
-              </Text>
-              {ZOOM_PRESETS.map((z) => (
-                <ActionButton
-                  key={z}
-                  compact
-                  label={`${z.toFixed(1)}×`}
-                  tone={zoomFactor === z ? 'primary' : 'neutral'}
-                  onPress={() => applyZoom(z)}
+                <StatusPill
+                  label={`PEER E2EE · ${remoteE2eeBanner.toUpperCase()}`}
+                  color={remoteE2eeBanner.startsWith('ON') ? THEME.green : remoteE2eeBanner === 'OFF' ? THEME.amber : THEME.textSecondary}
                 />
-              ))}
+              </View>
+
+              <View layout={{ flexDirection: 'row', gap: 8 }}>
+                <ActionButton
+                  compact
+                  fill
+                  icon={e2eeEnabled ? 'lock' : 'lockOpen'}
+                  label={e2eeEnabled ? 'E2EE On' : 'E2EE Off'}
+                  tone={e2eeEnabled ? 'success' : 'warning'}
+                  onPress={toggleE2ee}
+                />
+                <ActionButton compact fill label={`Ratchet → E${keyEpoch + 1}`} tone="primary" onPress={ratchetLocalKey} />
+                <ActionButton
+                  compact
+                  fill
+                  label={usingWrongKey ? 'Restore Key' : 'Wrong Key'}
+                  tone={usingWrongKey ? 'danger' : 'neutral'}
+                  onPress={toggleWrongKey}
+                />
+              </View>
+
+              {/* Composer: input + Send + Done (keyboard always dismissable) */}
+              <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Surface
+                  radius={14}
+                  background={THEME.surfaceSunken}
+                  outerLayout={{ flex: 1 }}
+                  layout={{ paddingHorizontal: 12, paddingVertical: 6 }}
+                >
+                  <TextInput
+                    ref={messageInputRef}
+                    placeholder="Type an encrypted message…"
+                    onTextChanged={(ev) => setDraftMessage(ev.text)}
+                    layout={{ height: 30 }}
+                  />
+                </Surface>
+                <ActionButton compact label="Send" tone="primary" onPress={() => sendMessage()} />
+                {keyboardInset > 0 ? <ActionButton compact label="Done" onPress={dismissKeyboard} /> : null}
+              </View>
+
+              <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                <Chip label="Quick Ping" selected={false} onPress={() => sendMessage('')} />
+                <Chip label="Hello NitroUI!" selected={false} onPress={() => sendMessage(`Hello from ${deviceLabel}!`)} />
+                <Chip
+                  label="Verify Cipher"
+                  selected={false}
+                  onPress={() => sendMessage(`SFrame AES-256-GCM verify @ E${keyEpoch}`)}
+                />
+              </View>
+
+              <View layout={{ flexDirection: 'row', gap: 6 }}>
+                <MetricTile label="ENCRYPTED" value={`${cryptorStats?.encryptedFrames ?? 0}`} accent={THEME.cyan} />
+                <MetricTile label="DECRYPTED" value={`${cryptorStats?.decryptedFrames ?? 0}`} accent={THEME.green} />
+                <MetricTile
+                  label="AUTH FAIL"
+                  value={`${cryptorStats?.decryptionFailures ?? 0}`}
+                  accent={(cryptorStats?.decryptionFailures ?? 0) > 0 ? THEME.red : THEME.textSecondary}
+                />
+                <MetricTile label="RATCHETS" value={`${cryptorStats?.keyRatchets ?? 0}`} accent={THEME.purple} />
+              </View>
+            </Surface>
+
+            <SectionCard
+              eyebrow="WIRE INSPECTOR"
+              title="Live packet proof"
+              subtitle="What your app sees vs. the raw bytes on the network"
+              rightBadge={`${chatLog.length} PKT`}
+              rightBadgeColor={THEME.accent}
+            >
+              {chatLog.length === 0 ? (
+                <View style={{ background: THEME.surfaceSunken, cornerRadius: 14 }} layout={{ padding: 16, gap: 4, alignItems: 'center' }}>
+                  <Text fontSize={13} fontWeight="semibold" color={THEME.textSecondary} textAlign="center">
+                    No packets yet
+                  </Text>
+                  <Text fontSize={TYPE.caption} color={THEME.textMuted} textAlign="center">
+                    Send a message, then flip E2EE off to watch the wire bytes turn readable.
+                  </Text>
+                </View>
+              ) : (
+                <View layout={{ gap: 10 }}>
+                  {chatLog.map((item) => (
+                    <PacketCard key={item.id} item={item} />
+                  ))}
+                </View>
+              )}
+            </SectionCard>
+          </>
+        ) : null}
+
+        {panel === 'media' ? (
+          <Surface radius={22} layout={{ padding: 16, gap: 18 }}>
+            <AudioLevelMeter level={micLevel.level} active={isMicOn && localAudioTrack !== undefined} />
+
+            <View layout={{ gap: 8 }}>
+              <Eyebrow label="AUDIO OUTPUT" />
+              <SegmentedControl
+                options={[
+                  { value: 'speaker', label: 'Speaker' },
+                  { value: 'earpiece', label: 'Earpiece' },
+                ]}
+                value={isSpeaker ? 'speaker' : 'earpiece'}
+                onChange={(v) => {
+                  if ((v === 'speaker') !== isSpeaker) toggleSpeaker()
+                }}
+              />
             </View>
-            {roomState === 'idle' ? (
-              <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <Text fontSize={11} color={THEME.textMuted}>
-                  Room:
-                </Text>
-                {ROOMS.map((r) => (
-                  <ActionButton
-                    key={r}
-                    compact
-                    label={r}
-                    tone={roomName === r ? 'primary' : 'neutral'}
-                    onPress={() => setRoomName(r)}
+
+            <View layout={{ gap: 8 }}>
+              <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Eyebrow label="AUDIO DSP · OFF UI THREAD" />
+                {activeAudioFilter !== 'none' ? <StatusPill label="ACTIVE" color={THEME.purple} dot /> : null}
+              </View>
+              <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {AUDIO_FILTERS.map((af) => (
+                  <Chip
+                    key={af.id}
+                    label={af.label}
+                    selected={activeAudioFilter === af.id}
+                    color={THEME.purple}
+                    onPress={() => applyAudioFilter(af.id)}
                   />
                 ))}
               </View>
-            ) : null}
-          </View>
+            </View>
 
-          {snapshotInfo !== undefined ? (
-            <Text fontSize={11} color={THEME.cyan}>
-              {snapshotInfo}
-            </Text>
-          ) : null}
-        </SectionCard>
+            <View layout={{ gap: 8 }}>
+              <Eyebrow label="CAMERA ZOOM" />
+              <SegmentedControl
+                options={ZOOM_OPTIONS}
+                value={zoomFactor.toFixed(1)}
+                onChange={(v) => applyZoom(Number(v))}
+              />
+            </View>
 
-        {/* Live WebRTC Telemetry KPIs */}
-        <SectionCard
-          title="WebRTC Telemetry"
-          subtitle={`ICE: ${peerSnapshot.iceConnectionState} • Signaling: ${peerSnapshot.signalingState} • Lost: ${stats.packetsLost}`}
-        >
-          <View layout={{ flexDirection: 'row', gap: 8 }}>
-            <MetricTile
-              label="RTT"
-              value={stats.currentRoundTripTimeMs !== undefined ? `${stats.currentRoundTripTimeMs} ms` : '—'}
-              accent={THEME.green}
-            />
-            <MetricTile
-              label="1ST FRAME"
-              value={firstFrameMs !== undefined ? `${firstFrameMs} ms` : '—'}
-              accent={THEME.cyan}
-            />
-            <MetricTile
-              label="SENT"
-              value={`${Math.round(stats.bytesSent / 1024)} KB`}
-            />
-            <MetricTile
-              label="RECV"
-              value={`${Math.round(stats.bytesReceived / 1024)} KB`}
-            />
-          </View>
-        </SectionCard>
+            <View layout={{ gap: 8 }}>
+              <Eyebrow label="CAMERA & VIEW" />
+              <View layout={{ flexDirection: 'row', gap: 8 }}>
+                <ToggleTile label="TORCH" value={isTorchOn ? 'On' : 'Off'} active={isTorchOn} color={THEME.amber} onPress={toggleTorch} />
+                <ToggleTile
+                  label="FIT"
+                  value={fit === 'cover' ? 'Cover' : 'Contain'}
+                  onPress={() => setFit((f) => (f === 'cover' ? 'contain' : 'cover'))}
+                />
+                <ToggleTile label="NATIVE" value="PiP" onPress={triggerPiP} />
+                <ToggleTile label="FRAME" value="Snapshot" onPress={takeSnapshot} />
+              </View>
+              {snapshotInfo !== undefined ? (
+                <Text fontSize={11} fontWeight="medium" color={THEME.cyan}>
+                  {snapshotInfo}
+                </Text>
+              ) : null}
+            </View>
+
+            <View layout={{ gap: 8 }}>
+              <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Eyebrow label="ROOM" />
+                {isInRoom ? (
+                  <Text fontSize={TYPE.micro} color={THEME.textMuted}>
+                    Leave the call to switch rooms
+                  </Text>
+                ) : null}
+              </View>
+              <SegmentedControl options={ROOM_OPTIONS} value={roomName as (typeof ROOMS)[number]} onChange={setRoomName} disabled={isInRoom} />
+            </View>
+
+            <View layout={{ gap: 8 }}>
+              <Eyebrow label="SIGNALING SERVER" />
+              <SegmentedControl
+                options={SIGNALING_OPTIONS}
+                value={useUsbTunnel ? 'usb' : 'lan'}
+                onChange={(v) => setUseUsbTunnel(v === 'usb')}
+              />
+              <Text fontSize={TYPE.micro} color={THEME.textMuted}>
+                {signalingUrl}
+              </Text>
+            </View>
+          </Surface>
+        ) : null}
+
+        {panel === 'telemetry' ? (
+          <Surface radius={22} layout={{ padding: 16, gap: 14 }}>
+            <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Eyebrow label="LIVE WEBRTC STATS · 1 HZ" />
+              <StatusPill label={stateLabel} color={stateColor} dot />
+            </View>
+            <View layout={{ flexDirection: 'row', gap: 8 }}>
+              <MetricTile label="RTT" value={rttMs !== undefined ? `${rttMs} ms` : '—'} accent={rttColor} />
+              <MetricTile label="1ST FRAME" value={firstFrameMs !== undefined ? `${firstFrameMs} ms` : '—'} accent={THEME.cyan} />
+              <MetricTile label="PACKET LOSS" value={lossTotal > 0 ? `${lossPct.toFixed(1)}%` : '—'} accent={lossTotal > 0 ? lossColor : THEME.textMuted} />
+            </View>
+            <View layout={{ flexDirection: 'row', gap: 8 }}>
+              <MetricTile label="SENT" value={`${(stats.bytesSent / (1024 * 1024)).toFixed(2)} MB`} />
+              <MetricTile label="RECV" value={`${(stats.bytesReceived / (1024 * 1024)).toFixed(2)} MB`} />
+              <MetricTile
+                label="ICE"
+                value={peerSnapshot.iceConnectionState}
+                accent={peerSnapshot.iceConnectionState === 'connected' || peerSnapshot.iceConnectionState === 'completed' ? THEME.green : THEME.textSecondary}
+              />
+            </View>
+            <View style={{ background: THEME.surfaceSunken, cornerRadius: 14 }} layout={{ paddingHorizontal: 12, paddingVertical: 8, gap: 4 }}>
+              <KeyValueRow label="Connection" value={peerSnapshot.connectionState} color={stateColor} />
+              <KeyValueRow label="Signaling" value={peerSnapshot.signalingState} />
+              <KeyValueRow label="Role" value={role} />
+              <KeyValueRow
+                label="Decoded video"
+                value={remoteDims !== undefined ? `${remoteDims.width}×${remoteDims.height}` : '—'}
+              />
+              <KeyValueRow label="Packets lost" value={`${stats.packetsLost}`} />
+              <KeyValueRow label="Signaling URL" value={signalingUrl} />
+            </View>
+          </Surface>
+        ) : null}
       </ScrollViewContent>
     </ScrollView>
+  )
+}
+
+/* -------------------------------------------------------------------------- */
+
+function PacketCard({ item }: { item: ChatLogItem }) {
+  const meta = PACKET_META[item.kind]
+  return (
+    <View style={{ background: withAlpha(meta.color, 0x40), cornerRadius: 16 }} layout={{ padding: 1 }}>
+      <View
+        style={{ background: THEME.surfaceRaised, cornerRadius: 15 }}
+        layout={{ padding: 12, gap: 10, flexDirection: 'row' }}
+      >
+        <View style={{ background: meta.color, cornerRadius: 2 }} layout={{ width: 3 }} />
+        <View layout={{ flex: 1, gap: 8 }}>
+          <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+            <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}>
+              <View
+                style={{ background: item.direction === 'tx' ? withAlpha(THEME.accent, 0x33) : withAlpha(THEME.textSecondary, 0x26), cornerRadius: 6 }}
+                layout={{ paddingHorizontal: 6, paddingVertical: 2 }}
+              >
+                <Text fontSize={9} fontWeight="bold" color={item.direction === 'tx' ? THEME.accent : THEME.textSecondary}>
+                  {item.direction === 'tx' ? 'SENT' : 'RECEIVED'}
+                </Text>
+              </View>
+              <StatusPill label={meta.badge} color={meta.color} icon={meta.icon} />
+            </View>
+            <Text fontSize={TYPE.micro} fontWeight="semibold" color={THEME.textMuted}>
+              {`${item.wireBytes} B`}
+            </Text>
+          </View>
+
+          <View layout={{ gap: 2 }}>
+            <Eyebrow label={meta.textLabel} color={withAlpha(meta.color, 0xcc)} />
+            <Text fontSize={15} fontWeight="semibold" color={THEME.textPrimary}>
+              {item.text.length > 0 ? item.text : '(empty)'}
+            </Text>
+          </View>
+
+          <View layout={{ gap: 4 }}>
+            <Eyebrow label="ON THE WIRE" />
+            <HexDump hex={item.wireHexPreview} color={meta.color} />
+          </View>
+        </View>
+      </View>
+    </View>
   )
 }

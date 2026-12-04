@@ -18,14 +18,14 @@
 
 ## 🚀 Why `nitro-ui-webrtc`?
 
-Legacy React Native WebRTC wrappers were built around the old asynchronous bridge: string UUID registries (`stream.toURL()`), Base64-encoded DataChannels, per-view Android EGL contexts that OOM in grids, unmaintained vendor forks, and audio sessions that fight CallKit.
+Legacy React Native WebRTC wrappers carry years of bridge-era debt: global string UUID registries (`stream.toURL()`), Base64-encoded DataChannels, per-view Android EGL contexts that OOM in call grids, stale vendor forks, and audio sessions that fight CallKit.
 
-`nitro-ui-webrtc` is engineered from the ground up for **NitroUI + Nitro v1 + Static Hermes**, guided by four core design pillars:
+`nitro-ui-webrtc` is built from scratch for **NitroUI + Nitro v1 + Static Hermes**, anchored by four engineering pillars:
 
-1. **⚡ Precompiled Heavy Native Engine** — Ships against **pure upstream Chromium WebRTC** binaries (`WebRTC.xcframework` M158 via SwiftPM on iOS, `libwebrtc.aar` M150 via Maven on Android) — zero vendor forks, zero multi-hour builds for app developers, plus a reproducible GitHub Actions builder in [`engine/`](./engine/README.md).
-2. **🔥 Built for Single-Threaded NitroUI (Zero UI-Thread Stutter)** — NitroUI executes React 19 & JavaScript synchronously on the **Main (UI) thread**. Every heavy workload — video encoding/decoding, Metal/YUV frame filters, C++20 AES-256-GCM encryption, ICE/DTLS/SCTP, camera capture, and stats polling — is strictly offloaded to dedicated native queues & C++ worker threads. Only O(1) cached property getters touch the UI thread.
-3. **🧩 Pluggable & Replaceable by Design** — `nitro-ui-webrtc` is a lean, **zero-UI headless core** with clean native extension hooks. Our official companion packages (`view`, `e2ee`, `processors`, `screen`) are all modular plugins — **use ours, omit what you don't need, or plug in your own** (CoreML/MediaPipe filters, Signal/MLS/BoringSSL E2EE, Skia/3D video renderers, or any signaling/SFU SDK).
-4. **📞 Realistic Boundaries for CallKit & Android Telecom** — We keep the core focused on WebRTC & media rather than bloating it with native call-screen UI or VoIP push managers, while providing first-class `manualAudioSession` handoff and a headless core so standalone CallKit / Android Telecom libraries integrate without fighting audio sessions.
+1. **⚡ Precompiled Heavy Native Engine:** Ships against **pure upstream Chromium WebRTC** binaries (`WebRTC.xcframework` M158 via SwiftPM on iOS, `libwebrtc.aar` M150 via Maven on Android). Zero vendor forks, zero multi-hour builds for app developers, plus a reproducible GitHub Actions builder in [`engine/`](./engine/README.md).
+2. **🔥 Built for Single-Threaded NitroUI (Zero UI-Thread Stutter):** NitroUI executes React 19 and JavaScript synchronously on the **Main (UI) thread**. Every heavy workload (video encoding/decoding, Metal and OpenGL ES 2.0 frame filters, C++20 AES-256-GCM encryption, ICE/DTLS/SCTP, camera capture, and stats polling) runs strictly off the UI thread on dedicated native queues and C++ worker threads. Only O(1) cached property getters touch the UI thread.
+3. **🧩 Pluggable & Replaceable by Design:** `nitro-ui-webrtc` is a lean, **zero-UI headless core** with clean native extension hooks. Every companion package (`view`, `e2ee`, `processors`, `screen`) is an optional, **replaceable plugin**. Use our official modules, omit what you do not need, or plug in your own (CoreML/MediaPipe filters, Signal/MLS/BoringSSL E2EE, Skia/3D video renderers, or any signaling/SFU SDK). See [`docs/PLUGINS.md`](./docs/PLUGINS.md).
+4. **📞 Realistic Boundaries for CallKit & Android Telecom:** Core stays sharply focused on WebRTC and media rather than bloating with OS call-screen UI or VoIP push managers, while shipping first-class `manualAudioSession` handoff and a headless core so standalone CallKit and Android Telecom libraries integrate cleanly without fighting audio sessions.
 
 ---
 
@@ -34,27 +34,27 @@ Legacy React Native WebRTC wrappers were built around the old asynchronous bridg
 | Feature | Legacy RN WebRTC | ⚡ `nitro-ui-webrtc` |
 |---|---|---|
 | **Native Bindings** | Legacy bridge + string UUID maps (`toURL()`) | Real Nitro v1 **`HybridObject`** pointers (`PeerConnection`, `VideoTrack`, `DataChannel`, `RtpSender`) |
-| **iOS Video View** | `RTCMTLVideoView` | Native NitroUI `View` backed by **`AVSampleBufferDisplayLayer`** (direct hardware scanout, Metal rotation normalization, **native PiP**, PNG snapshots) |
-| **Android Video View** | Per-view EGL contexts (OOM risk in call grids) | **Single shared `EglBase`** + `TextureView` (rounded corners / animations / scroll views) or `SurfaceView` (lowest latency) |
+| **iOS Video View** | `RTCMTLVideoView` | Native NitroUI `View` backed by **`AVSampleBufferDisplayLayer`** (direct hardware scanout, Metal upright rotation normalization, **native PiP**, PNG snapshots) |
+| **Android Video View** | Per-view EGL contexts (OOM risk in call grids) | **Single shared `EglBase`** + `TextureView` (rounded corners, animations, scroll views) or `SurfaceView` (lowest latency) |
 | **Binary DataChannels** | Base64 strings over bridge | **Zero-copy `ArrayBuffer`** straight into Chromium SCTP + pre-listener buffering |
-| **End-to-End Encryption** | DIY or vendor lock-in | Pluggable native hooks + official **shared C++20 SFrame AES-256-GCM + HKDF** (`nitro-ui-webrtc-e2ee`) |
-| **Video Frame Processing** | JS/Canvas hacks or unsupported | Pluggable pre-encode native hooks + official **Metal CoreImage / I420 YUV** pipeline (`nitro-ui-webrtc-processors`) |
-| **Audio Routing** | Requires 3rd-party `InCallManager` | Built-in **`AudioSession`** (Speaker / Earpiece / Bluetooth / Wired, Voice AI presets, CallKit/Telecom `manualAudioSession`, native VU meter) |
+| **End-to-End Encryption** | DIY or vendor lock-in | Pluggable ABI-stable C bridge + official **shared C++20 SFrame AES-256-GCM + HKDF** (`nitro-ui-webrtc-e2ee`) |
+| **Video & Audio Processing** | JS/Canvas hacks or unsupported | Pluggable pre-encode hooks + official **Metal / OpenGL ES 2.0 GPU filters & PCM16 Audio DSP** (`nitro-ui-webrtc-processors`) |
+| **Audio Routing** | Requires 3rd-party `InCallManager` | Built-in **`AudioSession`** (Speaker, Earpiece, Bluetooth, Wired, Voice AI presets, CallKit/Telecom `manualAudioSession`, native VU meter) |
 | **Web SDK Support** | Partial shims | **`nitro-ui-webrtc/web-compat`** (`registerWebRTCGlobals()`) for OpenAI Realtime, Gemini Live, `mediasoup`, Cloudflare Calls, LiveKit JS |
 
 ---
 
 ## 🧩 Modular Plugin Ecosystem
 
-Install only what your app needs — **every sibling package is optional and replaceable**:
+Install only what your app needs. Every sibling package is optional and replaceable:
 
 | Package | Role | Native Engine | Replaceable? |
 |---|---|---|---|
-| [`nitro-ui-webrtc`](./packages/nitro-ui-webrtc) | **Headless Core** — `PeerConnection`, `MediaDevices`, `AudioSession`, `VideoTrack`, `AudioTrack`, `DataChannel`, `RtpSender/Receiver/Transceiver`, `WebRTCDebug`, React 19 hooks & `web-compat` | Swift (iOS M158) + Kotlin (Android M150) | Core engine |
-| [`nitro-ui-webrtc-view`](./packages/nitro-ui-webrtc-view) | **Native Video Renderer** — `<RTCVideoView />` (`AVSampleBufferDisplayLayer` + Metal rotation + PiP on iOS; shared `EglBase` `TextureView`/`SurfaceView` on Android) | Swift + Kotlin | ✅ Yes (plug in custom Metal / Skia / 3D renderer) |
-| [`nitro-ui-webrtc-e2ee`](./packages/nitro-ui-webrtc-e2ee) | **End-to-End Encryption** — Zero-dependency C++20 SFrame + NIST AES-256-GCM + RFC 5869 HKDF-SHA256 (`KeyProvider`, `FrameCryptor`, `EncryptedDataChannel`) | **Shared C++20** (iOS & Android) | ✅ Yes (plug in BoringSSL / MLS / Signal / custom C++) |
-| [`nitro-ui-webrtc-processors`](./packages/nitro-ui-webrtc-processors) | **Pre-Encode GPU Video & Audio DSP** — Real-time video filters (`blur`, `noir`, `sepia`, `pixelate`, `vivid`, `invert`) + PCM16 audio DSP (`noise-gate`, `high-pass`, `voice-clarity`, `gain-boost`, `robot`) | Metal CoreImage (iOS) / **OpenGL ES 2.0 GPU Shaders** (Android) + Native PCM16 DSP | ✅ Yes (plug in CoreML / Vision / MediaPipe / RNNoise / Krisp) |
-| [`nitro-ui-webrtc-screen`](./packages/nitro-ui-webrtc-screen) | **Screen Sharing** — iOS ReplayKit (in-app + Broadcast Extension template) + Android 14+ `MediaProjection` Foreground Service (`ScreenCapturerAndroid`) | Swift + Kotlin | ✅ Yes |
+| [`nitro-ui-webrtc`](./packages/nitro-ui-webrtc/README.md) | **Headless Core:** `PeerConnection`, `MediaDevices`, `AudioSession`, `VideoTrack`, `AudioTrack`, `DataChannel`, `RtpSender/Receiver/Transceiver`, Simulcast/SVC, `WebRTCDebug`, React 19 hooks & `web-compat` | Swift (iOS M158) + Kotlin (Android M150) | Core engine |
+| [`nitro-ui-webrtc-view`](./packages/nitro-ui-webrtc-view/README.md) | **Native Video Renderer:** `<RTCVideoView />` (`AVSampleBufferDisplayLayer` + Metal rotation + PiP on iOS; shared `EglBase` `TextureView`/`SurfaceView` on Android) | Swift + Kotlin | ✅ Yes (plug in custom Metal / Skia / 3D renderer) |
+| [`nitro-ui-webrtc-e2ee`](./packages/nitro-ui-webrtc-e2ee/README.md) | **End-to-End Encryption:** Zero-dependency C++20 SFrame + NIST AES-256-GCM + RFC 5869 HKDF-SHA256 (`KeyProvider`, `FrameCryptor`, `EncryptedDataChannel`, `NitroFrameCryptorBridge`) | **Shared C++20** (iOS & Android) | ✅ Yes (plug in BoringSSL / MLS / Signal / custom C++) |
+| [`nitro-ui-webrtc-processors`](./packages/nitro-ui-webrtc-processors/README.md) | **Pre-Encode GPU Video & Audio DSP:** Real-time video filters (`blur`, `noir`, `sepia`, `pixelate`, `vivid`, `invert`) + PCM16 audio DSP (`noise-gate`, `high-pass`, `voice-clarity`, `gain-boost`, `robot`) | Metal CoreImage (iOS) / **OpenGL ES 2.0 GPU Shaders** (Android) + Native PCM16 DSP | ✅ Yes (plug in CoreML / Vision / MediaPipe / RNNoise / Krisp) |
+| [`nitro-ui-webrtc-screen`](./packages/nitro-ui-webrtc-screen/README.md) | **Screen Sharing:** iOS ReplayKit (in-app + Broadcast Extension template) + Android 14+ `MediaProjection` Foreground Service (`ScreenCapturerAndroid`) | Swift + Kotlin | ✅ Yes |
 
 ---
 
@@ -73,8 +73,8 @@ flowchart TB
         CORE["nitro-ui-webrtc Core\nSignaling Queue · Capture Queue · Audio Queue · Render Queue"]
         VIEW["Plugin: nitro-ui-webrtc-view (or custom renderer)\nAVSampleBufferDisplayLayer / Shared EglBase"]
         E2EE["Plugin: nitro-ui-webrtc-e2ee (or custom C++ cryptor)\nShared C++20 SFrame AES-256-GCM + HKDF"]
-        PROC["Plugin: nitro-ui-webrtc-processors (or CoreML/MediaPipe)\nPre-Encode Metal GPU / YUV Pipeline"]
-        SCR["Plugin: nitro-ui-webrtc-screen\nReplayKit / MediaProjection"]
+        PROC["Plugin: nitro-ui-webrtc-processors (or CoreML/MediaPipe)\nPre-Encode Metal / OpenGL ES 2.0 GPU + Audio DSP"]
+        SCR["Plugin: nitro-ui-webrtc-screen\nReplayKit / Android 14+ MediaProjection"]
     end
 
     subgraph ENGINE["Precompiled Pure Upstream Chromium WebRTC"]
@@ -84,12 +84,14 @@ flowchart TB
     APP --> SYNC
     APP -- "Nitro v1 Async Promises & Zero-Copy ArrayBuffer" --> CORE
     APP --> VIEW
-    PROC -- "Pre-Encode Frame Hook" --> CORE
-    E2EE -- "Native FrameCryptor Ptr / EncryptedDataChannel" --> CORE
+    PROC -- "Pre-Encode Frame & PCM16 Hooks" --> CORE
+    E2EE -- "NitroFrameCryptorBridge / EncryptedDataChannel" --> CORE
     SCR --> CORE
     CORE --> LIB
     VIEW --> LIB
 ```
+
+Deep dive in [`ARCHITECTURE.md`](./ARCHITECTURE.md).
 
 ---
 
@@ -144,7 +146,7 @@ bun run nitro-ui prepare
 
 ### 1. Video Call + `<RTCVideoView />` + React 19 Hooks
 
-Pass live `VideoTrack` HybridObjects directly to `<RTCVideoView />` — no stream URLs, full participation in NitroUI layout, corner radius, gestures, and spring animations:
+Pass live `VideoTrack` HybridObjects directly to `<RTCVideoView />`. No stream URL strings, full participation in NitroUI layout, corner radius, gestures, and spring animations:
 
 ```tsx
 import { useEffect, useRef, useState } from 'react'
@@ -260,7 +262,7 @@ const secureDc = new EncryptedDataChannel(dc, cryptor, true)
 secureDc.sendText('Authenticated AES-256-GCM payload')
 keys.ratchetSharedKey(0) // Forward-secret HKDF-SHA256 ratchet (peer auto-ratchets!)
 
-// Or attach C++ FrameCryptor pointers directly to RTP media senders/receivers
+// Or attach ABI-stable C++ FrameCryptor pointers directly to RTP media senders/receivers
 rtpSender.setNativeFrameEncryptor(cryptor.getNativeEncryptorHandle())
 rtpReceiver.setNativeFrameDecryptor(cryptor.getNativeDecryptorHandle())
 ```
@@ -295,7 +297,7 @@ const transceiver = pc.addTransceiver(videoTrack, {
   sendEncodings: createSimulcastEncodings('hd'),
 })
 
-// Prioritize AV1 → H.265 → H.264 hardware codecs
+// Prioritize AV1 -> H.265 -> H.264 hardware codecs
 const videoCaps = RtpTransceiver.getCapabilities('video')
 transceiver.setCodecPreferences(prioritizeCodecs(videoCaps, ['video/AV1', 'video/H265', 'video/H264']))
 ```
@@ -313,14 +315,14 @@ registerWebRTCGlobals()
 
 ## 🧩 Building Your Own Plugins (Community Extension Points)
 
-`nitro-ui-webrtc` intentionally exposes clean native extension hooks so the community can build drop-in replacements or specialized plugins without forking core:
+`nitro-ui-webrtc` exposes clean native extension hooks so the community can build drop-in replacements or specialized plugins without forking core (full code examples in [`docs/PLUGINS.md`](./docs/PLUGINS.md)):
 
 | Plugin Type | Native Extension Point | Runs On |
 |---|---|---|
-| **Custom Video Processor** (e.g., CoreML background blur, MediaPipe face mesh, AR overlays) | **iOS:** `NitroWebRTCTrackRegistry.setFrameProcessorForTrackId:block:` (`(RTCVideoFrame) -> RTCVideoFrame`)<br>**Android:** `WebRTCEngine.setFrameProcessor(trackId, (VideoFrame) -> VideoFrame)` | Native capture / GPU thread (never NitroUI UI thread) |
-| **Custom Audio DSP Processor** (e.g., RNNoise, Krisp, custom C++ voice effects) | **iOS:** `NitroWebRTCTrackRegistry.setAudioProcessorForTrackId:block:`<br>**Android:** `WebRTCEngine.setAudioProcessor(trackId, (ByteArray, Int, Int) -> Unit)` | Native audio capture thread (never NitroUI UI thread) |
-| **Custom E2EE / Frame Cryptor** (e.g., MLS, Signal Protocol, BoringSSL, hardware enclave) | `RtpSender.setNativeFrameEncryptor(ptr: Int64)` & `RtpReceiver.setNativeFrameDecryptor(ptr: Int64)` (C++ `webrtc::FrameEncryptorInterface*` / `FrameDecryptorInterface*`) | Chromium C++ RTP media worker thread |
-| **Custom Video Renderer** (e.g., Skia, custom Metal shaders, 3D scene) | **iOS:** `NitroWebRTCTrackRegistry.trackForId:` (`RTCVideoTrack`)<br>**Android:** `WebRTCEngine.findVideoTrack(id)` + shared `WebRTCEngine.eglBase` | Native GPU compositor thread |
+| **Custom Video Processor** (CoreML background blur, MediaPipe face mesh, AR overlays) | **iOS:** `NitroWebRTCTrackRegistry.setFrameProcessorForTrackId:block:`<br>**Android:** `WebRTCEngine.setFrameProcessor(trackId, (VideoFrame) -> VideoFrame)` | Native capture / GPU thread (never NitroUI UI thread) |
+| **Custom Audio DSP Processor** (RNNoise, Krisp, custom C++ voice effects) | **iOS:** `NitroWebRTCTrackRegistry.setAudioProcessorForTrackId:block:`<br>**Android:** `WebRTCEngine.setAudioProcessor(trackId, (ByteArray, Int, Int) -> Unit)` | Native audio capture thread (never NitroUI UI thread) |
+| **Custom E2EE / Frame Cryptor** (MLS, Signal Protocol, BoringSSL, hardware enclave) | `RtpSender.setNativeFrameEncryptor(ptr: Int64)` & `RtpReceiver.setNativeFrameDecryptor(ptr: Int64)` via ABI-stable `NitroFrameCryptorBridge` | Chromium C++ RTP media worker thread |
+| **Custom Video Renderer** (Skia, custom Metal shaders, 3D scene) | **iOS:** `NitroWebRTCTrackRegistry.trackForId:` (`RTCVideoTrack`)<br>**Android:** `WebRTCEngine.findVideoTrack(id)` + shared `WebRTCEngine.eglBase` | Native GPU compositor thread |
 | **Custom Signaling / SFU** | Signaling-agnostic core + `nitro-ui-webrtc/web-compat` | Async / JS |
 
 ---
@@ -329,14 +331,14 @@ registerWebRTCGlobals()
 
 To keep `nitro-ui-webrtc` lean, maintainable, and rock-solid, **we deliberately separate WebRTC media from OS telephony UI**:
 
-- **What belongs in a standalone CallKit / Telecom plugin** (e.g. a separate `nitro-ui-callkeep` / `nitro-ui-telecom` library or your app's native VoIP module):
-  - iOS `CXProvider` / `CXCallController` system incoming-call screen & PushKit VoIP wakeups
-  - Android `ConnectionService` / Telecom `CallStyle` notifications & ringtone management
+- **What belongs in a standalone CallKit / Telecom plugin** (such as a separate `nitro-ui-callkeep` / `nitro-ui-telecom` library or your app's native VoIP module):
+  - iOS `CXProvider` / `CXCallController` system incoming-call UI and PushKit VoIP wakeups
+  - Android `ConnectionService` / Telecom `CallStyle` notifications and ringtone management
 - **What `nitro-ui-webrtc` handles so those libraries integrate effortlessly:**
-  1. **Zero-UI Headless Core:** `nitro-ui-webrtc` has no dependency on `nitro-ui-renderer`, so you can spin up `PeerConnection` and warm up ICE/audio in the background when a VoIP push arrives before mounting UI.
+  1. **Zero-UI Headless Core:** `nitro-ui-webrtc` has no dependency on `nitro-ui-renderer`, so you can spin up `PeerConnection` and warm up ICE and audio in the background when a VoIP push arrives before mounting UI.
   2. **CallKit / Telecom Audio Handoff (`manualAudioSession: true`):**
      - On **iOS**, setting `manualAudioSession: true` enables `RTCAudioSession.useManualAudio = true`. Calling `AudioSession.setActive(true/false)` from your CallKit `didActivate` / `didDeactivate` callbacks hands the CallKit-owned `AVAudioSession` cleanly into Chromium (`audioSessionDidActivate` / `audioSessionDidDeactivate`) without fighting iOS audio focus.
-     - On **Android**, `manualAudioSession: true` yields `AudioManager` mode/focus control to your Telecom `ConnectionService`.
+     - On **Android**, `manualAudioSession: true` yields `AudioManager` mode and focus control to your Telecom `ConnectionService`.
 
 ```ts
 // Integrating with any external CallKit / Android Telecom library:
@@ -360,12 +362,12 @@ Tested end-to-end on real physical hardware and simulators:
 
 | Benchmark | Devices | Observed Result |
 |---|---|---|
-| **🔥 Live 2-Phone Cross-Platform Video + Audio + E2EE Call** | Physical **iPhone 15** (Chromium M158) ↔ Physical **Samsung Galaxy S24 Ultra** (Android 17, Chromium M150) | **PASS** — `37 ms` RTT, `578 ms` first-frame, `0` packet loss, upright Metal rotation, live AES-256-GCM verified packets & HKDF ratcheting, live pre-encode filters |
-| **⚡ 1 MB Zero-Copy Binary SCTP DataChannel** | iOS 27.1 Simulator | **PASS** — `373.7 ms` end-to-end incl. DTLS/ICE handshake (`86.9 ms` enqueue), 100% byte checksum integrity |
-| **🔒 Shared C++20 SFrame AES-256-GCM Suite** | Physical **Samsung Galaxy S24 Ultra** & iOS 27.1 Simulator | **PASS** — 100×4 KB round-trip (`175.2 ms` debug build on S24 Ultra), 1-bit tamper rejection, RFC 5869 HKDF +2 auto-ratchet recovery |
-| **🌐 W3C `web-compat` Self-Test** | Physical Android / iOS & iOS Simulator | **PASS** — `globalThis.RTCPeerConnection` SDP/ICE + DataChannel echo |
+| **🔥 Live 2-Phone Cross-Platform Video + Audio + E2EE Call** | Physical **iPhone 15** (Chromium M158) ↔ Physical **Samsung Galaxy S24 Ultra** (Android 17, Chromium M150) | **PASS:** `37 ms` RTT, `578 ms` first-frame, `0` packet loss, upright Metal rotation, live AES-256-GCM verified packets & HKDF ratcheting, live Metal + OpenGL ES 2.0 GPU filters |
+| **⚡ 1 MB Zero-Copy Binary SCTP DataChannel** | iOS 27.1 Simulator | **PASS:** `373.7 ms` end-to-end incl. DTLS/ICE handshake (`86.9 ms` enqueue), 100% byte checksum integrity |
+| **🔒 Shared C++20 SFrame AES-256-GCM Suite** | Physical **Samsung Galaxy S24 Ultra** & iOS 27.1 Simulator | **PASS:** 100×4 KB round-trip (`175.2 ms` debug build on S24 Ultra), 1-bit tamper rejection, RFC 5869 HKDF +2 auto-ratchet recovery |
+| **🌐 W3C `web-compat` Self-Test** | Physical Android / iOS & iOS Simulator | **PASS:** `globalThis.RTCPeerConnection` SDP/ICE + DataChannel echo |
 
-> 🎬 **Demo Recordings:** Side-by-side iPhone 15 ↔ Galaxy S24 Ultra demo videos will be added here once recording is finalized.
+> 🎬 **Demo Recordings:** Side-by-side iPhone 15 ↔ Galaxy S24 Ultra demo videos will be embedded here shortly.
 
 ---
 
@@ -392,10 +394,10 @@ bun run example:android
 
 ## 🛠️ Pure Upstream Chromium Engine Builder
 
-Want to bump Chromium milestones or enable custom native C++ RTP hooks on iOS? Everything is reproducible in [`engine/`](./engine/README.md):
+Want to bump Chromium milestones or build `WebRTC.xcframework` with our ABI-stable iOS E2EE hooks? Everything is automated in [`engine/`](./engine/README.md):
 - [`engine/scripts/build-ios.sh`](./engine/scripts/build-ios.sh) & [`engine/scripts/build-android.sh`](./engine/scripts/build-android.sh)
-- [`engine/patches/ios-frame-cryptor-hooks.md`](./engine/patches/ios-frame-cryptor-hooks.md) — minimal `sdk/objc` patch for native iOS RTP `FrameEncryptorInterface` / `FrameDecryptorInterface`
-- [`.github/workflows/build-chromium-webrtc.yml`](./.github/workflows/build-chromium-webrtc.yml) — automated GitHub Releases builder
+- [`engine/patches/apply-ios-frame-cryptor-hooks.py`](./engine/patches/apply-ios-frame-cryptor-hooks.py): idempotent `sdk/objc` patcher for `NitroFrameCryptorBridge` + `webrtc::FrameEncryptorInterface` / `FrameDecryptorInterface`
+- [`.github/workflows/build-chromium-webrtc.yml`](./.github/workflows/build-chromium-webrtc.yml): automated GitHub Releases builder with SHA-256 and SwiftPM `.binaryTarget(...)` output
 
 ---
 
@@ -403,14 +405,17 @@ Want to bump Chromium milestones or enable custom native C++ RTP hooks on iOS? E
 
 - [x] Headless core (`nitro-ui-webrtc`) with 11 Nitro v1 specs, zero-copy DataChannels, Simulcast/SVC & `setCodecPreferences`, CallKit/Telecom-safe `AudioSession`, React 19 hooks, and W3C `web-compat`
 - [x] Native `<RTCVideoView />` (`nitro-ui-webrtc-view`) with iOS `AVSampleBufferDisplayLayer` + Metal rotation + PiP & Android shared `EglBase`
-- [x] Shared C++20 SFrame AES-256-GCM + HKDF-SHA256 (`nitro-ui-webrtc-e2ee`) + live-toggleable `EncryptedDataChannel`
-- [x] Pre-encode GPU video filters (iOS Metal + Android OpenGL ES 2.0 shaders) & pluggable Audio DSP (`nitro-ui-webrtc-processors`)
+- [x] Shared C++20 SFrame AES-256-GCM + HKDF-SHA256 (`nitro-ui-webrtc-e2ee`), live-toggleable `EncryptedDataChannel`, and ABI-stable `NitroFrameCryptorBridge`
+- [x] Pre-encode GPU video filters (iOS Metal + Android OpenGL ES 2.0 shaders) & pluggable PCM16 Audio DSP (`nitro-ui-webrtc-processors`)
 - [x] Native screen sharing (`nitro-ui-webrtc-screen`) with Android 14+ `MediaProjection` Foreground Service & iOS Broadcast Upload Extension template
-- [x] Full CI verification (TypeScript, Bun unit tests, native Android Gradle APK build, native iOS Simulator `xcodebuild`)
-- [ ] Prebuilt Chromium iOS XCFramework release with `sdk/objc` `FrameEncryptorInterface` / `FrameDecryptorInterface` hooks for native iOS RTP video/audio packet E2EE
-- [ ] npm v1.0.0 package publication & demo video showcase
+- [x] Plugin Authoring Guide ([`docs/PLUGINS.md`](./docs/PLUGINS.md)), per-package READMEs, CI (`ci.yml`), and npm Release Workflow ([`release.yml`](./.github/workflows/release.yml))
+- [ ] Prebuilt Chromium iOS XCFramework release (in progress on GitHub Actions) + demo video showcase + `v1.0.0` npm publication
 
 ---
+
+## 🤝 Contributing & Changelog
+
+See [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`CHANGELOG.md`](./CHANGELOG.md).
 
 ## 📄 License
 

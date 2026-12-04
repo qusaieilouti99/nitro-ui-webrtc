@@ -3,7 +3,15 @@ import { ScrollView, ScrollViewContent, Text, View, useSafeAreaInsets } from 'ni
 import { FrameCryptor, KeyProvider } from 'nitro-ui-webrtc-e2ee'
 import { ScreenCapture, type ScreenCaptureStatus } from 'nitro-ui-webrtc-screen'
 import { ActionButton } from '../components/ActionButton'
-import { MetricTile, ScreenHeader, SectionCard, StatusPill, THEME } from '../components/DesignSystem'
+import {
+  MetricTile,
+  ScreenHeader,
+  SectionCard,
+  StatusPill,
+  THEME,
+  TYPE,
+  withAlpha,
+} from '../components/DesignSystem'
 
 interface AssertionRow {
   title: string
@@ -128,132 +136,134 @@ export function E2EEScreenLabScreen({ embedded = false }: { embedded?: boolean }
 
   const allPassed = report !== undefined && report.assertions.every((a) => a.passed)
 
+  const screenColor =
+    screenStatus.state === 'capturing' ? THEME.green : screenStatus.state === 'error' ? THEME.red : THEME.textSecondary
+
   return (
-    <ScrollView layout={{ flex: 1 }} style={{ background: THEME.bg }}>
+    <ScrollView layout={{ flex: 1 }} style={{ background: THEME.bg }} showsVerticalScrollIndicator={false}>
       <ScrollViewContent
         layout={{
-          paddingTop: embedded ? 6 : insets.top + 12,
+          paddingTop: embedded ? 10 : insets.top + 12,
           paddingBottom: insets.bottom + 36,
-          paddingHorizontal: 14,
-          gap: 12,
+          paddingHorizontal: 16,
+          gap: 14,
         }}
       >
         <ScreenHeader
-          title="E2EE & Screen Lab"
-          subtitle="Shared C++20 SFrame AES-256-GCM + ReplayKit / MediaProjection"
+          eyebrow="LABS"
+          title="E2EE & Screen"
+          subtitle="Shared C++20 SFrame AES-256-GCM · ReplayKit / MediaProjection"
           badge={report ? (allPassed ? 'ALL PASS' : 'CHECK') : 'C++20'}
           badgeColor={report ? (allPassed ? THEME.green : THEME.red) : THEME.purple}
         />
 
         <SectionCard
-          title="Shared C++20 SFrame Crypto Suite"
-          subtitle="Single zero-dependency C++20 implementation compiled for both iOS & Android"
+          eyebrow="CRYPTO SUITE"
+          title="SFrame AES-256-GCM"
+          subtitle="One zero-dependency C++20 implementation, compiled for iOS and Android"
         >
-          <ActionButton
-            label="Run C++20 SFrame AES-256-GCM Suite"
-            tone="primary"
-            onPress={runE2EESuite}
-          />
+          <ActionButton label="Run C++20 Crypto Suite" icon="lock" tone="primary" onPress={runE2EESuite} />
 
           {errorMsg !== undefined ? (
-            <Text fontSize={12} color={THEME.red}>
+            <Text fontSize={TYPE.caption} fontWeight="medium" color={THEME.red}>
               {errorMsg}
             </Text>
           ) : null}
 
           {report !== undefined ? (
-            <View layout={{ gap: 10 }}>
-              <View layout={{ flexDirection: 'row', gap: 8 }}>
-                <MetricTile
-                  label="SPEED"
-                  value={`${report.throughputMbPerSec.toFixed(1)} MB/s`}
-                  accent={THEME.green}
-                />
-                <MetricTile
-                  label="400 KB TIME"
-                  value={`${report.elapsedMs.toFixed(1)} ms`}
-                  accent={THEME.cyan}
-                />
-                <MetricTile label="FRAMES" value={`${report.encryptedFrames}`} />
-                <MetricTile label="RATCHETS" value={`${report.keyRatchets}`} accent={THEME.purple} />
+            <View layout={{ gap: 12 }}>
+              <View
+                style={{ background: withAlpha(THEME.green, 0x1a), cornerRadius: 16 }}
+                layout={{ paddingHorizontal: 16, paddingVertical: 14, gap: 2 }}
+              >
+                <Text fontSize={TYPE.micro} fontWeight="semibold" color={THEME.green}>
+                  ENCRYPT + DECRYPT THROUGHPUT
+                </Text>
+                <Text fontSize={34} fontWeight="bold" color={THEME.textPrimary}>
+                  {`${report.throughputMbPerSec.toFixed(1)} MB/s`}
+                </Text>
+                <Text fontSize={11} color={THEME.textSecondary}>
+                  {`400 KB round-trip in ${report.elapsedMs.toFixed(1)} ms`}
+                </Text>
               </View>
 
-              <View layout={{ gap: 6 }}>
-                {report.assertions.map((row) => (
-                  <View
-                    key={row.title}
-                    style={{ background: THEME.cardAlt, cornerRadius: 12 }}
-                    layout={{
-                      padding: 10,
-                      flexDirection: 'row',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: 10,
-                    }}
-                  >
-                    <View layout={{ flex: 1, gap: 2 }}>
-                      <Text fontSize={13} color={THEME.textPrimary}>
-                        {row.title}
-                      </Text>
-                      <Text fontSize={11} color={THEME.textSecondary}>
-                        {row.detail}
-                      </Text>
+              <View layout={{ flexDirection: 'row', gap: 8 }}>
+                <MetricTile label="FRAMES" value={`${report.encryptedFrames}`} accent={THEME.cyan} />
+                <MetricTile label="RATCHETS" value={`${report.keyRatchets}`} accent={THEME.purple} />
+                <MetricTile
+                  label="ASSERTIONS"
+                  value={`${report.assertions.filter((a) => a.passed).length}/${report.assertions.length}`}
+                  accent={allPassed ? THEME.green : THEME.red}
+                />
+              </View>
+
+              <View layout={{ gap: 8 }}>
+                {report.assertions.map((row) => {
+                  const c = row.passed ? THEME.green : THEME.red
+                  return (
+                    <View
+                      key={row.title}
+                      style={{ background: THEME.surfaceRaised, cornerRadius: 14 }}
+                      layout={{ padding: 12, flexDirection: 'row', alignItems: 'center', gap: 12 }}
+                    >
+                      <View
+                        style={{ background: withAlpha(c, 0x2e), cornerRadius: 15 }}
+                        layout={{ width: 30, height: 30, alignItems: 'center', justifyContent: 'center' }}
+                      >
+                        <Text fontSize={15} fontWeight="bold" color={c}>
+                          {row.passed ? '✓' : '✕'}
+                        </Text>
+                      </View>
+                      <View layout={{ flex: 1, gap: 2 }}>
+                        <Text fontSize={13} fontWeight="semibold" color={THEME.textPrimary}>
+                          {row.title}
+                        </Text>
+                        <Text fontSize={11} color={THEME.textSecondary}>
+                          {row.detail}
+                        </Text>
+                      </View>
                     </View>
-                    <StatusPill
-                      label={row.passed ? 'PASS' : 'FAIL'}
-                      color={row.passed ? THEME.green : THEME.red}
-                    />
-                  </View>
-                ))}
+                  )
+                })}
               </View>
             </View>
           ) : (
-            <Text fontSize={12} color={THEME.textMuted}>
-              Verifies NIST AES-256-GCM encryption/decryption, authentication tag rejection, and forward-secret HKDF ratcheting natively in C++20.
+            <Text fontSize={TYPE.caption} color={THEME.textMuted} lineHeight={17}>
+              Verifies AES-256-GCM encrypt/decrypt, authentication-tag tamper rejection, and forward-secret HKDF-SHA256 ratcheting natively in C++20.
             </Text>
           )}
         </SectionCard>
 
         <SectionCard
-          title="Native Screen Capture"
-          subtitle="iOS ReplayKit (in-app & broadcast extension) / Android MediaProjection"
+          eyebrow="SCREEN SHARE"
+          title="Native screen capture"
+          subtitle="iOS ReplayKit (in-app + broadcast extension) · Android MediaProjection"
           rightBadge={screenStatus.state.toUpperCase()}
-          rightBadgeColor={
-            screenStatus.state === 'capturing'
-              ? THEME.green
-              : screenStatus.state === 'error'
-                ? THEME.red
-                : THEME.textSecondary
-          }
+          rightBadgeColor={screenColor}
         >
           <View layout={{ flexDirection: 'row', gap: 8 }}>
             <MetricTile
               label="SUPPORTED"
-              value={screenStatus.isSupported ? 'YES' : 'NO'}
+              value={screenStatus.isSupported ? 'Yes' : 'No'}
               accent={screenStatus.isSupported ? THEME.green : THEME.red}
             />
-            <MetricTile
-              label="STATE"
-              value={screenStatus.state}
-              accent={THEME.cyan}
-            />
+            <MetricTile label="STATE" value={screenStatus.state} accent={screenColor} />
           </View>
 
           {screenStatus.activeTrackId !== undefined ? (
-            <Text fontSize={11} color={THEME.cyan}>
-              {`Active Track ID: ${screenStatus.activeTrackId}`}
-            </Text>
+            <StatusPill label={`TRACK ${screenStatus.activeTrackId}`} color={THEME.cyan} />
           ) : null}
           {screenStatus.errorMessage !== undefined ? (
-            <Text fontSize={11} color={THEME.red}>
+            <Text fontSize={11} fontWeight="medium" color={THEME.red}>
               {screenStatus.errorMessage}
             </Text>
           ) : null}
 
           <View layout={{ flexDirection: 'row', gap: 8 }}>
             <ActionButton
+              fill
               compact
-              label="Start Screen Capture"
+              label="Start Capture"
               tone="primary"
               onPress={() => {
                 ScreenCapture.startCapture({ width: 1280, height: 720, fps: 30 })
@@ -268,9 +278,10 @@ export function E2EEScreenLabScreen({ embedded = false }: { embedded?: boolean }
               }}
             />
             <ActionButton
+              fill
               compact
               label="Stop Capture"
-              tone="danger"
+              tone="neutral"
               onPress={() => {
                 ScreenCapture.stopCapture()
                   .then(() => setScreenStatus(ScreenCapture.getStatus()))

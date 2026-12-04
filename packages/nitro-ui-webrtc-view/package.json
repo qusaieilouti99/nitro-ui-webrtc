@@ -22,7 +22,8 @@
     "android",
     "nitrogen/generated",
     "Package.swift",
-    "nitro.json"
+    "nitro.json",
+    "README.md"
   ],
   "repository": {
     "type": "git",

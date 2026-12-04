@@ -1,0 +1,71 @@
+name: Publish npm Packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semver version to publish across all 5 packages (e.g. 1.0.0)'
+        required: true
+      dist_tag:
+        description: 'npm dist-tag (latest, beta, next)'
+        required: true
+        default: 'latest'
+      dry_run:
+        description: 'Run verification and bun publish --dry-run without publishing'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - run: bun run specs
+      - run: bun run typecheck
+      - run: bun run test
+      - name: Stamp version across workspace packages
+        run: |
+          bun -e '
+            const fs = require("fs");
+            const version = process.env.RELEASE_VERSION;
+            const pkgs = [
+              "packages/nitro-ui-webrtc-view/package.json",
+              "packages/nitro-ui-webrtc/package.json",
+              "packages/nitro-ui-webrtc-e2ee/package.json",
+              "packages/nitro-ui-webrtc-processors/package.json",
+              "packages/nitro-ui-webrtc-screen/package.json",
+            ];
+            for (const file of pkgs) {
+              const json = JSON.parse(fs.readFileSync(file, "utf8"));
+              json.version = version;
+              fs.writeFileSync(file, JSON.stringify(json, null, 2) + "\n");
+            }
+          '
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+      - name: Publish packages in dependency order
+        env:
+          NPM_CONFIG_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          FLAGS="--access public --tag ${{ inputs.dist_tag }}"
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            FLAGS="$FLAGS --dry-run"
+          fi
+          for dir in \
+            packages/nitro-ui-webrtc-view \
+            packages/nitro-ui-webrtc \
+            packages/nitro-ui-webrtc-e2ee \
+            packages/nitro-ui-webrtc-processors \
+            packages/nitro-ui-webrtc-screen; do
+            echo "Publishing $dir ($FLAGS)..."
+            (cd "$dir" && bun publish $FLAGS)
+          done
