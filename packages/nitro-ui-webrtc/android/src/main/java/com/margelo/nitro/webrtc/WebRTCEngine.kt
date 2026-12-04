@@ -6,6 +6,7 @@ import org.webrtc.DefaultVideoEncoderFactory
 import org.webrtc.EglBase
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.audio.JavaAudioDeviceModule
+import org.webrtc.VideoFrame
 import org.webrtc.VideoTrack as NativeVideoTrack
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
@@ -40,6 +41,7 @@ object WebRTCEngine {
   private val activeDataChannels = AtomicInteger(0)
   private val activeVideoViews = AtomicInteger(0)
   private val videoTrackRegistry = ConcurrentHashMap<String, WeakReference<NativeVideoTrack>>()
+  private val frameProcessors = ConcurrentHashMap<String, (VideoFrame) -> VideoFrame>()
 
   fun registerVideoTrack(track: NativeVideoTrack) {
     videoTrackRegistry[track.id()] = WeakReference(track)
@@ -47,10 +49,24 @@ object WebRTCEngine {
 
   fun unregisterVideoTrack(trackId: String) {
     videoTrackRegistry.remove(trackId)
+    frameProcessors.remove(trackId)
   }
 
   fun findVideoTrack(trackId: String): NativeVideoTrack? {
     return videoTrackRegistry[trackId]?.get()
+  }
+
+  fun setFrameProcessor(trackId: String, processor: ((VideoFrame) -> VideoFrame)?) {
+    if (processor == null) {
+      frameProcessors.remove(trackId)
+    } else {
+      frameProcessors[trackId] = processor
+    }
+  }
+
+  fun processCapturedFrame(trackId: String, frame: VideoFrame): VideoFrame {
+    val proc = frameProcessors[trackId] ?: frameProcessors["*"] ?: return frame
+    return proc(frame)
   }
 
   @Volatile

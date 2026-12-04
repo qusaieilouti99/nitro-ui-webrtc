@@ -5,6 +5,7 @@ import homeIcon from './assets/icons/home.svg'
 import { AudioDiagnosticsScreen } from './screens/AudioDiagnosticsScreen'
 import { DataChannelLabScreen } from './screens/DataChannelLabScreen'
 import { E2EEScreenLabScreen } from './screens/E2EEScreenLabScreen'
+import { LiveRoomScreen } from './screens/LiveRoomScreen'
 import { LoopbackCallScreen } from './screens/LoopbackCallScreen'
 
 const Tab = createBottomTabNavigator()
@@ -14,12 +15,22 @@ export function App() {
     <NavigationContainer>
       <Tab.Navigator>
         <Tab.Screen
-          name="Call Lab"
+          name="Live Room"
+          component={LiveRoomScreen}
+          options={{
+            tabBarIcon: Platform.select({
+              ios: { sfSymbol: 'person.2.wave.2.fill' },
+              android: homeIcon,
+            }),
+          }}
+        />
+        <Tab.Screen
+          name="Loopback"
           component={LoopbackCallScreen}
           options={{
             tabBarIcon: Platform.select({
               ios: { sfSymbol: 'video.fill' },
-              android: homeIcon,
+              android: exploreIcon,
             }),
           }}
         />

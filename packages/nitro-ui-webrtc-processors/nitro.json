@@ -1,0 +1,17 @@
+{
+  "$schema": "https://nitro.margelo.com/nitro.schema.json",
+  "environment": "bare",
+  "cxxNamespace": ["webrtcprocessors"],
+  "apple": {
+    "moduleName": "NitroWebRTCProcessors"
+  },
+  "android": {
+    "namespace": ["webrtcprocessors"],
+    "cxxLibName": "NitroWebRTCProcessors"
+  },
+  "ignorePaths": [
+    "**/node_modules",
+    "**/.build",
+    "**/.swiftpm"
+  ]
+}

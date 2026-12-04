@@ -34,9 +34,10 @@
    - **Primary API (`nitro-ui-webrtc`):** Modern, mobile-native TypeScript API + React 19 hooks (`useUserMedia`, `usePeerConnectionState`, `useAudioRoute`, `useAudioLevel`, `useConnectionStats`).
    - **W3C Compatibility Shim (`nitro-ui-webrtc/web-compat`):** Pure-TS adapter exposing `RTCPeerConnection`, `MediaStream`, `RTCDataChannel`, `navigator.mediaDevices`, and `registerWebRTCGlobals()` so OpenAI Realtime, Gemini Live, `mediasoup-client`, Cloudflare Calls, LiveKit JS, and PeerJS run natively on NitroUI.
 
-7. **Built-In Extension Points for Shared C++ E2EE & Frame Processors**
+7. **Built-In Extension Points for Shared C++ E2EE & Native Frame Processors**
    - `RtpSender.setNativeFrameEncryptor(ptr)` and `RtpReceiver.setNativeFrameDecryptor(ptr)` are wired from Day 1 (natively on Android `sdk/android`, and via `engine/patches/ios-frame-cryptor-hooks.md` on custom Chromium iOS builds).
-   - Future sibling packages plug cleanly into these hooks without bloating Core:
-     - `nitro-ui-webrtc-e2ee` — Shared C++ SFrame / AES-GCM `FrameEncryptor` & `FrameDecryptor` using Chromium's built-in BoringSSL.
-     - `nitro-ui-webrtc-processors` — Platform GPU video processors (Metal/CoreImage on iOS, OpenGL/Vulkan on Android) + shared C++ audio DSP (RNNoise/Krisp).
-     - `nitro-ui-webrtc-screen` — iOS ReplayKit Broadcast Upload Extension + Android `MediaProjection` foreground service helper.
+   - Pre-encode camera frame processor hooks (`NitroWebRTCTrackRegistry.setFrameProcessorForTrackId:block:` on iOS, `WebRTCEngine.setFrameProcessor(trackId, ...)` on Android) allow zero-JS-thread native filters to transform frames before encoding so both local preview and remote WebRTC peers receive processed video.
+   - Modular sibling packages plug cleanly into these hooks without bloating Core:
+     - `nitro-ui-webrtc-e2ee` — Shared C++20 SFrame / NIST AES-256-GCM + RFC 5869 HKDF-SHA256 `KeyProvider`, `FrameCryptor`, and live-toggleable `EncryptedDataChannel`.
+     - `nitro-ui-webrtc-processors` — Platform pre-encode video processors (Metal CoreImage + NV12 `CVPixelBufferPool` on iOS, direct I420/YUV filters on Android).
+     - `nitro-ui-webrtc-screen` — iOS ReplayKit (in-app & Broadcast Upload Extension picker) + Android `MediaProjection` (`ScreenCapturerAndroid`).

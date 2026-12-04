@@ -4,12 +4,15 @@ internal import CoreImage
 internal import CoreMedia
 internal import CoreVideo
 internal import Foundation
+internal import Metal
 internal import UIKit
 internal import WebRTC
 
 /// High-performance hardware compositor video view powered by `AVSampleBufferDisplayLayer`.
-/// Delivers direct scanout for VideoToolbox NV12 `CVPixelBuffer` frames, automatic I420→NV12
-/// conversion for software-decoded codecs (VP8/VP9/AV1), and native iOS Picture-in-Picture.
+/// - Zero-copy direct scanout for upright `RTCCVPixelBuffer` frames.
+/// - Metal-accelerated orientation normalization for rotated mobile camera/remote frames so
+///   both inline rendering, native iOS Picture-in-Picture, and snapshots are always upright.
+/// - Automatic I420→NV12 conversion for software-decoded codecs (VP8/VP9/AV1).
 final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureSampleBufferPlaybackDelegate {
   override class var layerClass: AnyClass {
     return AVSampleBufferDisplayLayer.self
@@ -26,7 +29,15 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
   private var lastRotation: Int32 = 0
   private var latestPixelBuffer: CVPixelBuffer?
   private var pipController: AVPictureInPictureController?
-  private lazy var ciContext = CIContext(options: [.useSoftwareRenderer: false])
+  private var rotationPool: CVPixelBufferPool?
+  private var rotationPoolWidth: Int = 0
+  private var rotationPoolHeight: Int = 0
+  private lazy var ciContext: CIContext = {
+    if let device = MTLCreateSystemDefaultDevice() {
+      return CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
+    }
+    return CIContext(options: [.useSoftwareRenderer: false])
+  }()
 
   var onFirstFrameCallback: (() -> Void)?
   var onVideoSizeCallback: ((Int32, Int32, Int32) -> Void)?
@@ -135,11 +146,21 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
   func setSize(_ size: CGSize) {}
 
   func renderFrame(_ frame: RTCVideoFrame?) {
-    guard let frame, let pixelBuffer = extractPixelBuffer(from: frame) else { return }
+    guard let frame, let rawPixelBuffer = extractPixelBuffer(from: frame) else { return }
 
-    let width = frame.width
-    let height = frame.height
-    let rotation = Int32(frame.rotation.rawValue)
+    let rotation = frame.rotation
+    let pixelBuffer: CVPixelBuffer
+    if rotation == ._0 {
+      pixelBuffer = rawPixelBuffer
+    } else if let upright = rotatePixelBuffer(rawPixelBuffer, rotation: rotation) {
+      pixelBuffer = upright
+    } else {
+      pixelBuffer = rawPixelBuffer
+    }
+
+    let width = Int32(CVPixelBufferGetWidth(pixelBuffer))
+    let height = Int32(CVPixelBufferGetHeight(pixelBuffer))
+    let rotationDeg = Int32(rotation.rawValue)
 
     var shouldEmitFirst = false
     var shouldEmitSize = false
@@ -150,10 +171,10 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
       hasRenderedFirstFrame = true
       shouldEmitFirst = true
     }
-    if width != lastWidth || height != lastHeight || rotation != lastRotation {
+    if width != lastWidth || height != lastHeight || rotationDeg != lastRotation {
       lastWidth = width
       lastHeight = height
-      lastRotation = rotation
+      lastRotation = rotationDeg
       shouldEmitSize = true
     }
     lock.unlock()
@@ -167,12 +188,59 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
       }
       self.displayLayer.enqueue(sampleBuffer)
       if shouldEmitSize {
-        self.onVideoSizeCallback?(width, height, rotation)
+        self.onVideoSizeCallback?(width, height, rotationDeg)
       }
       if shouldEmitFirst {
         self.onFirstFrameCallback?()
       }
     }
+  }
+
+  private func rotatePixelBuffer(_ source: CVPixelBuffer, rotation: RTCVideoRotation) -> CVPixelBuffer? {
+    let orientation: CGImagePropertyOrientation
+    switch rotation {
+    case ._90: orientation = .right
+    case ._180: orientation = .down
+    case ._270: orientation = .left
+    default: return source
+    }
+
+    let oriented = CIImage(cvPixelBuffer: source).oriented(orientation)
+    let targetW = Int(oriented.extent.width)
+    let targetH = Int(oriented.extent.height)
+    guard targetW > 0, targetH > 0 else { return nil }
+
+    guard let dest = dequeuePooledBuffer(width: targetW, height: targetH) else { return nil }
+    let shifted = oriented.transformed(
+      by: CGAffineTransform(translationX: -oriented.extent.origin.x, y: -oriented.extent.origin.y)
+    )
+    ciContext.render(shifted, to: dest)
+    return dest
+  }
+
+  private func dequeuePooledBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+    lock.lock()
+    if rotationPool == nil || rotationPoolWidth != width || rotationPoolHeight != height {
+      var newPool: CVPixelBufferPool?
+      let attrs: [CFString: Any] = [
+        kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferWidthKey: width,
+        kCVPixelBufferHeightKey: height,
+        kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any],
+        kCVPixelBufferMetalCompatibilityKey: true,
+      ]
+      CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &newPool)
+      rotationPool = newPool
+      rotationPoolWidth = width
+      rotationPoolHeight = height
+    }
+    let pool = rotationPool
+    lock.unlock()
+
+    guard let pool else { return nil }
+    var out: CVPixelBuffer?
+    let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &out)
+    return status == kCVReturnSuccess ? out : nil
   }
 
   private func extractPixelBuffer(from frame: RTCVideoFrame) -> CVPixelBuffer? {

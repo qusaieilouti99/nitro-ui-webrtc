@@ -9,6 +9,7 @@
     "catalog": {
       "nitro-core": "1.0.0-alpha.nightly.137.gd4793c40b8b8",
       "nitrogen": "1.0.0-alpha.nightly.137.gd4793c40b8b8",
+      "nitro-networking": "0.3.0",
       "nitro-ui-cli": "0.3.0",
       "nitro-ui-core": "0.3.0",
       "nitro-ui-glass": "0.3.0",
@@ -22,9 +23,10 @@
   "scripts": {
     "specs": "bun run --filter './packages/*' --if-present specs",
     "typecheck": "bun run --filter './packages/*' --filter './apps/*' --if-present typecheck",
-    "test": "bun test packages/nitro-ui-webrtc/test",
+    "test": "bun test packages/nitro-ui-webrtc/test packages/nitro-ui-webrtc-e2ee/test",
     "prepare:example": "bun run --cwd apps/example prepare",
     "example:start": "bun run --cwd apps/example start",
+    "example:signaling": "bun apps/example/signaling-server.ts",
     "example:ios": "bun run --cwd apps/example ios",
     "example:android": "bun run --cwd apps/example android"
   },

@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "nitro-networking": "catalog:",
     "nitro-ui-cli": "catalog:",
     "nitro-ui-core": "catalog:",
     "nitro-ui-glass": "catalog:",
@@ -17,6 +18,7 @@
     "nitro-ui-renderer": "catalog:",
     "nitro-ui-webrtc": "workspace:*",
     "nitro-ui-webrtc-e2ee": "workspace:*",
+    "nitro-ui-webrtc-processors": "workspace:*",
     "nitro-ui-webrtc-screen": "workspace:*",
     "nitro-ui-webrtc-view": "workspace:*",
     "react": "catalog:"

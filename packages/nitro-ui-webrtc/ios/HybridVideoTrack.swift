@@ -9,6 +9,7 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
 
   private let lock = NSLock()
   private var capturer: RTCCameraVideoCapturer?
+  private var capturerDelegateProxy: ProcessingCapturerDelegate?
   private var currentDevice: AVCaptureDevice?
   private var currentWidth: Int = 1280
   private var currentHeight: Int = 720
@@ -23,6 +24,7 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
   init(
     nativeTrack: RTCVideoTrack,
     capturer: RTCCameraVideoCapturer? = nil,
+    capturerDelegateProxy: ProcessingCapturerDelegate? = nil,
     device: AVCaptureDevice? = nil,
     facing: CameraFacing = .front,
     width: Int = 1280,
@@ -31,6 +33,7 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
   ) throws {
     self.nativeVideoTrack = nativeTrack
     self.capturer = capturer
+    self.capturerDelegateProxy = capturerDelegateProxy
     self.currentDevice = device
     self.isLocal = capturer != nil
     self.currentFacing = facing
@@ -108,6 +111,7 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
     isStopped = true
     capturerToStop = capturer
     capturer = nil
+    capturerDelegateProxy = nil
     listenersToNotify = Array(endedListeners.values)
     endedListeners.removeAll()
     muteListeners.removeAll()

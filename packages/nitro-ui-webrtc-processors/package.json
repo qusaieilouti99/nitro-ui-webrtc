@@ -1,0 +1,30 @@
+{
+  "name": "nitro-ui-webrtc-processors",
+  "version": "0.1.0",
+  "description": "Real-time Metal GPU (iOS) and YUV (Android) video frame processors for nitro-ui-webrtc",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/qusaieilouti99/nitro-ui-webrtc.git",
+    "directory": "packages/nitro-ui-webrtc-processors"
+  },
+  "dependencies": {
+    "nitro-core": "catalog:"
+  },
+  "devDependencies": {
+    "nitrogen": "catalog:",
+    "typescript": "catalog:"
+  },
+  "scripts": {
+    "specs": "bun run --bun nitrogen",
+    "typecheck": "tsc --noEmit"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./package.json": "./package.json"
+  },
+  "imports": {
+    "#nitro/*": "./nitrogen/generated/shared/javascript/*.cjs"
+  }
+}

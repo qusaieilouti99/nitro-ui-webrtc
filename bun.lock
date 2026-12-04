@@ -14,6 +14,7 @@
     "apps/example": {
       "name": "nitro-ui-webrtc-example",
       "dependencies": {
+        "nitro-networking": "catalog:",
         "nitro-ui-cli": "catalog:",
         "nitro-ui-core": "catalog:",
         "nitro-ui-glass": "catalog:",
@@ -21,6 +22,7 @@
         "nitro-ui-renderer": "catalog:",
         "nitro-ui-webrtc": "workspace:*",
         "nitro-ui-webrtc-e2ee": "workspace:*",
+        "nitro-ui-webrtc-processors": "workspace:*",
         "nitro-ui-webrtc-screen": "workspace:*",
         "nitro-ui-webrtc-view": "workspace:*",
         "react": "catalog:",
@@ -46,6 +48,17 @@
     },
     "packages/nitro-ui-webrtc-e2ee": {
       "name": "nitro-ui-webrtc-e2ee",
+      "version": "0.1.0",
+      "dependencies": {
+        "nitro-core": "catalog:",
+      },
+      "devDependencies": {
+        "nitrogen": "catalog:",
+        "typescript": "catalog:",
+      },
+    },
+    "packages/nitro-ui-webrtc-processors": {
+      "name": "nitro-ui-webrtc-processors",
       "version": "0.1.0",
       "dependencies": {
         "nitro-core": "catalog:",
@@ -84,6 +97,7 @@
   "catalog": {
     "@types/react": "19.3.0",
     "nitro-core": "1.0.0-alpha.nightly.137.gd4793c40b8b8",
+    "nitro-networking": "0.3.0",
     "nitro-ui-cli": "0.3.0",
     "nitro-ui-core": "0.3.0",
     "nitro-ui-glass": "0.3.0",
@@ -389,6 +403,8 @@
     "nitro-ui-webrtc-e2ee": ["nitro-ui-webrtc-e2ee@workspace:packages/nitro-ui-webrtc-e2ee"],
 
     "nitro-ui-webrtc-example": ["nitro-ui-webrtc-example@workspace:apps/example"],
+
+    "nitro-ui-webrtc-processors": ["nitro-ui-webrtc-processors@workspace:packages/nitro-ui-webrtc-processors"],
 
     "nitro-ui-webrtc-screen": ["nitro-ui-webrtc-screen@workspace:packages/nitro-ui-webrtc-screen"],
 

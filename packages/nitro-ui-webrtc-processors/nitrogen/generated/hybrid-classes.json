@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "classes": {
+    "VideoProcessor": {
+      "android": {
+        "implementation": {
+          "className": "HybridVideoProcessor"
+        },
+        "language": "kotlin"
+      },
+      "apple": {
+        "implementation": {
+          "className": "HybridVideoProcessor"
+        },
+        "language": "swift"
+      }
+    }
+  }
+}

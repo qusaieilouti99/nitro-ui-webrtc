@@ -2,11 +2,15 @@ internal import Foundation
 internal import WebRTC
 
 /// Process-wide ObjC-discoverable weak registry bridging live Chromium `RTCVideoTrack`
-/// instances from `NitroWebRTC` to `NitroWebRTCView` without coupling Swift-C++ headers.
+/// instances and pluggable GPU video frame processors across NitroUI WebRTC packages
+/// without coupling Swift-C++ headers.
 @objc(NitroWebRTCTrackRegistry)
 final class NitroWebRTCTrackRegistry: NSObject {
+  typealias FrameProcessorBlock = @convention(block) (RTCVideoFrame) -> RTCVideoFrame
+
   private static let lock = NSLock()
   private static let tracks = NSMapTable<NSString, RTCVideoTrack>.strongToWeakObjects()
+  private static var processors: [String: FrameProcessorBlock] = [:]
 
   static func register(_ track: RTCVideoTrack) {
     lock.lock()
@@ -17,6 +21,7 @@ final class NitroWebRTCTrackRegistry: NSObject {
   static func unregister(trackId: String) {
     lock.lock()
     tracks.removeObject(forKey: trackId as NSString)
+    processors.removeValue(forKey: trackId)
     lock.unlock()
   }
 
@@ -39,8 +44,47 @@ final class NitroWebRTCTrackRegistry: NSObject {
     return tracks.object(forKey: trackId as NSString)
   }
 
+  @objc(setFrameProcessorForTrackId:block:)
+  static func setFrameProcessor(forTrackId trackId: String, block: AnyObject?) {
+    lock.lock()
+    if let block {
+      processors[trackId] = unsafeBitCast(block, to: FrameProcessorBlock.self)
+    } else {
+      processors.removeValue(forKey: trackId)
+    }
+    lock.unlock()
+  }
+
+  static func processFrame(_ frame: RTCVideoFrame, trackId: String) -> RTCVideoFrame {
+    lock.lock()
+    let processor = processors[trackId] ?? processors["*"]
+    lock.unlock()
+    if let processor {
+      return processor(frame)
+    }
+    return frame
+  }
+
   @objc(adjustVideoViews:)
   static func adjustVideoViews(_ delta: Int) {
     WebRTCEngine.shared.adjustVideoViews(delta)
+  }
+}
+
+/// Zero-overhead capturer delegate proxy that invokes any registered native video
+/// frame processor before handing frames to Chromium's `RTCVideoSource`.
+final class ProcessingCapturerDelegate: NSObject, RTCVideoCapturerDelegate {
+  private let target: RTCVideoSource
+  private let trackId: String
+
+  init(target: RTCVideoSource, trackId: String) {
+    self.target = target
+    self.trackId = trackId
+    super.init()
+  }
+
+  func capturer(_ capturer: RTCVideoCapturer, didCapture frame: RTCVideoFrame) {
+    let processed = NitroWebRTCTrackRegistry.processFrame(frame, trackId: trackId)
+    target.capturer(capturer, didCapture: processed)
   }
 }

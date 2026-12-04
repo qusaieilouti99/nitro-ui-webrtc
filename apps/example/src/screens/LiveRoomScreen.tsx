@@ -1,0 +1,850 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Platform } from 'nitro-ui-core'
+import { WebSocket } from 'nitro-networking'
+import { ScrollView, ScrollViewContent, Text, View, useSafeAreaInsets } from 'nitro-ui-renderer'
+import {
+  AudioSession,
+  MediaDevices,
+  PeerConnection,
+  RTCVideoView,
+  useConnectionStats,
+  usePeerConnectionState,
+  type AudioTrack,
+  type DataChannel,
+  type IceCandidate,
+  type NativeRTCVideoView,
+  type SessionDescription,
+  type VideoDimensions,
+  type VideoFit,
+  type VideoTrack,
+} from 'nitro-ui-webrtc'
+import {
+  EncryptedDataChannel,
+  FrameCryptor,
+  KeyProvider,
+  type EncryptedMessageEvent,
+  type FrameCryptorStats,
+} from 'nitro-ui-webrtc-e2ee'
+import { VideoProcessor, type VideoFilterType } from 'nitro-ui-webrtc-processors'
+import { ActionButton } from '../components/ActionButton'
+
+const LAN_SIGNALING_URL = 'ws://192.168.100.38:9090'
+const USB_SIGNALING_URL = 'ws://127.0.0.1:9090'
+const ROOM_NAME = 'demo'
+const PARTICIPANT_KEY_ID = 'room-demo'
+const VALID_PASSPHRASE = 'nitro-ui-webrtc-e2ee-room-demo-2026'
+const WRONG_PASSPHRASE = 'wrong-key-for-tamper-verification!!'
+
+const FILTERS: readonly VideoFilterType[] = [
+  'none',
+  'blur',
+  'noir',
+  'sepia',
+  'pixelate',
+  'vivid',
+  'invert',
+]
+
+interface ChatLogItem {
+  id: number
+  direction: 'tx' | 'rx'
+  badge: string
+  badgeColor: number
+  text: string
+  wireHexPreview: string
+  wireBytes: number
+}
+
+function deriveKey32(passphrase: string): ArrayBuffer {
+  const buf = new ArrayBuffer(32)
+  const view = new Uint8Array(buf)
+  for (let i = 0; i < 32; i++) {
+    const c = passphrase.charCodeAt(i % passphrase.length)
+    view[i] = (c ^ ((i * 37 + 19) & 0xff)) & 0xff
+  }
+  return buf
+}
+
+export function LiveRoomScreen() {
+  const insets = useSafeAreaInsets()
+  const deviceLabel = Platform.OS === 'ios' ? 'iPhone 15' : 'Galaxy S24 Ultra'
+
+  const [useUsbTunnel, setUseUsbTunnel] = useState(false)
+  const signalingUrl = useUsbTunnel ? USB_SIGNALING_URL : LAN_SIGNALING_URL
+
+  const [roomState, setRoomState] = useState<'idle' | 'joining' | 'waiting' | 'connected'>('idle')
+  const [role, setRole] = useState<string>('—')
+  const [remoteName, setRemoteName] = useState<string>('Waiting for peer…')
+  const [statusLog, setStatusLog] = useState<string>(
+    `Ready (${deviceLabel}). Tap "Join Live Room" on both phones.`
+  )
+
+  const [localVideoTrack, setLocalVideoTrack] = useState<VideoTrack | undefined>(undefined)
+  const [localAudioTrack, setLocalAudioTrack] = useState<AudioTrack | undefined>(undefined)
+  const [remoteVideoTrack, setRemoteVideoTrack] = useState<VideoTrack | undefined>(undefined)
+  const [pc, setPc] = useState<PeerConnection | undefined>(undefined)
+
+  const [isMicOn, setIsMicOn] = useState(true)
+  const [isCamOn, setIsCamOn] = useState(true)
+  const [isSpeaker, setIsSpeaker] = useState(true)
+  const [isTorchOn, setIsTorchOn] = useState(false)
+  const [fit, setFit] = useState<VideoFit>('cover')
+  const [activeFilter, setActiveFilter] = useState<VideoFilterType>('none')
+  const [remoteDims, setRemoteDims] = useState<VideoDimensions | undefined>(undefined)
+  const [firstFrameMs, setFirstFrameMs] = useState<number | undefined>(undefined)
+  const [snapshotInfo, setSnapshotInfo] = useState<string | undefined>(undefined)
+
+  // Live E2EE controls
+  const [e2eeEnabled, setE2eeEnabled] = useState(true)
+  const [usingWrongKey, setUsingWrongKey] = useState(false)
+  const [keyEpoch, setKeyEpoch] = useState(0)
+  const [remoteE2eeBanner, setRemoteE2eeBanner] = useState<string>('Unknown')
+  const [dcReady, setDcReady] = useState(false)
+  const [chatLog, setChatLog] = useState<ChatLogItem[]>([])
+  const [cryptorStats, setCryptorStats] = useState<FrameCryptorStats | undefined>(undefined)
+
+  const wsRef = useRef<WebSocket | undefined>(undefined)
+  const pcRef = useRef<PeerConnection | undefined>(undefined)
+  const localVideoRef = useRef<VideoTrack | undefined>(undefined)
+  const localAudioRef = useRef<AudioTrack | undefined>(undefined)
+  const keyProviderRef = useRef<KeyProvider | undefined>(undefined)
+  const cryptorRef = useRef<FrameCryptor | undefined>(undefined)
+  const encryptedDcRef = useRef<EncryptedDataChannel | undefined>(undefined)
+  const rawDcRef = useRef<DataChannel | undefined>(undefined)
+  const remoteViewRef = useRef<NativeRTCVideoView | null>(null)
+  const pendingIceRef = useRef<IceCandidate[]>([])
+  const hasRemoteDescRef = useRef(false)
+  const e2eeEnabledRef = useRef(true)
+  const pingSeqRef = useRef(1)
+  const logSeqRef = useRef(1)
+  const joinedAtRef = useRef(0)
+
+  const peerSnapshot = usePeerConnectionState(pc)
+  const stats = useConnectionStats(pc, 1000)
+
+  const appendChatLog = useCallback((entry: Omit<ChatLogItem, 'id'>) => {
+    const item: ChatLogItem = { ...entry, id: logSeqRef.current++ }
+    setChatLog((prev) => [item, ...prev].slice(0, 6))
+  }, [])
+
+  const refreshCryptorStats = useCallback(() => {
+    const c = cryptorRef.current
+    if (c !== undefined) {
+      setCryptorStats(c.getStats())
+    }
+  }, [])
+
+  const ensureCryptoReady = useCallback(() => {
+    if (keyProviderRef.current === undefined) {
+      const kp = new KeyProvider({
+        sharedKeyMode: true,
+        ratchetWindowSize: 16,
+        ratchetSalt: 'nitro-ui-room-demo-salt',
+      })
+      kp.setSharedKey(deriveKey32(VALID_PASSPHRASE), 0)
+      keyProviderRef.current = kp
+      const fc = new FrameCryptor(PARTICIPANT_KEY_ID, kp)
+      fc.enabled = e2eeEnabledRef.current
+      cryptorRef.current = fc
+      setCryptorStats(fc.getStats())
+    }
+    return {
+      keyProvider: keyProviderRef.current,
+      cryptor: cryptorRef.current!,
+    }
+  }, [])
+
+  const sendSignal = useCallback((payload: Record<string, unknown>) => {
+    const ws = wsRef.current
+    if (ws === undefined) return
+    ws.send(JSON.stringify(payload)).catch(() => {})
+  }, [])
+
+  const teardownPeer = useCallback(() => {
+    hasRemoteDescRef.current = false
+    pendingIceRef.current = []
+    if (rawDcRef.current !== undefined) {
+      rawDcRef.current.close()
+      rawDcRef.current = undefined
+    }
+    encryptedDcRef.current = undefined
+    setDcReady(false)
+    if (pcRef.current !== undefined) {
+      pcRef.current.close()
+      pcRef.current = undefined
+    }
+    setPc(undefined)
+    setRemoteVideoTrack(undefined)
+    setRemoteDims(undefined)
+    setFirstFrameMs(undefined)
+  }, [])
+
+  const leaveRoom = useCallback(() => {
+    sendSignal({ type: 'leave' })
+    if (wsRef.current !== undefined) {
+      wsRef.current.close()
+      wsRef.current = undefined
+    }
+    teardownPeer()
+    if (localVideoRef.current !== undefined) {
+      VideoProcessor.clearFilter(localVideoRef.current.id)
+      localVideoRef.current.stop()
+      localVideoRef.current = undefined
+    }
+    if (localAudioRef.current !== undefined) {
+      localAudioRef.current.stop()
+      localAudioRef.current = undefined
+    }
+    setLocalVideoTrack(undefined)
+    setLocalAudioTrack(undefined)
+    setActiveFilter('none')
+    setRoomState('idle')
+    setRole('—')
+    setRemoteName('Waiting for peer…')
+    setRemoteE2eeBanner('Unknown')
+    setStatusLog('Left room and released camera, microphone, and PeerConnection.')
+  }, [sendSignal, teardownPeer])
+
+  useEffect(() => {
+    return () => {
+      if (wsRef.current !== undefined) wsRef.current.close()
+      if (rawDcRef.current !== undefined) rawDcRef.current.close()
+      if (pcRef.current !== undefined) pcRef.current.close()
+      if (localVideoRef.current !== undefined) {
+        VideoProcessor.clearFilter(localVideoRef.current.id)
+        localVideoRef.current.stop()
+      }
+      if (localAudioRef.current !== undefined) localAudioRef.current.stop()
+    }
+  }, [])
+
+  const attachDataChannel = useCallback(
+    (dc: DataChannel) => {
+      rawDcRef.current = dc
+      const { cryptor } = ensureCryptoReady()
+      const enc = new EncryptedDataChannel(dc, cryptor, e2eeEnabledRef.current)
+      encryptedDcRef.current = enc
+
+      if (dc.readyState === 'open') {
+        setDcReady(true)
+      }
+      dc.addOnStateChangeListener((state) => {
+        if (state === 'open') {
+          setDcReady(true)
+          setStatusLog('2-Phone WebRTC Video + E2EE DataChannel connected!')
+        } else if (state === 'closed' || state === 'closing') {
+          setDcReady(false)
+        }
+      })
+      enc.addOnMessageListener((evt: EncryptedMessageEvent) => {
+        refreshCryptorStats()
+        if (evt.wireEncrypted && evt.verified) {
+          appendChatLog({
+            direction: 'rx',
+            badge: 'RX AES-256-GCM VERIFIED',
+            badgeColor: 0x30d158ff,
+            text: evt.text ?? '',
+            wireHexPreview: evt.wireHexPreview,
+            wireBytes: evt.wireBytes,
+          })
+        } else if (!evt.wireEncrypted) {
+          appendChatLog({
+            direction: 'rx',
+            badge: 'RX PLAINTEXT (UNENCRYPTED)',
+            badgeColor: 0xff9f0aff,
+            text: evt.text ?? '',
+            wireHexPreview: evt.wireHexPreview,
+            wireBytes: evt.wireBytes,
+          })
+        } else {
+          appendChatLog({
+            direction: 'rx',
+            badge: 'RX LOCKED / AUTH FAILED',
+            badgeColor: 0xff453aff,
+            text: evt.error ?? 'Decryption failed',
+            wireHexPreview: evt.wireHexPreview,
+            wireBytes: evt.wireBytes,
+          })
+        }
+      })
+    },
+    [appendChatLog, ensureCryptoReady, refreshCryptorStats]
+  )
+
+  const createPeerForRole = useCallback(
+    async (assignedRole: 'caller' | 'callee', peerDisplayName: string) => {
+      teardownPeer()
+      joinedAtRef.current = performance.now()
+      setRole(assignedRole)
+      setRemoteName(peerDisplayName)
+      setRoomState('connected')
+      setStatusLog(`Paired as ${assignedRole} with ${peerDisplayName} — negotiating WebRTC…`)
+
+      const connection = new PeerConnection({
+        iceServers: [{ urls: ['stun:stun.l.google.com:19302'] }],
+      })
+      pcRef.current = connection
+      setPc(connection)
+
+      connection.addOnIceCandidateListener((candidate) => {
+        if (candidate !== undefined) {
+          sendSignal({ type: 'ice', candidate })
+        }
+      })
+
+      connection.addOnTrackListener((event) => {
+        if (event.track.kind === 'video') {
+          setRemoteVideoTrack(event.track as VideoTrack)
+        }
+      })
+
+      connection.addOnDataChannelListener((dc) => {
+        attachDataChannel(dc)
+      })
+
+      if (localVideoRef.current !== undefined) {
+        connection.addTrack(localVideoRef.current, ['room-stream'])
+      }
+      if (localAudioRef.current !== undefined) {
+        connection.addTrack(localAudioRef.current, ['room-stream'])
+      }
+
+      if (assignedRole === 'caller') {
+        const dc = connection.createDataChannel('e2ee-chat', { ordered: true })
+        attachDataChannel(dc)
+        const offer = await connection.createOffer({
+          offerToReceiveAudio: true,
+          offerToReceiveVideo: true,
+        })
+        await connection.setLocalDescription(offer)
+        sendSignal({ type: 'offer', sdp: offer })
+      }
+
+      sendSignal({
+        type: 'e2ee-status',
+        enabled: e2eeEnabledRef.current,
+        keyEpoch,
+      })
+    },
+    [attachDataChannel, keyEpoch, sendSignal, teardownPeer]
+  )
+
+  const joinRoom = useCallback(async () => {
+    leaveRoom()
+    setRoomState('joining')
+    setStatusLog(`Starting camera/mic & connecting to ${signalingUrl}…`)
+    ensureCryptoReady()
+
+    try {
+      await AudioSession.configure({
+        mode: 'video-chat',
+        defaultToSpeaker: true,
+        allowBluetooth: true,
+      })
+      await AudioSession.setActive(true)
+      setIsSpeaker(true)
+
+      await MediaDevices.requestPermissions(true, true)
+      const media = await MediaDevices.getUserMedia({
+        enableVideo: true,
+        enableAudio: true,
+        video: { facing: 'front', width: 1280, height: 720, fps: 30 },
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      })
+
+      localVideoRef.current = media.videoTrack
+      localAudioRef.current = media.audioTrack
+      setLocalVideoTrack(media.videoTrack)
+      setLocalAudioTrack(media.audioTrack)
+      setIsMicOn(true)
+      setIsCamOn(true)
+
+      const ws = new WebSocket(signalingUrl)
+      wsRef.current = ws
+
+      ws.addOnOpenedListener(() => {
+        setRoomState('waiting')
+        setStatusLog(`Connected to signaling! Joined room "${ROOM_NAME}" — waiting for 2nd phone…`)
+        ws.send(
+          JSON.stringify({
+            type: 'join',
+            room: ROOM_NAME,
+            peerName: deviceLabel,
+          })
+        ).catch(() => {})
+      })
+
+      ws.addOnMessageReceivedListener((raw) => {
+        if (typeof raw !== 'string') return
+        let msg: Record<string, unknown>
+        try {
+          msg = JSON.parse(raw) as Record<string, unknown>
+        } catch {
+          return
+        }
+
+        const msgType = msg.type
+        if (msgType === 'ready') {
+          const assigned = msg.role === 'caller' ? 'caller' : 'callee'
+          const rName = typeof msg.remoteName === 'string' ? msg.remoteName : 'Remote Phone'
+          createPeerForRole(assigned, rName).catch((err) => {
+            setStatusLog(`Peer setup error: ${err instanceof Error ? err.message : String(err)}`)
+          })
+        } else if (msgType === 'offer') {
+          const conn = pcRef.current
+          const sdp = msg.sdp as SessionDescription | undefined
+          if (conn === undefined || sdp === undefined) return
+          ;(async () => {
+            await conn.setRemoteDescription(sdp)
+            hasRemoteDescRef.current = true
+            for (const c of pendingIceRef.current) {
+              await conn.addIceCandidate(c).catch(() => {})
+            }
+            pendingIceRef.current = []
+            const answer = await conn.createAnswer()
+            await conn.setLocalDescription(answer)
+            sendSignal({ type: 'answer', sdp: answer })
+          })().catch((err) => {
+            setStatusLog(`Offer handling error: ${err instanceof Error ? err.message : String(err)}`)
+          })
+        } else if (msgType === 'answer') {
+          const conn = pcRef.current
+          const sdp = msg.sdp as SessionDescription | undefined
+          if (conn === undefined || sdp === undefined) return
+          ;(async () => {
+            await conn.setRemoteDescription(sdp)
+            hasRemoteDescRef.current = true
+            for (const c of pendingIceRef.current) {
+              await conn.addIceCandidate(c).catch(() => {})
+            }
+            pendingIceRef.current = []
+          })().catch((err) => {
+            setStatusLog(`Answer handling error: ${err instanceof Error ? err.message : String(err)}`)
+          })
+        } else if (msgType === 'ice') {
+          const conn = pcRef.current
+          const candidate = msg.candidate as IceCandidate | undefined
+          if (conn === undefined || candidate === undefined) return
+          if (!hasRemoteDescRef.current) {
+            pendingIceRef.current.push(candidate)
+          } else {
+            conn.addIceCandidate(candidate).catch(() => {})
+          }
+        } else if (msgType === 'e2ee-status') {
+          const enabled = msg.enabled === true
+          const epoch = typeof msg.keyEpoch === 'number' ? msg.keyEpoch : 0
+          setRemoteE2eeBanner(enabled ? `ON (Epoch ${epoch})` : 'OFF (Plaintext)')
+        } else if (msgType === 'peer-left') {
+          teardownPeer()
+          setRoomState('waiting')
+          setRemoteName('Peer disconnected — waiting…')
+          setRemoteE2eeBanner('Unknown')
+          setStatusLog('Remote phone left room. Waiting for reconnect…')
+        }
+      })
+
+      ws.addOnErrorListener((err) => {
+        setStatusLog(`Signaling error (${signalingUrl}): ${err.message}`)
+      })
+
+      ws.addOnClosedListener(() => {
+        if (wsRef.current === ws) {
+          wsRef.current = undefined
+        }
+      })
+    } catch (err) {
+      setRoomState('idle')
+      setStatusLog(`Join error: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }, [
+    createPeerForRole,
+    deviceLabel,
+    ensureCryptoReady,
+    leaveRoom,
+    sendSignal,
+    signalingUrl,
+    teardownPeer,
+  ])
+
+  const toggleE2ee = useCallback(() => {
+    const next = !e2eeEnabledRef.current
+    e2eeEnabledRef.current = next
+    setE2eeEnabled(next)
+    if (encryptedDcRef.current !== undefined) {
+      encryptedDcRef.current.enabled = next
+    } else if (cryptorRef.current !== undefined) {
+      cryptorRef.current.enabled = next
+    }
+    sendSignal({ type: 'e2ee-status', enabled: next, keyEpoch })
+    setStatusLog(
+      next
+        ? 'E2EE ENABLED — wire messages now encrypted with C++20 SFrame AES-256-GCM.'
+        : 'E2EE DISABLED — wire messages now sent as unencrypted plaintext.'
+    )
+  }, [keyEpoch, sendSignal])
+
+  const ratchetLocalKey = useCallback(() => {
+    const { keyProvider } = ensureCryptoReady()
+    keyProvider.ratchetSharedKey(0)
+    const nextEpoch = keyEpoch + 1
+    setKeyEpoch(nextEpoch)
+    sendSignal({ type: 'e2ee-status', enabled: e2eeEnabledRef.current, keyEpoch: nextEpoch })
+    setStatusLog(
+      `Ratcheted local HKDF-SHA256 key to Epoch ${nextEpoch}. Next encrypted ping will auto-ratchet peer!`
+    )
+  }, [ensureCryptoReady, keyEpoch, sendSignal])
+
+  const toggleWrongKey = useCallback(() => {
+    const { keyProvider } = ensureCryptoReady()
+    const nextWrong = !usingWrongKey
+    setUsingWrongKey(nextWrong)
+    keyProvider.setSharedKey(deriveKey32(nextWrong ? WRONG_PASSPHRASE : VALID_PASSPHRASE), 0)
+    if (!nextWrong) {
+      setKeyEpoch(0)
+    }
+    setStatusLog(
+      nextWrong
+        ? 'Loaded WRONG E2EE key — incoming AES-256-GCM packets will fail authentication!'
+        : 'Restored valid shared room key (Epoch 0).'
+    )
+  }, [ensureCryptoReady, usingWrongKey])
+
+  const sendPing = useCallback(() => {
+    const enc = encryptedDcRef.current
+    if (enc === undefined) {
+      setStatusLog('DataChannel not open yet — wait for both phones to connect.')
+      return
+    }
+    const seq = pingSeqRef.current++
+    const text = `Ping #${seq} from ${deviceLabel} (epoch ${keyEpoch})`
+    const res = enc.sendText(text)
+    refreshCryptorStats()
+    appendChatLog({
+      direction: 'tx',
+      badge: res.encrypted ? 'TX AES-256-GCM' : 'TX PLAINTEXT',
+      badgeColor: res.encrypted ? 0x0a84ffff : 0xff9f0aff,
+      text,
+      wireHexPreview: res.wireHexPreview,
+      wireBytes: res.wireBytes,
+    })
+  }, [appendChatLog, deviceLabel, keyEpoch, refreshCryptorStats])
+
+  const applyFilter = useCallback((filter: VideoFilterType) => {
+    setActiveFilter(filter)
+    const vt = localVideoRef.current
+    if (vt === undefined) return
+    if (filter === 'none') {
+      VideoProcessor.clearFilter(vt.id)
+    } else {
+      VideoProcessor.setFilter(vt.id, filter, 0.85)
+    }
+  }, [])
+
+  const toggleMic = useCallback(() => {
+    const at = localAudioRef.current
+    if (at === undefined) return
+    const next = !at.enabled
+    at.enabled = next
+    setIsMicOn(next)
+  }, [])
+
+  const toggleCam = useCallback(() => {
+    const vt = localVideoRef.current
+    if (vt === undefined) return
+    const next = !vt.enabled
+    vt.enabled = next
+    setIsCamOn(next)
+  }, [])
+
+  const flipCamera = useCallback(() => {
+    const vt = localVideoRef.current
+    if (vt === undefined) return
+    vt.switchCamera().catch(() => {})
+  }, [])
+
+  const toggleTorch = useCallback(() => {
+    const vt = localVideoRef.current
+    if (vt === undefined) return
+    const next = !isTorchOn
+    vt.setTorch(next)
+      .then(() => setIsTorchOn(next))
+      .catch((err) => {
+        setStatusLog(`Torch requires rear camera: ${err instanceof Error ? err.message : String(err)}`)
+      })
+  }, [isTorchOn])
+
+  const toggleSpeaker = useCallback(() => {
+    const next = !isSpeaker
+    AudioSession.selectRoute(next ? 'speaker' : 'earpiece')
+      .then(() => setIsSpeaker(next))
+      .catch(() => {})
+  }, [isSpeaker])
+
+  const triggerPiP = useCallback(() => {
+    remoteViewRef.current
+      ?.startPiP()
+      .then(() => setStatusLog('Requested native Picture-in-Picture.'))
+      .catch((err) => setStatusLog(`PiP: ${err instanceof Error ? err.message : String(err)}`))
+  }, [])
+
+  const takeSnapshot = useCallback(() => {
+    remoteViewRef.current
+      ?.captureFrameToFile()
+      .then((path) => setSnapshotInfo(`Saved: ${path.split('/').pop() ?? path}`))
+      .catch((err) =>
+        setSnapshotInfo(`Snapshot error: ${err instanceof Error ? err.message : String(err)}`)
+      )
+  }, [])
+
+  return (
+    <ScrollView layout={{ flex: 1 }} style={{ background: 0x0b0b0fff }}>
+      <ScrollViewContent
+        layout={{
+          paddingTop: insets.top + 12,
+          paddingBottom: insets.bottom + 36,
+          paddingHorizontal: 14,
+          gap: 12,
+        }}
+      >
+        <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+          <View>
+            <Text fontSize={22} color="white">
+              Live 2-Phone Room
+            </Text>
+            <Text fontSize={12} color={0x8e8e93ff}>
+              {deviceLabel} • Room "{ROOM_NAME}" • {role}
+            </Text>
+          </View>
+          <ActionButton
+            compact
+            label={useUsbTunnel ? 'USB 127.0.0.1' : 'LAN .100.38'}
+            tone="neutral"
+            onPress={() => setUseUsbTunnel((v) => !v)}
+          />
+        </View>
+
+        <Text fontSize={12} color={0x9e9ea7ff}>
+          {statusLog}
+        </Text>
+
+        {/* Primary Room Video Stage: Remote fullscreen + Local PiP */}
+        <View
+          style={{ background: 0x16161dff, cornerRadius: 20 }}
+          layout={{ height: 340, width: '100%', overflow: 'hidden', position: 'relative' }}
+        >
+          <RTCVideoView
+            ref={remoteViewRef}
+            track={remoteVideoTrack}
+            mirror={false}
+            objectFit={fit}
+            enablePiP={true}
+            onFirstFrameRendered={() => {
+              if (joinedAtRef.current > 0) {
+                setFirstFrameMs(Math.round(performance.now() - joinedAtRef.current))
+              }
+            }}
+            onVideoSizeChanged={(dims) => setRemoteDims(dims)}
+            layout={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
+          />
+
+          {/* Top-left remote status badge */}
+          <View
+            style={{ background: 0x00000099, cornerRadius: 10 }}
+            layout={{ position: 'absolute', top: 10, left: 10, paddingHorizontal: 10, paddingVertical: 6 }}
+          >
+            <Text fontSize={11} color="white">
+              {`${remoteName} • ${peerSnapshot.connectionState}${remoteDims ? ` • ${remoteDims.width}×${remoteDims.height}` : ''}`}
+            </Text>
+            <Text fontSize={10} color={e2eeEnabled ? 0x30d158ff : 0xff9f0aff}>
+              {`Local E2EE: ${e2eeEnabled ? `AES-256-GCM (E${keyEpoch})` : 'OFF'} | Peer: ${remoteE2eeBanner}`}
+            </Text>
+          </View>
+
+          {/* Floating Local Camera PiP */}
+          <View
+            style={{ background: 0xffffff44, cornerRadius: 15 }}
+            layout={{
+              position: 'absolute',
+              bottom: 10,
+              right: 10,
+              width: 112,
+              height: 152,
+              padding: 2,
+            }}
+          >
+            <View
+              style={{ background: 0x000000cc, cornerRadius: 13 }}
+              layout={{ flex: 1, overflow: 'hidden' }}
+            >
+              <RTCVideoView
+                track={localVideoTrack}
+                mirror={true}
+                objectFit="cover"
+                layout={{ flex: 1 }}
+              />
+            </View>
+          </View>
+        </View>
+
+        {/* Primary Join / Leave & Media Controls */}
+        <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          {roomState === 'idle' ? (
+            <ActionButton label="Join Live Room" tone="primary" onPress={() => void joinRoom()} />
+          ) : (
+            <ActionButton label="Leave Room" tone="danger" onPress={leaveRoom} />
+          )}
+          <ActionButton compact label="Flip Cam" onPress={flipCamera} />
+          <ActionButton
+            compact
+            label={isMicOn ? 'Mic: ON' : 'Mic: OFF'}
+            tone={isMicOn ? 'neutral' : 'danger'}
+            onPress={toggleMic}
+          />
+          <ActionButton
+            compact
+            label={isCamOn ? 'Cam: ON' : 'Cam: OFF'}
+            tone={isCamOn ? 'neutral' : 'danger'}
+            onPress={toggleCam}
+          />
+          <ActionButton
+            compact
+            label={isSpeaker ? 'Speaker' : 'Earpiece'}
+            onPress={toggleSpeaker}
+          />
+          <ActionButton
+            compact
+            label={isTorchOn ? 'Torch: ON' : 'Torch'}
+            tone={isTorchOn ? 'primary' : 'neutral'}
+            onPress={toggleTorch}
+          />
+          <ActionButton
+            compact
+            label={`Fit: ${fit}`}
+            onPress={() => setFit((f) => (f === 'cover' ? 'contain' : 'cover'))}
+          />
+          <ActionButton compact label="PiP" onPress={triggerPiP} />
+          <ActionButton compact label="Snapshot" onPress={takeSnapshot} />
+        </View>
+
+        {snapshotInfo !== undefined ? (
+          <Text fontSize={11} color={0x64d2ffff}>
+            {snapshotInfo}
+          </Text>
+        ) : null}
+
+        {/* Pre-Encode GPU Video Filters (Metal on iOS / Native I420 on Android) */}
+        <View
+          style={{ background: 0x16161dff, cornerRadius: 16 }}
+          layout={{ padding: 12, gap: 8 }}
+        >
+          <Text fontSize={14} color="white">
+            Pre-Encode GPU Video Filters (Sent Live Over WebRTC)
+          </Text>
+          <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {FILTERS.map((f) => (
+              <ActionButton
+                key={f}
+                compact
+                label={f.toUpperCase()}
+                tone={activeFilter === f ? 'primary' : 'neutral'}
+                onPress={() => applyFilter(f)}
+              />
+            ))}
+          </View>
+        </View>
+
+        {/* Live E2EE Section */}
+        <View
+          style={{ background: 0x16161dff, cornerRadius: 16 }}
+          layout={{ padding: 12, gap: 10 }}
+        >
+          <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <Text fontSize={14} color="white">
+              Live E2EE (C++20 AES-256-GCM)
+            </Text>
+            <Text fontSize={11} color={dcReady ? 0x30d158ff : 0xff9f0aff}>
+              {dcReady ? 'DC OPEN' : 'DC WAIT'}
+            </Text>
+          </View>
+
+          <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            <ActionButton
+              compact
+              label={e2eeEnabled ? 'E2EE: ON' : 'E2EE: OFF'}
+              tone={e2eeEnabled ? 'success' : 'danger'}
+              onPress={toggleE2ee}
+            />
+            <ActionButton
+              compact
+              label="Send Ping"
+              tone="primary"
+              onPress={sendPing}
+            />
+            <ActionButton
+              compact
+              label={`Ratchet (+1 → E${keyEpoch + 1})`}
+              onPress={ratchetLocalKey}
+            />
+            <ActionButton
+              compact
+              label={usingWrongKey ? 'Restore Key' : 'Wrong Key Test'}
+              tone={usingWrongKey ? 'danger' : 'neutral'}
+              onPress={toggleWrongKey}
+            />
+          </View>
+
+          {cryptorStats !== undefined ? (
+            <Text fontSize={11} color={0x9e9ea7ff}>
+              {`C++20 Stats — Enc: ${cryptorStats.encryptedFrames} • Dec: ${cryptorStats.decryptedFrames} • Auth Fails: ${cryptorStats.decryptionFailures} • Auto-Ratchets: ${cryptorStats.keyRatchets}`}
+            </Text>
+          ) : null}
+
+          {chatLog.length === 0 ? (
+            <Text fontSize={12} color={0x6e6e73ff}>
+              Tap "Send Ping" once connected to compare AES-256-GCM ciphertext vs plaintext live across phones.
+            </Text>
+          ) : (
+            <View layout={{ gap: 6 }}>
+              {chatLog.map((item) => (
+                <View
+                  key={item.id}
+                  style={{ background: 0x1f1f29ff, cornerRadius: 10 }}
+                  layout={{ padding: 8, gap: 2 }}
+                >
+                  <Text fontSize={11} color={item.badgeColor}>
+                    {`${item.badge} (${item.wireBytes} B)`}
+                  </Text>
+                  <Text fontSize={13} color="white">
+                    {item.text}
+                  </Text>
+                  <Text fontSize={10} color={0x8e8e93ff}>
+                    {`Wire: ${item.wireHexPreview}`}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          )}
+        </View>
+
+        {/* Live WebRTC Telemetry */}
+        <View
+          style={{ background: 0x16161dff, cornerRadius: 16 }}
+          layout={{ padding: 12, gap: 4 }}
+        >
+          <Text fontSize={14} color="white">
+            WebRTC Telemetry
+          </Text>
+          <Text fontSize={12} color={0x9e9ea7ff}>
+            {`ICE: ${peerSnapshot.iceConnectionState} • Signaling: ${peerSnapshot.signalingState}`}
+          </Text>
+          <Text fontSize={12} color={0x9e9ea7ff}>
+            {`RTT: ${stats.currentRoundTripTimeMs ?? '—'} ms • First Frame: ${firstFrameMs ?? '—'} ms • Lost: ${stats.packetsLost}`}
+          </Text>
+          <Text fontSize={12} color={0x9e9ea7ff}>
+            {`Sent: ${Math.round(stats.bytesSent / 1024)} KB • Recv: ${Math.round(stats.bytesReceived / 1024)} KB`}
+          </Text>
+        </View>
+      </ScrollViewContent>
+    </ScrollView>
+  )
+}

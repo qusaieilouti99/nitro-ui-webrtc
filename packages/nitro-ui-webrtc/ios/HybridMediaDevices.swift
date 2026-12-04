@@ -122,9 +122,10 @@ final class HybridMediaDevices: HybridMediaDevicesSpec {
           let targetFps = Int(v?.fps ?? 30)
 
           let videoSource = factory.videoSource()
+          let trackId = "video-\(UUID().uuidString)"
           let nativeVideoTrack = factory.videoTrack(
             with: videoSource,
-            trackId: "video-\(UUID().uuidString)"
+            trackId: trackId
           )
 
           #if targetEnvironment(simulator)
@@ -132,6 +133,7 @@ final class HybridMediaDevices: HybridMediaDevicesSpec {
           resultVideo = try HybridVideoTrack(
             nativeTrack: nativeVideoTrack,
             capturer: nil,
+            capturerDelegateProxy: nil,
             device: nil,
             facing: targetFacing,
             width: targetWidth,
@@ -156,7 +158,8 @@ final class HybridMediaDevices: HybridMediaDevicesSpec {
             throw RuntimeError("HARDWARE_UNAVAILABLE: No supported capture format found.")
           }
 
-          let capturer = RTCCameraVideoCapturer(delegate: videoSource)
+          let delegateProxy = ProcessingCapturerDelegate(target: videoSource, trackId: trackId)
+          let capturer = RTCCameraVideoCapturer(delegate: delegateProxy)
           capturer.startCapture(with: device, format: selection.format, fps: selection.fps) { error in
             if let error {
               promise.reject(error: RuntimeError(error.localizedDescription))
@@ -166,6 +169,7 @@ final class HybridMediaDevices: HybridMediaDevicesSpec {
               let hybridVideo = try HybridVideoTrack(
                 nativeTrack: nativeVideoTrack,
                 capturer: capturer,
+                capturerDelegateProxy: delegateProxy,
                 device: device,
                 facing: device.position == .front ? .front : .back,
                 width: selection.width,

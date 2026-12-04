@@ -11,8 +11,10 @@ import com.margelo.nitro.core.Promise
 import org.webrtc.Camera1Enumerator
 import org.webrtc.Camera2Enumerator
 import org.webrtc.CameraEnumerator
+import org.webrtc.CapturerObserver
 import org.webrtc.MediaConstraints
 import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoFrame
 import java.util.UUID
 
 class HybridMediaDevices : HybridMediaDevicesSpec() {
@@ -154,11 +156,28 @@ class HybridMediaDevices : HybridMediaDevicesSpec() {
             "NitroWebRTC-Capture",
             WebRTCEngine.eglBase.eglBaseContext
           )
+          val trackId = "video-${UUID.randomUUID()}"
           val videoSource = factory.createVideoSource(capturer.isScreencast)
-          capturer.initialize(helper, ctx, videoSource.capturerObserver)
+          val downstreamObserver = videoSource.capturerObserver
+          val processingObserver = object : CapturerObserver {
+            override fun onCapturerStarted(success: Boolean) {
+              downstreamObserver.onCapturerStarted(success)
+            }
+            override fun onCapturerStopped() {
+              downstreamObserver.onCapturerStopped()
+            }
+            override fun onFrameCaptured(frame: VideoFrame) {
+              val processed = WebRTCEngine.processCapturedFrame(trackId, frame)
+              downstreamObserver.onFrameCaptured(processed)
+              if (processed !== frame) {
+                processed.release()
+              }
+            }
+          }
+          capturer.initialize(helper, ctx, processingObserver)
           capturer.startCapture(targetWidth, targetHeight, targetFps)
 
-          val nativeVideo = factory.createVideoTrack("video-${UUID.randomUUID()}", videoSource)
+          val nativeVideo = factory.createVideoTrack(trackId, videoSource)
           val resolvedFacing = if (enumerator.isFrontFacing(deviceName)) CameraFacing.FRONT else CameraFacing.BACK
           videoTrack = HybridVideoTrack(
             nativeVideoTrack = nativeVideo,
