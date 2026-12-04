@@ -1,6 +1,9 @@
-name: Publish npm Packages
+name: Release & Publish
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       version:
@@ -11,7 +14,7 @@ on:
         required: true
         default: 'latest'
       dry_run:
-        description: 'Run verification and bun publish --dry-run without publishing'
+        description: 'Run verification and bun publish --dry-run without publishing or creating a GitHub Release'
         type: boolean
         required: false
         default: true
@@ -21,18 +24,56 @@ permissions:
   id-token: write
 
 jobs:
-  publish:
+  release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+
+      - name: Resolve release parameters
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+            DRY_RUN="false"
+            if echo "$VERSION" | grep -q "-"; then
+              DIST_TAG="next"
+              PRERELEASE="true"
+            else
+              DIST_TAG="latest"
+              PRERELEASE="false"
+            fi
+          else
+            VERSION="${{ inputs.version }}"
+            TAG="v${VERSION}"
+            DIST_TAG="${{ inputs.dist_tag }}"
+            DRY_RUN="${{ inputs.dry_run }}"
+            if echo "$VERSION" | grep -q "-"; then
+              PRERELEASE="true"
+            else
+              PRERELEASE="false"
+            fi
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "dist_tag=$DIST_TAG" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
       - run: bun install --frozen-lockfile
       - run: bun run specs
       - run: bun run typecheck
       - run: bun run test
-      - name: Stamp version across workspace packages
+
+      - name: Stamp version across all 5 packages
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           bun -e '
             const fs = require("fs");
@@ -50,14 +91,13 @@ jobs:
               fs.writeFileSync(file, JSON.stringify(json, null, 2) + "\n");
             }
           '
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-      - name: Publish packages in dependency order
+
+      - name: Publish packages to npm in dependency order
         env:
           NPM_CONFIG_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          FLAGS="--access public --tag ${{ inputs.dist_tag }}"
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
+          FLAGS="--access public --tag ${{ steps.meta.outputs.dist_tag }}"
+          if [ "${{ steps.meta.outputs.dry_run }}" = "true" ]; then
             FLAGS="$FLAGS --dry-run"
           fi
           for dir in \
@@ -69,3 +109,22 @@ jobs:
             echo "Publishing $dir ($FLAGS)..."
             (cd "$dir" && bun publish $FLAGS)
           done
+
+      - name: Create GitHub Release with categorized changelog & contributor credits
+        if: steps.meta.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          EXTRA_FLAGS=""
+          if [ "${{ steps.meta.outputs.prerelease }}" = "true" ]; then
+            EXTRA_FLAGS="--prerelease"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists."
+          else
+            gh release create "$TAG" \
+              --title "nitro-ui-webrtc $TAG" \
+              --generate-notes \
+              $EXTRA_FLAGS
+          fi

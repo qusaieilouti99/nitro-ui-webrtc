@@ -83,30 +83,109 @@ WebRTCEngine.setAudioProcessor("*") { pcm16Bytes, sampleRate, channels ->
 
 ---
 
-## 3. Custom End-to-End Encryption (MLS, Signal Protocol, BoringSSL, libsodium)
+## 3. Custom End-to-End Encryption (Signal Protocol, MLS, BoringSSL, libsodium, Rust)
 
-`nitro-ui-webrtc` exposes an ABI-stable pure-C vtable in [`NitroFrameCryptorBridge.h`](../packages/nitro-ui-webrtc-e2ee/cpp/include/NitroWebRTCE2EE/NitroFrameCryptorBridge.h) so custom C/C++/Rust E2EE plugins can plug straight into Chromium's `webrtc::FrameEncryptorInterface` and `FrameDecryptorInterface` with **zero Chromium header dependencies**:
+### Which language do you write a custom Frame Encryptor in?
 
-```c
-#include <NitroWebRTCE2EE/NitroFrameCryptorBridge.h>
+- **Recommended: C, C++, or Rust (with `extern "C"` FFI)** exposed through a tiny Nitro v1 C++ `HybridObject` (`@iOS({ language: 'c++' }) @Android({ language: 'c++' })`). You write it **once** and it runs natively on both iOS and Android. Signal Protocol (`libsignal`), MLS (`openmls`), `libsodium`, BoringSSL, and OpenSSL are all C/C++/Rust libraries.
+- **Also possible: Swift (`@convention(c)`) or Kotlin (JNI)** if you need OS-native keystores (Apple CryptoKit / Android Keystore) behind the same 4-function-pointer pure-C bridge.
+- **Why NOT JavaScript / TypeScript?** In NitroUI, JS executes synchronously on the **Main (UI) thread**, while WebRTC media packets arrive 30 to 100 times per second on Chromium's C++ RTP worker thread. Calling JS per video/audio packet would block UI rendering and cause frame drops.
 
-static NitroFrameCryptorBridge myBridge = {
-  .magic = NITRO_FRAME_CRYPTOR_BRIDGE_MAGIC, // 0x4E574331 ('NWC1')
-  .version = NITRO_FRAME_CRYPTOR_BRIDGE_VERSION,
-  .context = myCryptoContext,
-  .encrypt = myEncryptFn,
-  .decrypt = myDecryptFn,
-  .maxCiphertextByteSize = myMaxCiphertextFn,
-  .maxPlaintextByteSize = myMaxPlaintextFn,
+### Why you NEVER have to recompile Chromium to build a custom E2EE plugin
+
+Normally, attaching a custom `webrtc::FrameEncryptorInterface` or `webrtc::FrameDecryptorInterface` in WebRTC forces every plugin author to compile against Chromium's multi-gigabyte C++ header tree and match the exact Chromium milestone ABI.
+
+`nitro-ui-webrtc` solves this once at the engine layer:
+1. Our precompiled upstream Chromium binaries (built in [`engine/`](../engine/README.md)) include a tiny 60-line adapter on `RTCRtpSender` / `RTCRtpReceiver` that recognizes an **ABI-stable pure-C struct** (`NitroFrameCryptorBridge`, magic `0x4E574331` / `'NWC1'`).
+2. Plugin authors **never compile Chromium and never include a single Chromium header**.
+3. You only copy the 35-line pure-C header [`NitroFrameCryptorBridge.h`](../packages/nitro-ui-webrtc-e2ee/cpp/include/NitroWebRTCE2EE/NitroFrameCryptorBridge.h), fill in 4 C function pointers backed by Signal Protocol (`libsignal`), MLS (`openmls`), `libsodium`, BoringSSL, or a hardware enclave, and pass its `Int64` address into `RtpSender.setNativeFrameEncryptor(...)` / `RtpReceiver.setNativeFrameDecryptor(...)`.
+
+### Step 1: Implement the Pure-C Bridge in Your Nitro Plugin (C / C++ / Rust FFI)
+
+```cpp
+#include <cstdint>
+#include <cstring>
+
+// Pure-C ABI-stable contract (zero Chromium headers required)
+static constexpr uint32_t NITRO_FRAME_CRYPTOR_BRIDGE_MAGIC = 0x4E574331u; // 'NWC1'
+static constexpr uint32_t NITRO_FRAME_CRYPTOR_BRIDGE_VERSION = 1u;
+
+struct NitroFrameCryptorBridge {
+  uint32_t magic;
+  uint32_t version;
+  void* context;
+  int (*encrypt)(void* ctx, int mediaType, uint32_t ssrc,
+                 const uint8_t* inData, size_t inSize,
+                 uint8_t* outData, size_t outCapacity, size_t* outWritten);
+  int (*decrypt)(void* ctx, int mediaType, uint32_t ssrc,
+                 const uint8_t* inData, size_t inSize,
+                 uint8_t* outData, size_t outCapacity, size_t* outWritten);
+  size_t (*maxCiphertextByteSize)(void* ctx, size_t plaintextSize);
+  size_t (*maxPlaintextByteSize)(void* ctx, size_t ciphertextSize);
+};
+
+// Example: wrap Signal Protocol, MLS, or libsodium inside your own Nitro HybridObject
+class HybridSignalFrameCryptor : public HybridSignalFrameCryptorSpec {
+public:
+  HybridSignalFrameCryptor() {
+    _bridge.magic = NITRO_FRAME_CRYPTOR_BRIDGE_MAGIC;
+    _bridge.version = NITRO_FRAME_CRYPTOR_BRIDGE_VERSION;
+    _bridge.context = this;
+    _bridge.encrypt = [](void* ctx, int mediaType, uint32_t ssrc,
+                         const uint8_t* inData, size_t inSize,
+                         uint8_t* outData, size_t outCapacity, size_t* outWritten) -> int {
+      auto* self = static_cast<HybridSignalFrameCryptor*>(ctx);
+      // Runs on Chromium's RTP packetizer thread (never NitroUI's UI thread).
+      // Return 0 on success and write encrypted length to *outWritten.
+      return self->encryptWithSignal(inData, inSize, outData, outCapacity, outWritten);
+    };
+    _bridge.decrypt = [](void* ctx, int mediaType, uint32_t ssrc,
+                         const uint8_t* inData, size_t inSize,
+                         uint8_t* outData, size_t outCapacity, size_t* outWritten) -> int {
+      auto* self = static_cast<HybridSignalFrameCryptor*>(ctx);
+      // Runs on Chromium's RTP receiver thread before codec decoding.
+      // Return 0 on success; any non-zero code drops the unauthenticated frame.
+      return self->decryptWithSignal(inData, inSize, outData, outCapacity, outWritten);
+    };
+    _bridge.maxCiphertextByteSize = [](void*, size_t plainSize) { return plainSize + 64; };
+    _bridge.maxPlaintextByteSize = [](void*, size_t cipherSize) { return cipherSize; };
+  }
+
+  int64_t getNativeEncryptorHandle() override { return reinterpret_cast<int64_t>(&_bridge); }
+  int64_t getNativeDecryptorHandle() override { return reinterpret_cast<int64_t>(&_bridge); }
+
+private:
+  NitroFrameCryptorBridge _bridge{};
 };
 ```
 
-Expose `&myBridge` as a Nitro `Int64` handle from your plugin and attach it in TypeScript:
+### Step 2: Attach Your Custom Cryptor to Any `PeerConnection`
 
 ```ts
-rtpSender.setNativeFrameEncryptor(myPlugin.getEncryptorHandle())
-rtpReceiver.setNativeFrameDecryptor(myPlugin.getDecryptorHandle())
+import { PeerConnection } from 'nitro-ui-webrtc'
+import { SignalFrameCryptor } from 'my-signal-webrtc-plugin'
+
+const pc = new PeerConnection({ iceServers: [{ urls: ['stun:stun.l.google.com:19302'] }] })
+const signalCryptor = new SignalFrameCryptor(sessionSecret)
+
+// Outbound track encryption (runs post-encode, pre-SRTP)
+const sender = pc.addTrack(videoTrack, ['local'])
+if (sender.supportsNativeFrameEncryption) {
+  sender.setNativeFrameEncryptor(signalCryptor.getNativeEncryptorHandle())
+}
+
+// Inbound track decryption (runs post-SRTP, pre-decode)
+pc.addOnTrackListener((event) => {
+  if (event.receiver.supportsNativeFrameDecryption) {
+    event.receiver.setNativeFrameDecryptor(signalCryptor.getNativeDecryptorHandle())
+  }
+})
+
+// Important: always detach with 0n before destroying your cryptor instance
+sender.setNativeFrameEncryptor(0n)
 ```
+
+> **Note:** Keep a strong JavaScript reference to your `HybridObject` cryptor for as long as it is attached, and call `setNativeFrameEncryptor(0n)` / `setNativeFrameDecryptor(0n)` before closing the `PeerConnection`. See `packages/nitro-ui-webrtc-e2ee/src/MediaFrameCryptor.ts` for a reference `WeakMap`-backed attachment helper.
 
 ---
 

@@ -5,7 +5,7 @@ internal import WebRTC
 /// off-main-thread queues, and live resource counters for diagnostics.
 final class WebRTCEngine {
   static let shared = WebRTCEngine()
-  static let chromiumMilestone = "M158"
+  static let chromiumMilestone = "M150"
 
   let signalingQueue = DispatchQueue(label: "com.nitroui.webrtc.signaling", qos: .userInitiated)
   let captureQueue = DispatchQueue(label: "com.nitroui.webrtc.capture", qos: .userInitiated)

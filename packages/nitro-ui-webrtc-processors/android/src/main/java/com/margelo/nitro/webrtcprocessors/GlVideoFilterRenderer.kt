@@ -10,15 +10,22 @@ import org.webrtc.RendererCommon
 import org.webrtc.TextureBufferImpl
 import org.webrtc.VideoFrame
 import java.nio.FloatBuffer
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Hardware-accelerated OpenGL ES 2.0 video filter renderer running directly on WebRTC's
- * `SurfaceTextureHelper` EGL thread. Uses a 3-slot FBO ring pool to eliminate CPU pixel copies
- * while preventing encoder/renderer texture contention.
+ * `SurfaceTextureHelper` EGL thread. Uses a 6-slot ref-tracked FBO pool with `glFinish()`
+ * cross-context synchronization so MediaCodec and `<RTCVideoView>` never read a half-drawn
+ * or overwritten texture (eliminating Android GPU filter flicker).
  */
 internal class GlVideoFilterRenderer {
-  private val fboPool = Array(3) { GlTextureFrameBuffer(GLES20.GL_RGBA) }
-  private var poolIndex = 0
+  private class FboSlot {
+    val fbo = GlTextureFrameBuffer(GLES20.GL_RGBA)
+    val inUse = AtomicBoolean(false)
+  }
+
+  private val fboPool = Array(6) { FboSlot() }
+  private var nextHint = 0
 
   private var oesShader: GlShader? = null
   private var rgbShader: GlShader? = null
@@ -40,6 +47,18 @@ internal class GlVideoFilterRenderer {
     )
   )
 
+  private fun acquireFreeSlot(): FboSlot? {
+    for (i in fboPool.indices) {
+      val idx = (nextHint + i) % fboPool.size
+      val candidate = fboPool[idx]
+      if (candidate.inUse.compareAndSet(false, true)) {
+        nextHint = (idx + 1) % fboPool.size
+        return candidate
+      }
+    }
+    return null
+  }
+
   fun processTextureFrame(
     frame: VideoFrame,
     texBuffer: TextureBufferImpl,
@@ -52,48 +71,59 @@ internal class GlVideoFilterRenderer {
 
     val isOes = texBuffer.type == VideoFrame.TextureBuffer.Type.OES
     val shader = ensureShader(isOes) ?: return null
+    val slot = acquireFreeSlot() ?: return null
 
-    val fbo = fboPool[poolIndex]
-    poolIndex = (poolIndex + 1) % fboPool.size
-    fbo.setSize(width, height)
+    try {
+      val fbo = slot.fbo
+      fbo.setSize(width, height)
 
-    val prevFbo = IntArray(1)
-    GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
+      val prevFbo = IntArray(1)
+      GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
 
-    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo.frameBufferId)
-    GLES20.glViewport(0, 0, width, height)
+      GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo.frameBufferId)
+      GLES20.glViewport(0, 0, width, height)
+      GLES20.glDisable(GLES20.GL_BLEND)
+      GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
 
-    shader.useProgram()
-    val texMatrix = RendererCommon.convertMatrixFromAndroidGraphicsMatrix(texBuffer.transformMatrix)
-    GLES20.glUniformMatrix4fv(shader.getUniformLocation("uTexMatrix"), 1, false, texMatrix, 0)
-    GLES20.glUniform1i(shader.getUniformLocation("uFilterMode"), filter.value)
-    GLES20.glUniform1f(shader.getUniformLocation("uIntensity"), intensity.toFloat())
-    GLES20.glUniform2f(shader.getUniformLocation("uTexelSize"), 1f / width.toFloat(), 1f / height.toFloat())
-    GLES20.glUniform1i(shader.getUniformLocation("uTex"), 0)
+      shader.useProgram()
+      val texMatrix = RendererCommon.convertMatrixFromAndroidGraphicsMatrix(texBuffer.transformMatrix)
+      GLES20.glUniformMatrix4fv(shader.getUniformLocation("uTexMatrix"), 1, false, texMatrix, 0)
+      GLES20.glUniform1i(shader.getUniformLocation("uFilterMode"), filter.value)
+      GLES20.glUniform1f(shader.getUniformLocation("uIntensity"), intensity.toFloat())
+      GLES20.glUniform2f(shader.getUniformLocation("uTexelSize"), 1f / width.toFloat(), 1f / height.toFloat())
+      GLES20.glUniform1i(shader.getUniformLocation("uTex"), 0)
 
-    shader.setVertexAttribArray("aPos", 2, fullRectVerts)
-    shader.setVertexAttribArray("aTex", 2, fullRectTex)
+      shader.setVertexAttribArray("aPos", 2, fullRectVerts)
+      shader.setVertexAttribArray("aTex", 2, fullRectTex)
 
-    GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-    val texTarget = if (isOes) GLES11Ext.GL_TEXTURE_EXTERNAL_OES else GLES20.GL_TEXTURE_2D
-    GLES20.glBindTexture(texTarget, texBuffer.textureId)
+      GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+      val texTarget = if (isOes) GLES11Ext.GL_TEXTURE_EXTERNAL_OES else GLES20.GL_TEXTURE_2D
+      GLES20.glBindTexture(texTarget, texBuffer.textureId)
 
-    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+      GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-    GLES20.glBindTexture(texTarget, 0)
-    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo[0])
+      GLES20.glBindTexture(texTarget, 0)
+      GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo[0])
 
-    val outBuffer = TextureBufferImpl(
-      width,
-      height,
-      VideoFrame.TextureBuffer.Type.RGB,
-      fbo.textureId,
-      Matrix(),
-      texBuffer.toI420Handler,
-      texBuffer.yuvConverter,
-      null
-    )
-    return VideoFrame(outBuffer, frame.rotation, frame.timestampNs)
+      // Ensure GPU writes to the FBO texture complete before MediaCodec / EglRenderer sample it
+      // on shared EGL contexts.
+      GLES20.glFinish()
+
+      val outBuffer = TextureBufferImpl(
+        width,
+        height,
+        VideoFrame.TextureBuffer.Type.RGB,
+        fbo.textureId,
+        Matrix(),
+        texBuffer.toI420Handler,
+        texBuffer.yuvConverter,
+        Runnable { slot.inUse.set(false) }
+      )
+      return VideoFrame(outBuffer, frame.rotation, frame.timestampNs)
+    } catch (err: Throwable) {
+      slot.inUse.set(false)
+      throw err
+    }
   }
 
   private fun ensureShader(isOes: Boolean): GlShader? {
@@ -163,21 +193,21 @@ internal class GlVideoFilterRenderer {
             );
             gl_FragColor = vec4(mix(c.rgb, clamp(sep, 0.0, 1.0), uIntensity), 1.0);
           } else if (uFilterMode == 4) {
-            // Pixelate
-            vec2 block = uTexelSize * max(6.0, uIntensity * 26.0);
-            vec2 pUv = floor(vUv / block) * block + block * 0.5;
+            // Pixelate mosaic
+            float block = max(4.0, 8.0 + uIntensity * 28.0);
+            vec2 grid = uTexelSize * block;
+            vec2 pUv = (floor(vUv / grid) + 0.5) * grid;
             gl_FragColor = vec4(texture2D(uTex, pUv).rgb, 1.0);
           } else if (uFilterMode == 5) {
-            // Vivid (saturation + contrast)
+            // Vivid saturation boost
             float luma = dot(c.rgb, vec3(0.299, 0.587, 0.114));
-            vec3 sat = mix(vec3(luma), c.rgb, 1.0 + uIntensity * 0.9);
-            vec3 outRgb = (sat - 0.5) * (1.0 + uIntensity * 0.25) + 0.5;
-            gl_FragColor = vec4(clamp(outRgb, 0.0, 1.0), 1.0);
+            vec3 sat = mix(vec3(luma), c.rgb, 1.0 + uIntensity * 1.15);
+            gl_FragColor = vec4(clamp(sat, 0.0, 1.0), 1.0);
           } else if (uFilterMode == 6) {
-            // Invert
-            gl_FragColor = vec4(1.0 - c.rgb, 1.0);
+            // Invert colors
+            gl_FragColor = vec4(mix(c.rgb, 1.0 - c.rgb, uIntensity), 1.0);
           } else {
-            gl_FragColor = c;
+            gl_FragColor = vec4(c.rgb, 1.0);
           }
         }
       """

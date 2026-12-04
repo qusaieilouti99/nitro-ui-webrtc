@@ -182,7 +182,17 @@ ArrayBuffer HybridFrameCryptor::encryptFrame(const ArrayBuffer& plaintext, doubl
   if (!material) {
     throw std::runtime_error("No E2EE key set for participant '" + _participantId + "'.");
   }
-  const uint64_t ctr = static_cast<uint64_t>(frameCounter < 0 ? 0 : frameCounter);
+  // Never reuse an AES-256-GCM nonce on the same FrameCryptor instance even if a caller
+  // mixes manual encryptFrame() calls with native RTP encryptRawPacket() calls.
+  uint64_t requested = static_cast<uint64_t>(frameCounter < 0 ? 0 : frameCounter);
+  uint64_t ctr = _mediaFrameCounter.load();
+  while (true) {
+    uint64_t next = (requested > ctr ? requested : ctr + 1);
+    if (_mediaFrameCounter.compare_exchange_weak(ctr, next)) {
+      ctr = next;
+      break;
+    }
+  }
   auto packet = crypto::sframeEncrypt(
       *material,
       idx,

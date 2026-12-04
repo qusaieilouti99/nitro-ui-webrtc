@@ -1,53 +1,34 @@
-import { Platform } from 'nitro-ui-core'
-import { createBottomTabNavigator, NavigationContainer } from 'nitro-ui-navigation'
+import { createStackNavigator, NavigationContainer } from 'nitro-ui-navigation'
 import { Appearance } from 'nitro-ui-renderer'
-import diagnosticsIcon from './assets/icons/diagnostics.svg'
-import shieldLabIcon from './assets/icons/shield-lab.svg'
-import videoCallIcon from './assets/icons/video-call.svg'
-import { AudioDiagnosticsScreen } from './screens/AudioDiagnosticsScreen'
-import { CallHubScreen } from './screens/CallHubScreen'
-import { LabsScreen } from './screens/LabsScreen'
+import { CallScreen } from './screens/CallScreen'
+import { HomeScreen } from './screens/HomeScreen'
+import { MessagesScreen } from './screens/MessagesScreen'
+import { ScreenShareScreen } from './screens/ScreenShareScreen'
 
-// Editorial nitro-ui.com light theme across tab bar, inputs, and keyboard.
+// The app is drawn on NitroUI's paper palette, so native bars and keyboards stay light.
 Appearance.setColorScheme('light')
 
-const Tab = createBottomTabNavigator()
+export type DemoRoutes = {
+  Home: undefined
+  Call: undefined
+  Messages: undefined
+  ScreenShare: undefined
+}
+
+const Stack = createStackNavigator<DemoRoutes>()
+
+// Render a custom paper-colored back row inside each screen so Android never draws a white toolbar.
+const hiddenHeader = { headerShown: false }
 
 export function App() {
   return (
     <NavigationContainer>
-      <Tab.Navigator>
-        <Tab.Screen
-          name="Live Call"
-          component={CallHubScreen}
-          options={{
-            tabBarIcon: Platform.select({
-              ios: { sfSymbol: 'video.fill' },
-              android: videoCallIcon,
-            }),
-          }}
-        />
-        <Tab.Screen
-          name="Labs"
-          component={LabsScreen}
-          options={{
-            tabBarIcon: Platform.select({
-              ios: { sfSymbol: 'lock.shield.fill' },
-              android: shieldLabIcon,
-            }),
-          }}
-        />
-        <Tab.Screen
-          name="Diagnostics"
-          component={AudioDiagnosticsScreen}
-          options={{
-            tabBarIcon: Platform.select({
-              ios: { sfSymbol: 'waveform.path.ecg' },
-              android: diagnosticsIcon,
-            }),
-          }}
-        />
-      </Tab.Navigator>
+      <Stack.Navigator>
+        <Stack.Screen name="Home" component={HomeScreen} options={hiddenHeader} />
+        <Stack.Screen name="Call" component={CallScreen} options={hiddenHeader} />
+        <Stack.Screen name="Messages" component={MessagesScreen} options={hiddenHeader} />
+        <Stack.Screen name="ScreenShare" component={ScreenShareScreen} options={hiddenHeader} />
+      </Stack.Navigator>
     </NavigationContainer>
   )
 }

@@ -2,9 +2,13 @@
   "name": "nitro-ui-webrtc-view",
   "version": "0.1.0",
   "description": "Hardware-accelerated native NitroUI video renderer (<RTCVideoView />) for nitro-ui-webrtc",
+  "author": "Qusai Eilouti",
   "license": "MIT",
   "type": "module",
-  "homepage": "https://github.com/qusaieilouti99/nitro-ui-webrtc#readme",
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://github.com/qusaieilouti99/nitro-ui-webrtc/tree/main/packages/nitro-ui-webrtc-view#readme",
   "bugs": {
     "url": "https://github.com/qusaieilouti99/nitro-ui-webrtc/issues"
   },

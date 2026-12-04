@@ -10,25 +10,35 @@ Compiled once from a single zero-dependency C++20 codebase for both iOS and Andr
 
 ---
 
-## How It Works (One `FrameCryptor`, Two Integration Paths)
+## How It Works (Key Separation & Two Integration Paths)
 
-You create **one** `KeyProvider` and **one** `FrameCryptor` per participant/room:
+Following RFC 9605 (SFrame) and NIST AES-256-GCM rules, **never reuse the same key + counter across two independent senders or streams**. Use either a distinct `keyIndex` or a distinct `KeyProvider` `ratchetSalt` per direction and purpose (for example, one `KeyProvider` salt for DataChannels and another for outbound/inbound media):
 
 ```ts
 import { FrameCryptor, KeyProvider } from 'nitro-ui-webrtc-e2ee'
 
-const keys = new KeyProvider({
+// Separate salts guarantee domain-separated AES-256-GCM keys from the same 32-byte room secret
+const chatKeys = new KeyProvider({
   sharedKeyMode: true,
   ratchetWindowSize: 16,
-  ratchetSalt: 'my-room-domain-salt',
+  ratchetSalt: 'my-room-chat-v1',
 })
-// 32-byte shared secret derived from your room key exchange (MLS, Signal, server-blind E2EE)
-keys.setSharedKey(roomKey32Bytes, 0)
+chatKeys.setSharedKey(roomKey32Bytes, 0)
 
-const cryptor = new FrameCryptor('room-1', keys)
+const mediaKeys = new KeyProvider({
+  sharedKeyMode: false, // per-participant keys: caller and callee never share a nonce space
+  ratchetWindowSize: 16,
+  ratchetSalt: 'my-room-media-v1',
+})
+mediaKeys.setKey('local-user', localSenderKey32Bytes, 0)
+mediaKeys.setKey('remote-user', remoteSenderKey32Bytes, 0)
+
+const chatCryptor = new FrameCryptor('room-1', chatKeys)
+const outboundMediaCryptor = new FrameCryptor('local-user', mediaKeys)
+const inboundMediaCryptor = new FrameCryptor('remote-user', mediaKeys)
 ```
 
-That **same** `FrameCryptor` instance can protect **DataChannels**, **RTP audio/video media**, or **both**:
+With that setup, `FrameCryptor` can protect **DataChannels**, **RTP audio/video media**, or **both**:
 
 | Mode | API | Where It Runs | Stock Chromium Binaries | Custom E2EE Chromium (`engine/`) |
 |---|---|---|---|---|

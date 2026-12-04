@@ -1,10 +1,14 @@
 {
   "name": "nitro-ui-webrtc-screen",
   "version": "0.1.0",
-  "description": "Native screen sharing (iOS ReplayKit + Android MediaProjection) for nitro-ui-webrtc",
+  "description": "Native screen sharing (iOS ReplayKit + Android 14+ MediaProjection) for nitro-ui-webrtc",
+  "author": "Qusai Eilouti",
   "license": "MIT",
   "type": "module",
-  "homepage": "https://github.com/qusaieilouti99/nitro-ui-webrtc#readme",
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://github.com/qusaieilouti99/nitro-ui-webrtc/tree/main/packages/nitro-ui-webrtc-screen#readme",
   "bugs": {
     "url": "https://github.com/qusaieilouti99/nitro-ui-webrtc/issues"
   },
@@ -19,6 +23,7 @@
     "src",
     "ios",
     "android",
+    "templates",
     "nitrogen/generated",
     "Package.swift",
     "nitro.json",

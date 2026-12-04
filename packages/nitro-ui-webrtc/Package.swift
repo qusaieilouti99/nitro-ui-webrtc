@@ -25,8 +25,8 @@ let package = Package(
   ],
   dependencies: [
     .package(path: "../nitro-core"),
-    // Pure upstream Chromium WebRTC M158 XCFramework (replaceable with our own nitro-ui-webrtc engine release).
-    .package(url: "https://github.com/stasel/WebRTC.git", exact: "158.0.0"),
+    // Pure upstream Chromium WebRTC M150 XCFramework with ABI-stable NitroFrameCryptorBridge E2EE hooks.
+    .package(url: "https://github.com/qusaieilouti99/nitro-ui-webrtc.git", exact: "150.7871.1"),
   ],
   targets: [
     .target(
@@ -47,7 +47,7 @@ let package = Package(
       name: name,
       dependencies: [
         .target(name: "\(name)AppleCxx"),
-        .product(name: "WebRTC", package: "WebRTC"),
+        .product(name: "WebRTC", package: "nitro-ui-webrtc"),
       ] + nitroDependencies,
       path: ".",
       exclude: excludes(in: ".", keeping: swiftSources),

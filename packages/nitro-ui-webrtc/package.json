@@ -1,10 +1,14 @@
 {
   "name": "nitro-ui-webrtc",
   "version": "0.1.0",
-  "description": "High-performance, Chromium-synced WebRTC for NitroUI powered by Nitro v1",
+  "description": "High-performance, upstream Chromium WebRTC core for NitroUI powered by Nitro v1",
+  "author": "Qusai Eilouti",
   "license": "MIT",
   "type": "module",
-  "homepage": "https://github.com/qusaieilouti99/nitro-ui-webrtc#readme",
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://github.com/qusaieilouti99/nitro-ui-webrtc/tree/main/packages/nitro-ui-webrtc#readme",
   "bugs": {
     "url": "https://github.com/qusaieilouti99/nitro-ui-webrtc/issues"
   },

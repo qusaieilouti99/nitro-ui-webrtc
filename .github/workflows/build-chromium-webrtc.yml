@@ -4,20 +4,25 @@ on:
   workflow_dispatch:
     inputs:
       chromium_milestone:
-        description: 'Chromium milestone label (e.g. M158)'
+        description: 'Chromium milestone label (e.g. M150)'
         required: true
-        default: 'M158'
+        default: 'M150'
       chromium_branch:
         description: 'Upstream WebRTC branch head (e.g. branch-heads/7871)'
         required: true
         default: 'branch-heads/7871'
+      build_ios:
+        description: 'Build iOS WebRTC.xcframework'
+        type: boolean
+        required: false
+        default: true
       build_android:
-        description: 'Also build Android libwebrtc.aar'
+        description: 'Build Android libwebrtc.aar (with NitroFrameCryptorBridge hooks)'
         type: boolean
         required: false
         default: false
       publish_release:
-        description: 'Publish XCFramework + SHA-256 to a GitHub Release'
+        description: 'Publish binaries + SHA-256 to a GitHub Release'
         type: boolean
         required: false
         default: true
@@ -27,6 +32,7 @@ permissions:
 
 jobs:
   build-ios:
+    if: inputs.build_ios == true
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -38,31 +44,30 @@ jobs:
         with:
           name: WebRTC-iOS-${{ inputs.chromium_milestone }}
           path: artifacts/ios/WebRTC.xcframework.zip*
-      - name: Publish GitHub Release with SwiftPM checksum
+      - name: Publish iOS XCFramework to GitHub Release
         if: inputs.publish_release == true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="webrtc-${{ inputs.chromium_milestone }}-e2ee"
           CHECKSUM=$(awk '{print $1}' artifacts/ios/WebRTC.xcframework.zip.sha256)
-          NOTES=$(cat <<EOF
-          Pure upstream Chromium WebRTC **${{ inputs.chromium_milestone }}** (\`${{ inputs.chromium_branch }}\`) built with \`nitro-ui-webrtc\`'s ABI-stable iOS \`sdk/objc\` FrameCryptor hooks (\`NitroFrameCryptorBridge\` + \`webrtc::FrameEncryptorInterface\` / \`FrameDecryptorInterface\`).
-
-          ### SwiftPM Binary Target
-          \`\`\`swift
-          .binaryTarget(
-            name: "WebRTC",
-            url: "https://github.com/${{ github.repository }}/releases/download/${TAG}/WebRTC.xcframework.zip",
-            checksum: "${CHECKSUM}"
-          )
-          \`\`\`
-          EOF
-          )
+          {
+            echo "Pure upstream Chromium WebRTC **${{ inputs.chromium_milestone }}** (\`${{ inputs.chromium_branch }}\`) built with ABI-stable FrameCryptor hooks (\`NitroFrameCryptorBridge\` magic \`0x4E574331\` + \`webrtc::FrameEncryptorInterface\` / \`FrameDecryptorInterface\`)."
+            echo ""
+            echo "### SwiftPM Binary Target"
+            echo '```swift'
+            echo '.binaryTarget('
+            echo '  name: "WebRTC",'
+            echo "  url: \"https://github.com/${{ github.repository }}/releases/download/${TAG}/WebRTC.xcframework.zip\","
+            echo "  checksum: \"${CHECKSUM}\""
+            echo ')'
+            echo '```'
+          } > release-notes.md
           gh release create "$TAG" \
             artifacts/ios/WebRTC.xcframework.zip \
             artifacts/ios/WebRTC.xcframework.zip.sha256 \
-            --title "Chromium WebRTC ${{ inputs.chromium_milestone }} (iOS E2EE Hooks)" \
-            --notes "$NOTES" || \
+            --title "Chromium WebRTC ${{ inputs.chromium_milestone }} (iOS & Android E2EE Hooks)" \
+            --notes-file release-notes.md || \
           gh release upload "$TAG" \
             artifacts/ios/WebRTC.xcframework.zip \
             artifacts/ios/WebRTC.xcframework.zip.sha256 \
@@ -77,11 +82,26 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
           df -h
-      - name: Build pure upstream Chromium libwebrtc.aar
+      - name: Build pure upstream Chromium libwebrtc.aar (with ABI-stable E2EE hooks)
         run: |
-          chmod +x engine/scripts/build-android.sh
-          ./engine/scripts/build-android.sh "${{ inputs.chromium_branch }}" "$PWD/artifacts/android"
+          chmod +x engine/scripts/build-android.sh engine/patches/apply-android-frame-cryptor-hooks.py
+          APPLY_E2EE_HOOKS=1 ./engine/scripts/build-android.sh "${{ inputs.chromium_branch }}" "$PWD/artifacts/android"
       - uses: actions/upload-artifact@v4
         with:
           name: WebRTC-Android-${{ inputs.chromium_milestone }}
           path: artifacts/android/libwebrtc.aar*
+      - name: Publish Android AAR to GitHub Release
+        if: inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="webrtc-${{ inputs.chromium_milestone }}-e2ee"
+          gh release upload "$TAG" \
+            artifacts/android/libwebrtc.aar \
+            artifacts/android/libwebrtc.aar.sha256 \
+            --clobber || \
+          gh release create "$TAG" \
+            artifacts/android/libwebrtc.aar \
+            artifacts/android/libwebrtc.aar.sha256 \
+            --title "Chromium WebRTC ${{ inputs.chromium_milestone }} (iOS & Android E2EE Hooks)" \
+            --notes "Pure upstream Chromium WebRTC **${{ inputs.chromium_milestone }}** (\`${{ inputs.chromium_branch }}\`) built with ABI-stable FrameCryptor hooks (\`NitroFrameCryptorBridge\`)."
