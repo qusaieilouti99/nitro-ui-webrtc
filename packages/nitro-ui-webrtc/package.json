@@ -1,6 +1,6 @@
 {
   "name": "nitro-ui-webrtc",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "High-performance, upstream Chromium WebRTC core for NitroUI powered by Nitro v1",
   "author": "Qusai Eilouti",
   "license": "MIT",

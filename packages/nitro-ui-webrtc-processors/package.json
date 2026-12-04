@@ -1,6 +1,6 @@
 {
   "name": "nitro-ui-webrtc-processors",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Pre-encode Metal (iOS) and OpenGL ES 2.0 (Android) GPU video processors for nitro-ui-webrtc",
   "author": "Qusai Eilouti",
   "license": "MIT",

@@ -2,7 +2,7 @@
 
 All notable changes to `nitro-ui-webrtc` and its companion packages are documented here.
 
-## [Unreleased]
+## [1.0.0] - 2026-12-05
 
 ### Added
 - **`nitro-ui-webrtc` (Headless Core):**

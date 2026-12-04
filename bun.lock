@@ -34,7 +34,7 @@
     },
     "packages/nitro-ui-webrtc": {
       "name": "nitro-ui-webrtc",
-      "version": "0.1.0",
+      "version": "1.0.0",
       "dependencies": {
         "nitro-core": "catalog:",
         "nitro-ui-webrtc-view": "workspace:*",
@@ -48,7 +48,7 @@
     },
     "packages/nitro-ui-webrtc-e2ee": {
       "name": "nitro-ui-webrtc-e2ee",
-      "version": "0.1.0",
+      "version": "1.0.0",
       "dependencies": {
         "nitro-core": "catalog:",
       },
@@ -59,7 +59,7 @@
     },
     "packages/nitro-ui-webrtc-processors": {
       "name": "nitro-ui-webrtc-processors",
-      "version": "0.1.0",
+      "version": "1.0.0",
       "dependencies": {
         "nitro-core": "catalog:",
       },
@@ -70,7 +70,7 @@
     },
     "packages/nitro-ui-webrtc-screen": {
       "name": "nitro-ui-webrtc-screen",
-      "version": "0.1.0",
+      "version": "1.0.0",
       "dependencies": {
         "nitro-core": "catalog:",
       },
@@ -81,7 +81,7 @@
     },
     "packages/nitro-ui-webrtc-view": {
       "name": "nitro-ui-webrtc-view",
-      "version": "0.1.0",
+      "version": "1.0.0",
       "dependencies": {
         "nitro-core": "catalog:",
         "nitro-ui-renderer": "catalog:",
