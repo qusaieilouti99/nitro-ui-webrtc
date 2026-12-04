@@ -1,13 +1,21 @@
 import java.security.MessageDigest
+import java.util.zip.ZipFile
 
 // Pure upstream Chromium WebRTC M150 AAR with ABI-stable NitroFrameCryptorBridge E2EE hooks.
-// Downloaded once into Gradle's user cache and verified by SHA-256 (works under FAIL_ON_PROJECT_REPOS).
+// Downloaded once into Gradle's user cache, verified by SHA-256, and unpacked into
+// classes.jar + jniLibs so Android Gradle Plugin builds both :app APKs and :runtime AARs
+// cleanly under FAIL_ON_PROJECT_REPOS without triggering AGP's `hasLocalAarDeps` error.
 def nitroWebRtcVersion = "M150-e2ee"
 def nitroWebRtcUrl = "https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/download/webrtc-${nitroWebRtcVersion}/libwebrtc.aar"
 def nitroWebRtcSha256 = "76dd55c99095f6f5e8a89ac0502a2a7903437fa02d4c35e188df7a57d08e1e22"
+def nitroShortSha = nitroWebRtcSha256.take(12)
 
 def nitroCacheDir = new File(gradle.gradleUserHomeDir, "caches/nitro-ui-webrtc")
-def nitroWebRtcAar = new File(nitroCacheDir, "libwebrtc-${nitroWebRtcVersion}-${nitroWebRtcSha256.take(12)}.aar")
+def nitroWebRtcAar = new File(nitroCacheDir, "libwebrtc-${nitroWebRtcVersion}-${nitroShortSha}.aar")
+def nitroExtractDir = new File(nitroCacheDir, "extracted-${nitroWebRtcVersion}-${nitroShortSha}")
+def nitroClassesJar = new File(nitroExtractDir, "classes.jar")
+def nitroJniDir = new File(nitroExtractDir, "jni")
+def nitroReadyMarker = new File(nitroExtractDir, ".ready")
 
 def computeSha256 = { File file ->
   def digest = MessageDigest.getInstance("SHA-256")
@@ -31,7 +39,6 @@ if (!nitroWebRtcAar.isFile() || computeSha256(nitroWebRtcAar) != nitroWebRtcSha2
     conn.connectTimeout = 30_000
     conn.readTimeout = 120_000
     conn.connect()
-    // Follow cross-host redirects (GitHub Releases -> objects.githubusercontent.com)
     while (conn.responseCode in [301, 302, 303, 307, 308]) {
       def nextUrl = conn.getHeaderField("Location")
       conn.disconnect()
@@ -63,7 +70,41 @@ if (!nitroWebRtcAar.isFile() || computeSha256(nitroWebRtcAar) != nitroWebRtcSha2
   }
 }
 
+if (!nitroReadyMarker.isFile() || !nitroClassesJar.isFile() || !nitroJniDir.isDirectory()) {
+  def tmpExtract = new File(nitroCacheDir, "extract-tmp-${System.nanoTime()}")
+  tmpExtract.mkdirs()
+  try {
+    new ZipFile(nitroWebRtcAar).withCloseable { zip ->
+      zip.entries().each { entry ->
+        if (entry.isDirectory()) return
+        if (entry.name == "classes.jar" || entry.name.startsWith("jni/")) {
+          def outFile = new File(tmpExtract, entry.name)
+          outFile.parentFile.mkdirs()
+          zip.getInputStream(entry).withCloseable { input ->
+            outFile.withOutputStream { output -> output << input }
+          }
+        }
+      }
+    }
+    new File(tmpExtract, ".ready").text = nitroWebRtcSha256
+    if (nitroExtractDir.exists()) nitroExtractDir.deleteDir()
+    if (!tmpExtract.renameTo(nitroExtractDir)) {
+      throw new GradleException("Failed to move extracted WebRTC cache to ${nitroExtractDir}")
+    }
+  } finally {
+    if (tmpExtract.exists()) tmpExtract.deleteDir()
+  }
+}
+
+android {
+  sourceSets {
+    main {
+      jniLibs.srcDir(nitroJniDir)
+    }
+  }
+}
+
 dependencies {
-  implementation(files(nitroWebRtcAar))
+  implementation(files(nitroClassesJar))
   implementation("androidx.annotation:annotation:1.9.1")
 }
