@@ -44,11 +44,11 @@ const PANELS = [
   { value: 'encryption', label: 'Encryption' },
 ] as const
 
-/** Fixed stage height so opening the keyboard never resizes Android's TextureView and notice text stays visible above the tray. */
-const STAGE_HEIGHT = 365
-
-/** Every panel gets this much room, so the layout stays calm from tab to tab. */
+/** Every panel gets this much room, so the video keeps its exact size from tab to tab. */
 const PANEL_HEIGHT = 180
+
+/** Resting tray height reserved in normal flex flow (Tabs 34 + gap 12 + PANEL_HEIGHT 180). */
+const TRAY_REST_HEIGHT = 34 + 12 + PANEL_HEIGHT
 
 /** How long an arriving message stays over the video. */
 const CAPTION_MS = 5000
@@ -191,8 +191,9 @@ export function CallScreen() {
   }, false)
   const swap = useTap(() => setSwapped((value) => !value))
 
-  // Keep the Stage at a fixed height and float the active Messages tray above the keyboard
-  // so Android's TextureView never resizes or flickers while the keyboard animates.
+  // With adjustNothing on Android, keeping the tray's resting height reserved in normal flex
+  // flow guarantees <Stage flex={1}> fits cleanly in BOTH "This phone" and "Two phones" modes
+  // AND never resizes by even 1px when the keyboard slides open (zero video flicker).
   const composing = typing && panel === 'messages'
 
   return (
@@ -206,14 +207,14 @@ export function CallScreen() {
 
         {/* Above the video, so the keyboard never covers the field. */}
         {mode === 'room' && call.phase === 'idle' ? (
-          <View layout={{ gap: 8 }}>
+          <View layout={{ gap: 6 }}>
             <Label>Signaling server</Label>
             <Field defaultValue={serverAddress} placeholder="192.168.1.20:9090" onChange={setServerAddress} />
             <Body size={13}>Run bun run example:signaling on your computer, then join from both phones.</Body>
           </View>
         ) : null}
 
-        <Stage height={STAGE_HEIGHT}>
+        <Stage>
         <View layout={{ flex: 1 }} gestureRecognizers={dismissKeyboard}>
           <RTCVideoView
             track={showRemote ? remoteVideo : videoTrack}
@@ -344,6 +345,9 @@ export function CallScreen() {
             {notice}
           </Body>
         ) : null}
+
+        {/* Exact space reserved for the resting bottom tray so <Stage> never overlaps it */}
+        <View layout={{ height: TRAY_REST_HEIGHT }} />
       </View>
 
       <View
