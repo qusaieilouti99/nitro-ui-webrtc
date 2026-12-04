@@ -2,14 +2,128 @@
 
 #include <cstring>
 #include <stdexcept>
+#include <vector>
 
 namespace margelo::nitro::webrtce2ee {
 
 namespace {
 
+constexpr int kMediaTypeVideo = 1;
+constexpr uint8_t kEncryptedNalMarker = 0xEE;
+
+bool isAnnexB(const uint8_t* data, size_t size) {
+  if (size >= 4 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x00 && data[3] == 0x01) {
+    return true;
+  }
+  if (size >= 3 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x01) {
+    return true;
+  }
+  return false;
+}
+
+// Extracts leading H.264 non-VCL parameter-set NAL units (SPS=7, PPS=8, SEI=6, AUD=9) so
+// Chromium's H264SpsPpsTracker caches codec parameters on Frame #1 before decrypting.
+// Contains zero pixel data; the entire original frame is still authenticated & encrypted in SFrame.
+size_t leadingParameterSetsLength(const uint8_t* data, size_t size) {
+  size_t pos = 0;
+  size_t paramEnd = 0;
+  while (pos + 4 < size) {
+    size_t startCodeLen = 0;
+    if (data[pos] == 0x00 && data[pos + 1] == 0x00 && data[pos + 2] == 0x00 && data[pos + 3] == 0x01) {
+      startCodeLen = 4;
+    } else if (data[pos] == 0x00 && data[pos + 1] == 0x00 && data[pos + 2] == 0x01) {
+      startCodeLen = 3;
+    } else {
+      break;
+    }
+    const size_t nalPos = pos + startCodeLen;
+    if (nalPos >= size) break;
+    const uint8_t nalType = data[nalPos] & 0x1F;
+    if (nalType != 6 && nalType != 7 && nalType != 8 && nalType != 9) {
+      break;
+    }
+    // Advance to next start code
+    size_t next = nalPos + 1;
+    while (next + 3 < size) {
+      if (data[next] == 0x00 && data[next + 1] == 0x00 &&
+          (data[next + 2] == 0x01 || (data[next + 2] == 0x00 && data[next + 3] == 0x01))) {
+        break;
+      }
+      ++next;
+    }
+    if (next + 3 >= size) {
+      // Frame only has parameter sets
+      paramEnd = size;
+      break;
+    }
+    paramEnd = next;
+    pos = next;
+  }
+  return paramEnd;
+}
+
+// Finds our encrypted Annex-B NAL marker `[00 00 (00) 01 <65|41> 0xEE]` anywhere after
+// optional leading SPS/PPS NAL units, returning the byte offset of the RBSP payload (or 0 if absent).
+size_t findEncryptedNalPayloadOffset(const uint8_t* data, size_t size) {
+  for (size_t i = 0; i + 5 < size; ++i) {
+    if (data[i] == 0x00 && data[i + 1] == 0x00) {
+      if (data[i + 2] == 0x00 && data[i + 3] == 0x01 && i + 6 <= size) {
+        const uint8_t nalType = data[i + 4] & 0x1F;
+        if ((nalType == 1 || nalType == 5) && data[i + 5] == kEncryptedNalMarker) {
+          return i + 6;
+        }
+      } else if (data[i + 2] == 0x01 && i + 5 <= size) {
+        const uint8_t nalType = data[i + 3] & 0x1F;
+        if ((nalType == 1 || nalType == 5) && data[i + 4] == kEncryptedNalMarker) {
+          return i + 5;
+        }
+      }
+    }
+  }
+  return 0;
+}
+
+// ITU-T H.264 Annex-B RBSP emulation prevention: guarantees no 00 00 00 or 00 00 01 start code
+// can ever appear inside encrypted ciphertext bytes when passed through RtpPacketizerH264.
+std::vector<uint8_t> rbspEscape(const uint8_t* data, size_t size) {
+  std::vector<uint8_t> out;
+  out.reserve(size + (size / 64) + 8);
+  int zeros = 0;
+  for (size_t i = 0; i < size; ++i) {
+    const uint8_t b = data[i];
+    if (zeros >= 2 && b <= 0x03) {
+      out.push_back(0x03);
+      zeros = 0;
+    }
+    out.push_back(b);
+    zeros = (b == 0x00) ? (zeros + 1) : 0;
+  }
+  if (zeros >= 2) {
+    // Trailing emulation prevention byte so trailing 00 00 never forms a start code.
+    out.push_back(0x03);
+  }
+  return out;
+}
+
+std::vector<uint8_t> rbspUnescape(const uint8_t* data, size_t size) {
+  std::vector<uint8_t> out;
+  out.reserve(size);
+  int zeros = 0;
+  for (size_t i = 0; i < size; ++i) {
+    const uint8_t b = data[i];
+    if (zeros >= 2 && b == 0x03 && (i + 1 == size || data[i + 1] <= 0x03)) {
+      zeros = 0;
+      continue;
+    }
+    out.push_back(b);
+    zeros = (b == 0x00) ? (zeros + 1) : 0;
+  }
+  return out;
+}
+
 int bridgeEncryptThunk(
     void* context,
-    int /*mediaType*/,
+    int mediaType,
     uint32_t /*ssrc*/,
     const uint8_t* inData,
     size_t inSize,
@@ -18,12 +132,12 @@ int bridgeEncryptThunk(
     size_t* outWritten) {
   auto* self = static_cast<HybridFrameCryptor*>(context);
   if (!self) return -1;
-  return self->encryptRawPacket(inData, inSize, outData, outCapacity, outWritten);
+  return self->encryptRawPacket(mediaType, inData, inSize, outData, outCapacity, outWritten);
 }
 
 int bridgeDecryptThunk(
     void* context,
-    int /*mediaType*/,
+    int mediaType,
     uint32_t /*ssrc*/,
     const uint8_t* inData,
     size_t inSize,
@@ -32,12 +146,12 @@ int bridgeDecryptThunk(
     size_t* outWritten) {
   auto* self = static_cast<HybridFrameCryptor*>(context);
   if (!self) return -1;
-  return self->decryptRawPacket(inData, inSize, outData, outCapacity, outWritten);
+  return self->decryptRawPacket(mediaType, inData, inSize, outData, outCapacity, outWritten);
 }
 
 size_t bridgeMaxCiphertextThunk(void* /*context*/, size_t plaintextSize) {
-  // Max SFrame header (17 bytes) + 16-byte AES-256-GCM tag + safety margin.
-  return plaintextSize + 48;
+  // Worst-case SFrame header (17B) + GCM tag (16B) + Annex-B NAL wrapper (6B) + RBSP expansion (up to 1.5x).
+  return plaintextSize * 2 + 128;
 }
 
 size_t bridgeMaxPlaintextThunk(void* /*context*/, size_t ciphertextSize) {
@@ -87,6 +201,7 @@ void HybridFrameCryptor::setKeyIndex(double keyIndex) {
 }
 
 int HybridFrameCryptor::encryptRawPacket(
+    int mediaType,
     const uint8_t* inData,
     size_t inSize,
     uint8_t* outData,
@@ -109,14 +224,39 @@ int HybridFrameCryptor::encryptRawPacket(
       idx,
       ctr,
       std::span<const uint8_t>(inData, inSize));
-  if (packet.size() > outCapacity) return -4;
-  std::memcpy(outData, packet.data(), packet.size());
-  *outWritten = packet.size();
+
+  if (mediaType == kMediaTypeVideo && isAnnexB(inData, inSize)) {
+    // Preserve leading non-VCL parameter sets (SPS=7, PPS=8, zero pixel data) so Chromium's
+    // H264SpsPpsTracker caches codec parameters on Frame #1, followed by our RBSP-escaped
+    // SFrame AES-256-GCM ciphertext wrapped inside a valid H.264 NAL unit.
+    const size_t paramLen = leadingParameterSetsLength(inData, inSize);
+    const uint8_t nalHeader = paramLen > 0 ? 0x65 : 0x41;
+    auto escaped = rbspEscape(packet.data(), packet.size());
+    const size_t total = paramLen + 6 + escaped.size();
+    if (total > outCapacity) return -4;
+    if (paramLen > 0) {
+      std::memcpy(outData, inData, paramLen);
+    }
+    outData[paramLen + 0] = 0x00;
+    outData[paramLen + 1] = 0x00;
+    outData[paramLen + 2] = 0x00;
+    outData[paramLen + 3] = 0x01;
+    outData[paramLen + 4] = nalHeader;
+    outData[paramLen + 5] = kEncryptedNalMarker;
+    std::memcpy(outData + paramLen + 6, escaped.data(), escaped.size());
+    *outWritten = total;
+  } else {
+    if (packet.size() > outCapacity) return -4;
+    std::memcpy(outData, packet.data(), packet.size());
+    *outWritten = packet.size();
+  }
+
   _encryptedFrames.fetch_add(1);
   return 0;
 }
 
 int HybridFrameCryptor::decryptRawPacket(
+    int mediaType,
     const uint8_t* inData,
     size_t inSize,
     uint8_t* outData,
@@ -129,7 +269,18 @@ int HybridFrameCryptor::decryptRawPacket(
     *outWritten = inSize;
     return 0;
   }
-  const std::span<const uint8_t> packet(inData, inSize);
+
+  std::vector<uint8_t> unescaped;
+  std::span<const uint8_t> packet(inData, inSize);
+
+  if (mediaType == kMediaTypeVideo) {
+    const size_t payloadOffset = findEncryptedNalPayloadOffset(inData, inSize);
+    if (payloadOffset > 0 && payloadOffset < inSize) {
+      unescaped = rbspUnescape(inData + payloadOffset, inSize - payloadOffset);
+      packet = std::span<const uint8_t>(unescaped.data(), unescaped.size());
+    }
+  }
+
   crypto::SFrameHeader header{};
   if (!crypto::parseSFrameHeader(packet, header)) {
     _decryptionFailures.fetch_add(1);

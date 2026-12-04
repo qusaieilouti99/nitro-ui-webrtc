@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { WebRTCDebug, type AudioTrack, type IceCandidate, type PeerConnection, type TrackEvent, type VideoTrack } from 'nitro-ui-webrtc'
+import type { AudioTrack, IceCandidate, PeerConnection, TrackEvent, VideoTrack } from 'nitro-ui-webrtc'
 import { RoomSignaling, signalingUrl, type PeerSignal } from '../signaling/RoomSignaling'
 import { CallEnd, type FrameStats, type MediaSeal, type ReceivedMessage, type SentMessage } from './CallEnd'
 
@@ -108,14 +108,13 @@ export class CallSession {
     }
     const generation = this.generation
     const secret = throwawaySecret()
-    const requireFrameEncryption = WebRTCDebug.getStats().supportsNativeFrameEncryption
     let caller: CallEnd
     let callee: CallEnd
     try {
       caller = new CallEnd({
         role: 'caller',
         secret,
-        configuration: { requireFrameEncryption },
+        configuration: {},
         video: this.video,
         audio: this.audio,
         events: {
@@ -131,7 +130,7 @@ export class CallSession {
       callee = new CallEnd({
         role: 'callee',
         secret,
-        configuration: { requireFrameEncryption },
+        configuration: {},
         events: {
           onIceCandidate: (candidate) => {
             this.near?.connection.addIceCandidate(candidate).catch(() => {})

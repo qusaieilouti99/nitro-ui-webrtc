@@ -32,6 +32,7 @@ public:
 
   // Native RTP media-packet callbacks invoked off the UI thread by Chromium's media worker.
   int encryptRawPacket(
+      int mediaType,
       const uint8_t* inData,
       size_t inSize,
       uint8_t* outData,
@@ -39,6 +40,7 @@ public:
       size_t* outWritten);
 
   int decryptRawPacket(
+      int mediaType,
       const uint8_t* inData,
       size_t inSize,
       uint8_t* outData,
