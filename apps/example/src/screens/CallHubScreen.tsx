@@ -4,21 +4,25 @@ import { SegmentedControl, THEME } from '../components/DesignSystem'
 import { LiveRoomScreen } from './LiveRoomScreen'
 import { LoopbackCallScreen } from './LoopbackCallScreen'
 
-type CallMode = 'room' | 'loopback'
-
-const MODES = [
-  { value: 'room', label: '2-Phone Live Room' },
-  { value: 'loopback', label: 'Single-Device Loopback' },
-] as const
+const CALL_MODES = [
+  { key: 'room' as const, label: 'Live Room' },
+  { key: 'loopback' as const, label: 'Loopback' },
+]
 
 export function CallHubScreen() {
   const insets = useSafeAreaInsets()
-  const [mode, setMode] = useState<CallMode>('room')
+  const [mode, setMode] = useState<'room' | 'loopback'>('room')
 
   return (
     <View layout={{ flex: 1 }} style={{ background: THEME.bg }}>
-      <View layout={{ paddingTop: insets.top + 6, paddingBottom: 4, paddingHorizontal: 16 }}>
-        <SegmentedControl options={MODES} value={mode} onChange={setMode} />
+      <View
+        layout={{
+          paddingTop: insets.top + 8,
+          paddingBottom: 6,
+          paddingHorizontal: 16,
+        }}
+      >
+        <SegmentedControl items={CALL_MODES} value={mode} onChange={setMode} />
       </View>
 
       {mode === 'room' ? <LiveRoomScreen embedded /> : <LoopbackCallScreen embedded />}

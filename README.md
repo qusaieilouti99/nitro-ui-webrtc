@@ -16,6 +16,51 @@
 
 ---
 
+## 🎬 Live Hardware Showcase (iPhone 15 ↔ Galaxy S24 Ultra)
+
+Real end-to-end recordings captured directly on physical hardware running **iPhone 15 (Chromium M158)** and **Samsung Galaxy S24 Ultra (Android 17, Chromium M150)**:
+
+<div align="center">
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <a href="./docs/media/demo-live-call-e2ee.mp4">
+        <img src="./docs/media/screenshot-live-call.png" width="190" alt="Live WebRTC Video and GPU Filters" />
+      </a><br />
+      <b>Live Video &amp; GPU Filters</b><br />
+      <sub>720×1280 · Metal / OpenGL ES 2.0</sub><br />
+      <a href="./docs/media/demo-live-call-e2ee.mp4">▶ Watch Video (MP4)</a>
+    </td>
+    <td align="center" width="25%">
+      <a href="./docs/media/demo-labs-benchmarks.mp4">
+        <img src="./docs/media/screenshot-e2ee.png" width="190" alt="Shared C++20 SFrame AES-256-GCM Suite" />
+      </a><br />
+      <b>Shared C++20 E2EE</b><br />
+      <sub>SFrame AES-256-GCM · HKDF Ratchet</sub><br />
+      <a href="./docs/media/demo-labs-benchmarks.mp4">▶ Watch Video (MP4)</a>
+    </td>
+    <td align="center" width="25%">
+      <a href="./docs/media/demo-labs-benchmarks.mp4">
+        <img src="./docs/media/screenshot-datachannel.png" width="190" alt="Zero-Copy 1 MB DataChannel Benchmark" />
+      </a><br />
+      <b>Zero-Copy DataChannel</b><br />
+      <sub>10–12 MB/s · No Base64 · Checksummed</sub><br />
+      <a href="./docs/media/demo-labs-benchmarks.mp4">▶ Watch Video (MP4)</a>
+    </td>
+    <td align="center" width="25%">
+      <a href="./docs/media/demo-diagnostics-codecs.mp4">
+        <img src="./docs/media/screenshot-diagnostics.png" width="190" alt="Chromium Hardware Video Codecs and Leak Inspector" />
+      </a><br />
+      <b>Codecs &amp; Diagnostics</b><br />
+      <sub>AV1 · H265 · H264 · VP9 · VP8</sub><br />
+      <a href="./docs/media/demo-diagnostics-codecs.mp4">▶ Watch Video (MP4)</a>
+    </td>
+  </tr>
+</table>
+</div>
+
+---
+
 ## 🚀 Why `nitro-ui-webrtc`?
 
 Legacy React Native WebRTC wrappers carry years of bridge-era debt: global string UUID registries (`stream.toURL()`), Base64-encoded DataChannels, per-view Android EGL contexts that OOM in call grids, stale vendor forks, and audio sessions that fight CallKit.
@@ -362,12 +407,11 @@ Tested end-to-end on real physical hardware and simulators:
 
 | Benchmark | Devices | Observed Result |
 |---|---|---|
-| **🔥 Live 2-Phone Cross-Platform Video + Audio + E2EE Call** | Physical **iPhone 15** (Chromium M158) ↔ Physical **Samsung Galaxy S24 Ultra** (Android 17, Chromium M150) | **PASS:** `37 ms` RTT, `578 ms` first-frame, `0` packet loss, upright Metal rotation, live AES-256-GCM verified packets & HKDF ratcheting, live Metal + OpenGL ES 2.0 GPU filters |
-| **⚡ 1 MB Zero-Copy Binary SCTP DataChannel** | iOS 27.1 Simulator | **PASS:** `373.7 ms` end-to-end incl. DTLS/ICE handshake (`86.9 ms` enqueue), 100% byte checksum integrity |
-| **🔒 Shared C++20 SFrame AES-256-GCM Suite** | Physical **Samsung Galaxy S24 Ultra** & iOS 27.1 Simulator | **PASS:** 100×4 KB round-trip (`175.2 ms` debug build on S24 Ultra), 1-bit tamper rejection, RFC 5869 HKDF +2 auto-ratchet recovery |
+| **🔥 Live 2-Phone Cross-Platform Video + Audio + E2EE Call** | Physical **iPhone 15** (Chromium M158) ↔ Physical **Samsung Galaxy S24 Ultra** (Android 17, Chromium M150) | **PASS:** `720×1280` upright video, `5–10 ms` LAN RTT, `0` packet loss, live `AES-256-GCM` sealed vs plaintext wire verification, HKDF ratcheting, Metal + OpenGL ES 2.0 GPU filters |
+| **⚡ 1 MB Zero-Copy Binary SCTP DataChannel** | Physical **Samsung Galaxy S24 Ultra** & iOS 27.1 Simulator | **PASS:** **`11.22 MB/s`** (`89 ms` end-to-end incl. DTLS/ICE handshake, `58.5 ms` JS enqueue on S24 Ultra), 100% byte checksum integrity |
+| **🔒 Shared C++20 SFrame AES-256-GCM Suite** | Physical **Samsung Galaxy S24 Ultra** & iOS 27.1 Simulator | **PASS:** 100×4 KB round-trip **`2.8 MB/s`** (`140.8 ms` debug build on S24 Ultra), 1-bit tamper rejection, RFC 5869 HKDF +2 auto-ratchet recovery |
+| **📡 Hardware Codec Capabilities** | Physical **Samsung Galaxy S24 Ultra** (Chromium M150) | **PASS:** 5 negotiable video codecs (`AV1`, `H265`, `H264`, `VP9`, `VP8`) + `RTX`, `RED`, `ULPFEC` |
 | **🌐 W3C `web-compat` Self-Test** | Physical Android / iOS & iOS Simulator | **PASS:** `globalThis.RTCPeerConnection` SDP/ICE + DataChannel echo |
-
-> 🎬 **Demo Recordings:** Side-by-side iPhone 15 ↔ Galaxy S24 Ultra demo videos will be embedded here shortly.
 
 ---
 

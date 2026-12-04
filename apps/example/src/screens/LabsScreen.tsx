@@ -4,21 +4,25 @@ import { SegmentedControl, THEME } from '../components/DesignSystem'
 import { DataChannelLabScreen } from './DataChannelLabScreen'
 import { E2EEScreenLabScreen } from './E2EEScreenLabScreen'
 
-type LabTab = 'e2ee' | 'datachannel'
-
-const TABS = [
-  { value: 'e2ee', label: 'E2EE & Screen' },
-  { value: 'datachannel', label: 'DataChannel Bench' },
-] as const
+const LAB_TABS = [
+  { key: 'e2ee' as const, label: 'E2EE & Screen' },
+  { key: 'datachannel' as const, label: 'DataChannel' },
+]
 
 export function LabsScreen() {
   const insets = useSafeAreaInsets()
-  const [tab, setTab] = useState<LabTab>('e2ee')
+  const [tab, setTab] = useState<'e2ee' | 'datachannel'>('e2ee')
 
   return (
     <View layout={{ flex: 1 }} style={{ background: THEME.bg }}>
-      <View layout={{ paddingTop: insets.top + 6, paddingBottom: 4, paddingHorizontal: 16 }}>
-        <SegmentedControl options={TABS} value={tab} onChange={setTab} />
+      <View
+        layout={{
+          paddingTop: insets.top + 8,
+          paddingBottom: 6,
+          paddingHorizontal: 16,
+        }}
+      >
+        <SegmentedControl items={LAB_TABS} value={tab} onChange={setTab} />
       </View>
 
       {tab === 'e2ee' ? <E2EEScreenLabScreen embedded /> : <DataChannelLabScreen embedded />}

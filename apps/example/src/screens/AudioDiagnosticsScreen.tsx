@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Platform } from 'nitro-ui-core'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ScrollView, ScrollViewContent, Text, View, useSafeAreaInsets } from 'nitro-ui-renderer'
 import {
   AudioSession,
@@ -8,61 +7,20 @@ import {
   WebRTCDebug,
   useAudioRoute,
   type MediaDeviceInfo,
+  type RtpCodecCapability,
   type WebRTCDebugStats,
 } from 'nitro-ui-webrtc'
 import { RTCPeerConnection, registerWebRTCGlobals } from 'nitro-ui-webrtc/web-compat'
 import { ActionButton } from '../components/ActionButton'
-import {
-  Dot,
-  Eyebrow,
-  MetricTile,
-  ScreenHeader,
-  SectionCard,
-  StatusPill,
-  THEME,
-  TYPE,
-  withAlpha,
-} from '../components/DesignSystem'
+import { Card, Chip, ListRow, StatCell, StatusPill, THEME } from '../components/DesignSystem'
 
-/** Display order + brand color for the codecs we care about showcasing. */
-const CODEC_META: Record<string, { color: number; note: string }> = {
-  AV1: { color: THEME.purple, note: 'Next-gen · royalty-free' },
-  H265: { color: THEME.pink, note: 'HEVC · hardware' },
-  H264: { color: THEME.accent, note: 'AVC · hardware' },
-  VP9: { color: THEME.cyan, note: 'SVC-capable' },
-  VP8: { color: THEME.green, note: 'Baseline' },
-}
-const CODEC_ORDER = ['AV1', 'H265', 'H264', 'VP9', 'VP8']
-const RESILIENCE = new Set(['RTX', 'RED', 'ULPFEC', 'FLEXFEC-03'])
-
-interface CodecSummary {
-  name: string
-  profiles: number
-}
-
-function readVideoCodecs(): { primary: CodecSummary[]; resilience: string[]; error?: string } {
-  try {
-    const caps = RtpTransceiver.getCapabilities('video')
-    const counts = new Map<string, number>()
-    for (const c of caps) {
-      const name = (c.mimeType.split('/')[1] ?? c.mimeType).toUpperCase()
-      counts.set(name, (counts.get(name) ?? 0) + 1)
-    }
-    const primary: CodecSummary[] = []
-    const resilience: string[] = []
-    for (const [name, profiles] of counts) {
-      if (RESILIENCE.has(name)) resilience.push(name)
-      else primary.push({ name, profiles })
-    }
-    const rank = (n: string) => {
-      const i = CODEC_ORDER.indexOf(n)
-      return i === -1 ? CODEC_ORDER.length : i
-    }
-    primary.sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name))
-    return { primary, resilience }
-  } catch (err) {
-    return { primary: [], resilience: [], error: err instanceof Error ? err.message : String(err) }
-  }
+const CODEC_ORDER = ['AV1', 'H265', 'H264', 'VP9', 'VP8'] as const
+const CODEC_DESC: Record<string, { detail: string; tag?: string }> = {
+  AV1: { detail: 'Royalty-free next-gen', tag: 'SVC' },
+  H265: { detail: 'HEVC hardware codec', tag: 'HW' },
+  H264: { detail: 'AVC hardware codec', tag: 'HW' },
+  VP9: { detail: 'SVC-capable codec', tag: 'SVC' },
+  VP8: { detail: 'Baseline WebRTC codec' },
 }
 
 export function AudioDiagnosticsScreen() {
@@ -70,17 +28,20 @@ export function AudioDiagnosticsScreen() {
   const { routes, selectRoute, refresh } = useAudioRoute()
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
   const [debugStats, setDebugStats] = useState<WebRTCDebugStats>(() => WebRTCDebug.getStats())
-  const [compatStatus, setCompatStatus] = useState<string>('Not run yet')
+  const [videoCodecs, setVideoCodecs] = useState<RtpCodecCapability[]>([])
+  const [compatStatus, setCompatStatus] = useState<string>('Run a W3C RTCPeerConnection loopback check.')
   const [compatPass, setCompatPass] = useState<boolean | undefined>(undefined)
-  const [codecs, setCodecs] = useState(() => readVideoCodecs())
 
   const reloadAll = useCallback(async () => {
     refresh()
     setDebugStats(WebRTCDebug.getStats())
-    setCodecs(readVideoCodecs())
     try {
-      const list = await MediaDevices.enumerateDevices()
-      setDevices(list)
+      setVideoCodecs(RtpTransceiver.getCapabilities('video'))
+    } catch {
+      setVideoCodecs([])
+    }
+    try {
+      setDevices(await MediaDevices.enumerateDevices())
     } catch {
       setDevices([])
     }
@@ -90,9 +51,28 @@ export function AudioDiagnosticsScreen() {
     reloadAll().catch(() => {})
   }, [reloadAll])
 
+  const groupedCodecs = useMemo(() => {
+    const counts = new Map<string, number>()
+    const resilience = new Set<string>()
+    for (const c of videoCodecs) {
+      const sub = (c.mimeType.split('/')[1] ?? c.mimeType).toUpperCase()
+      if (sub === 'RTX' || sub === 'RED' || sub === 'ULPFEC' || sub === 'FLEXFEC-03') {
+        resilience.add(sub)
+      } else {
+        counts.set(sub, (counts.get(sub) ?? 0) + 1)
+      }
+    }
+    const primary = [...counts.entries()].sort((a, b) => {
+      const ia = CODEC_ORDER.indexOf(a[0] as (typeof CODEC_ORDER)[number])
+      const ib = CODEC_ORDER.indexOf(b[0] as (typeof CODEC_ORDER)[number])
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib)
+    })
+    return { primary, resilience: [...resilience] }
+  }, [videoCodecs])
+
   const runWebCompatCheck = useCallback(async () => {
     setCompatPass(undefined)
-    setCompatStatus('Running W3C globalThis.RTCPeerConnection loopback check…')
+    setCompatStatus('Running W3C globalThis.RTCPeerConnection loopback...')
     registerWebRTCGlobals()
     const a = new RTCPeerConnection()
     const b = new RTCPeerConnection()
@@ -131,12 +111,11 @@ export function AudioDiagnosticsScreen() {
     }
   }, [])
 
-  const deviceLabel = Platform.OS === 'ios' ? 'iPhone 15' : 'Galaxy S24 Ultra'
-  const leakFree =
-    debugStats.activePeerConnections === 0 &&
-    debugStats.activeVideoTracks === 0 &&
-    debugStats.activeAudioTracks === 0 &&
-    debugStats.activeDataChannels === 0
+  const totalLive =
+    debugStats.activePeerConnections +
+    debugStats.activeVideoTracks +
+    debugStats.activeAudioTracks +
+    debugStats.activeDataChannels
 
   return (
     <ScrollView layout={{ flex: 1 }} style={{ background: THEME.bg }} showsVerticalScrollIndicator={false}>
@@ -145,195 +124,137 @@ export function AudioDiagnosticsScreen() {
           paddingTop: insets.top + 12,
           paddingBottom: insets.bottom + 36,
           paddingHorizontal: 16,
-          gap: 14,
+          gap: 16,
         }}
       >
-        <ScreenHeader
-          eyebrow={deviceLabel.toUpperCase()}
-          title="Diagnostics"
-          subtitle={debugStats.platformEngine}
-          badge={`Chromium ${debugStats.chromiumMilestone}`}
-          badgeColor={THEME.cyan}
-        />
-
-        {/* Negotiable video codecs */}
-        <SectionCard
-          eyebrow="RTP CAPABILITIES"
-          title="Negotiable video codecs"
-          subtitle="RtpTransceiver.getCapabilities('video') — the real Chromium hardware + software stack"
-          rightBadge={`${codecs.primary.length} CODECS`}
-          rightBadgeColor={THEME.purple}
-        >
-          {codecs.error !== undefined ? (
-            <Text fontSize={TYPE.caption} color={THEME.red}>
-              {codecs.error}
+        <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+          <View layout={{ flex: 1, gap: 2 }}>
+            <Text fontSize={24} fontWeight="bold" color={THEME.ink}>
+              Diagnostics
             </Text>
-          ) : null}
-          <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            {codecs.primary.map((c) => {
-              const meta = CODEC_META[c.name] ?? { color: THEME.textSecondary, note: 'Codec' }
-              return (
-                <View
-                  key={c.name}
-                  style={{ background: withAlpha(meta.color, 0x55), cornerRadius: 16 }}
-                  layout={{ padding: 1, minWidth: 96, flexGrow: 1 }}
-                >
-                  <View
-                    style={{ background: withAlpha(meta.color, 0x1c), cornerRadius: 15 }}
-                    layout={{ paddingHorizontal: 12, paddingVertical: 10, gap: 2 }}
-                  >
-                    <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <Dot color={meta.color} size={7} />
-                      <Text fontSize={18} fontWeight="bold" color={THEME.textPrimary}>
-                        {c.name}
-                      </Text>
-                    </View>
-                    <Text fontSize={TYPE.micro} fontWeight="medium" color={THEME.textSecondary} numberOfLines={1}>
-                      {`${meta.note} · ${c.profiles} ${c.profiles === 1 ? 'profile' : 'profiles'}`}
-                    </Text>
-                  </View>
-                </View>
-              )
-            })}
+            <Text fontSize={13} color={THEME.inkSecondary}>
+              {debugStats.platformEngine}
+            </Text>
           </View>
-          {codecs.resilience.length > 0 ? (
-            <View layout={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-              <Eyebrow label="RESILIENCE" />
-              {codecs.resilience.map((r) => (
-                <StatusPill key={r} label={r} color={THEME.textSecondary} />
-              ))}
-            </View>
-          ) : null}
-        </SectionCard>
-
-        <SectionCard
-          eyebrow="MEMORY"
-          title="Resource leak inspector"
-          subtitle="Native HybridObject counters drop immediately on .close() / .stop()"
-          rightBadge={leakFree ? 'CLEAN' : 'ACTIVE'}
-          rightBadgeColor={leakFree ? THEME.green : THEME.cyan}
-        >
-          <View layout={{ flexDirection: 'row', gap: 8 }}>
-            <MetricTile
-              label="PEERS"
-              value={`${debugStats.activePeerConnections}`}
-              accent={debugStats.activePeerConnections === 0 ? THEME.green : THEME.cyan}
-            />
-            <MetricTile label="VIDEO TRK" value={`${debugStats.activeVideoTracks}`} />
-            <MetricTile label="AUDIO TRK" value={`${debugStats.activeAudioTracks}`} />
-          </View>
-          <View layout={{ flexDirection: 'row', gap: 8 }}>
-            <MetricTile label="DATA CH" value={`${debugStats.activeDataChannels}`} />
-            <MetricTile label="VIDEO VIEWS" value={`${debugStats.activeVideoViews}`} />
-          </View>
-          <ActionButton
-            compact
-            label="Refresh counters, codecs & devices"
-            onPress={() => {
-              reloadAll().catch(() => {})
-            }}
+          <StatusPill
+            label={`Chromium ${debugStats.chromiumMilestone}`}
+            dotColor={THEME.nitro}
           />
-        </SectionCard>
+        </View>
 
-        <SectionCard
-          eyebrow="AUDIO"
-          title="Session & routes"
-          subtitle="First-class output routing with Voice AI and Video Call presets"
+        {/* Clean editorial grouped codec list (zero rainbow boxes!) */}
+        <Card
+          title="Negotiable Video Codecs"
+          trailing={`${groupedCodecs.primary.length} codecs`}
+          padding={0}
         >
+          {groupedCodecs.primary.map(([name, count], idx) => {
+            const meta = CODEC_DESC[name]
+            return (
+              <ListRow
+                key={name}
+                title={name}
+                subtitle={meta?.detail ?? 'Video codec'}
+                accentTag={meta?.tag}
+                value={`${count} ${count === 1 ? 'profile' : 'profiles'}`}
+                showDivider={idx < groupedCodecs.primary.length - 1 || groupedCodecs.resilience.length > 0}
+              />
+            )
+          })}
+          {groupedCodecs.resilience.length > 0 ? (
+            <ListRow
+              title="Packet Resilience"
+              subtitle="Error correction & retransmission"
+              value={groupedCodecs.resilience.join(' · ')}
+            />
+          ) : null}
+        </Card>
+
+        {/* Resource Leak Inspector */}
+        <View layout={{ gap: 8 }}>
+          <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 2 }}>
+            <Text fontSize={14} fontWeight="semibold" color={THEME.ink}>
+              Resource Leak Inspector
+            </Text>
+            <StatusPill
+              label={totalLive === 0 ? 'Clean' : 'Active'}
+              dotColor={totalLive === 0 ? THEME.greenBright : THEME.nitro}
+            />
+          </View>
+          <View layout={{ flexDirection: 'row', gap: 10 }}>
+            <StatCell
+              label="Peers"
+              value={`${debugStats.activePeerConnections}`}
+              valueColor={debugStats.activePeerConnections === 0 ? THEME.green : THEME.ink}
+            />
+            <StatCell label="Video" value={`${debugStats.activeVideoTracks}`} />
+            <StatCell label="Audio" value={`${debugStats.activeAudioTracks}`} />
+          </View>
+          <View layout={{ flexDirection: 'row', gap: 10 }}>
+            <StatCell label="DataChannels" value={`${debugStats.activeDataChannels}`} />
+            <StatCell label="Video Views" value={`${debugStats.activeVideoViews}`} />
+          </View>
+          <ActionButton compact label="Refresh Counters" onPress={() => void reloadAll().catch(() => {})} />
+        </View>
+
+        {/* Audio Routes */}
+        <Card title="Audio Session & Routes">
           <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
             {routes.map((route) => (
-              <ActionButton
+              <Chip
                 key={route.id}
-                compact
                 label={route.name}
-                tone={route.isActive ? 'primary' : 'neutral'}
-                onPress={() => {
-                  selectRoute(route.kind).catch(() => {})
-                }}
+                selected={route.isActive}
+                onPress={() => void selectRoute(route.kind).catch(() => {})}
               />
             ))}
           </View>
           <View layout={{ flexDirection: 'row', gap: 8 }}>
             <ActionButton
               compact
-              fill
-              label="Voice AI preset"
-              onPress={() => {
-                AudioSession.configure({ mode: 'voice-chat', defaultToSpeaker: true }).catch(() => {})
-              }}
+              label="Voice AI Preset"
+              onPress={() =>
+                void AudioSession.configure({ mode: 'voice-chat', defaultToSpeaker: true }).catch(() => {})
+              }
             />
             <ActionButton
               compact
-              fill
-              label="Video Call preset"
-              onPress={() => {
-                AudioSession.configure({ mode: 'video-chat', defaultToSpeaker: true }).catch(() => {})
-              }}
+              label="Video Call Preset"
+              onPress={() =>
+                void AudioSession.configure({ mode: 'video-chat', defaultToSpeaker: true }).catch(() => {})
+              }
             />
           </View>
-        </SectionCard>
+        </Card>
 
-        <SectionCard
-          eyebrow="WEB-COMPAT"
-          title="W3C RTCPeerConnection shim"
-          subtitle="Drop-in for OpenAI Realtime, Gemini Live, mediasoup, Cloudflare Calls"
-          rightBadge={compatPass === undefined ? 'READY' : compatPass ? 'PASS' : 'FAIL'}
-          rightBadgeColor={compatPass === undefined ? THEME.textMuted : compatPass ? THEME.green : THEME.red}
+        {/* W3C web-compat */}
+        <Card
+          title="W3C web-compat Shim"
+          trailing={compatPass === undefined ? 'Ready' : compatPass ? 'Pass' : 'Fail'}
         >
-          <View style={{ background: THEME.surfaceSunken, cornerRadius: 14 }} layout={{ padding: 12 }}>
-            <Text
-              fontSize={TYPE.caption}
-              fontWeight="medium"
-              color={compatPass === undefined ? THEME.textSecondary : compatPass ? THEME.green : THEME.red}
-            >
-              {compatStatus}
-            </Text>
-          </View>
+          <Text fontSize={13} color={compatPass === true ? THEME.green : compatPass === false ? THEME.red : THEME.inkSecondary}>
+            {compatStatus}
+          </Text>
           <ActionButton
+            compact
             label="Run W3C Compat Self-Test"
             tone="primary"
-            onPress={() => {
-              runWebCompatCheck().catch(() => {})
-            }}
+            onPress={() => void runWebCompatCheck().catch(() => {})}
           />
-        </SectionCard>
+        </Card>
 
-        <SectionCard
-          eyebrow="HARDWARE"
-          title={`Capture devices (${devices.length})`}
-          subtitle="AVCaptureDevice (iOS) · Camera2 & AudioManager (Android)"
-        >
-          <View style={{ background: THEME.surfaceSunken, cornerRadius: 14 }} layout={{ paddingVertical: 4 }}>
-            {devices.map((d, i) => (
-              <View key={`${d.kind}-${d.deviceId}`}>
-                {i > 0 ? <View style={{ background: THEME.hairline }} layout={{ height: 1, marginLeft: 12 }} /> : null}
-                <View
-                  layout={{
-                    paddingHorizontal: 12,
-                    paddingVertical: 9,
-                    flexDirection: 'row',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: 8,
-                  }}
-                >
-                  <View layout={{ flex: 1, gap: 2 }}>
-                    <Text fontSize={13} fontWeight="semibold" color={THEME.textPrimary} numberOfLines={1}>
-                      {d.label}
-                    </Text>
-                    <Text fontSize={10} color={THEME.textMuted} numberOfLines={1}>
-                      {d.deviceId}
-                    </Text>
-                  </View>
-                  <StatusPill
-                    label={d.facing ? `${d.kind} · ${d.facing}` : d.kind}
-                    color={d.kind === 'videoinput' ? THEME.cyan : THEME.purple}
-                  />
-                </View>
-              </View>
-            ))}
-          </View>
-        </SectionCard>
+        {/* Hardware Devices */}
+        <Card title="Hardware Devices" trailing={`${devices.length} found`} padding={0}>
+          {devices.map((d, idx) => (
+            <ListRow
+              key={`${d.kind}-${d.deviceId}`}
+              title={d.label}
+              subtitle={d.deviceId}
+              value={d.facing ? `${d.kind === 'videoinput' ? 'Camera' : 'Mic'} · ${d.facing}` : d.kind === 'videoinput' ? 'Camera' : 'Mic'}
+              showDivider={idx < devices.length - 1}
+            />
+          ))}
+        </Card>
       </ScrollViewContent>
     </ScrollView>
   )

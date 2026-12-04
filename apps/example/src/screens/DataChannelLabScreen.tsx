@@ -3,13 +3,12 @@ import { ScrollView, ScrollViewContent, Text, View, useSafeAreaInsets } from 'ni
 import { PeerConnection } from 'nitro-ui-webrtc'
 import { ActionButton } from '../components/ActionButton'
 import {
-  MetricTile,
-  ScreenHeader,
-  SectionCard,
-  SegmentedControl,
+  Card,
+  Chip,
+  Hairline,
+  StatCell,
+  StatusPill,
   THEME,
-  TYPE,
-  withAlpha,
 } from '../components/DesignSystem'
 
 const PAYLOAD_PRESETS = [
@@ -33,7 +32,7 @@ export function DataChannelLabScreen({ embedded = false }: { embedded?: boolean 
   const [running, setRunning] = useState(false)
   const [summary, setSummary] = useState<BenchmarkSummary | undefined>(undefined)
   const [results, setResults] = useState<string[]>([
-    'Choose a payload size and run the zero-copy SCTP ArrayBuffer benchmark.',
+    'Select a payload size and run the zero-copy SCTP benchmark.',
   ])
 
   const preset = PAYLOAD_PRESETS[selectedPresetIdx]
@@ -45,7 +44,7 @@ export function DataChannelLabScreen({ embedded = false }: { embedded?: boolean 
   const runBenchmark = useCallback(async () => {
     if (running) return
     setRunning(true)
-    setResults([`Starting ${preset.label} zero-copy SCTP DataChannel benchmark (no Base64)…`])
+    setResults([`Starting ${preset.label} zero-copy SCTP benchmark (no Base64)...`])
 
     const pc1 = new PeerConnection({})
     const pc2 = new PeerConnection({})
@@ -65,7 +64,7 @@ export function DataChannelLabScreen({ embedded = false }: { embedded?: boolean 
       let checksumOk = true
 
       const done = new Promise<number>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error('Benchmark timed out after 15s')), 15000)
+        const timeout = setTimeout(() => reject(new Error('Timed out after 15s')), 15000)
         const startedAt = performance.now()
 
         pc2.addOnDataChannelListener((remoteChannel) => {
@@ -101,7 +100,7 @@ export function DataChannelLabScreen({ embedded = false }: { embedded?: boolean 
       await pc1.setRemoteDescription(answer)
 
       await opened
-      appendLog(`SCTP channel open — streaming ${totalChunks} × 16 KB raw ArrayBuffers…`)
+      appendLog(`SCTP channel open. Streaming ${totalChunks} × 16 KB ArrayBuffers...`)
 
       senderChannel.sendText('hello-nitro-ui-webrtc')
       const startSend = performance.now()
@@ -127,8 +126,8 @@ export function DataChannelLabScreen({ embedded = false }: { embedded?: boolean 
       })
 
       appendLog(`Text echo: "${receivedText}"`)
-      appendLog(`Transferred: ${(receivedBytes / (1024 * 1024)).toFixed(2)} MB | Integrity: ${checksumOk ? 'PASS' : 'FAIL'}`)
-      appendLog(`End-to-end: ${elapsedMs.toFixed(1)} ms | JS Enqueue: ${sendMs.toFixed(1)} ms → ${mbPerSec.toFixed(2)} MB/s`)
+      appendLog(`Transferred ${(receivedBytes / (1024 * 1024)).toFixed(2)} MB · Checksum ${checksumOk ? 'PASS' : 'FAIL'}`)
+      appendLog(`End-to-end: ${elapsedMs.toFixed(1)} ms · Enqueue: ${sendMs.toFixed(1)} ms · ${mbPerSec.toFixed(2)} MB/s`)
     } catch (err) {
       appendLog(`Error: ${err instanceof Error ? err.message : String(err)}`)
     } finally {
@@ -138,85 +137,79 @@ export function DataChannelLabScreen({ embedded = false }: { embedded?: boolean 
     }
   }, [running, preset, appendLog])
 
-  const presetOptions = PAYLOAD_PRESETS.map((p, idx) => ({ value: `${idx}`, label: p.label }))
-
   return (
     <ScrollView layout={{ flex: 1 }} style={{ background: THEME.bg }} showsVerticalScrollIndicator={false}>
       <ScrollViewContent
         layout={{
-          paddingTop: embedded ? 10 : insets.top + 12,
-          paddingBottom: insets.bottom + 36,
+          paddingTop: embedded ? 8 : insets.top + 12,
+          paddingBottom: insets.bottom + 32,
           paddingHorizontal: 16,
-          gap: 14,
+          gap: 16,
         }}
       >
-        <ScreenHeader
-          eyebrow="LABS"
-          title="DataChannel"
-          subtitle="Zero-copy ArrayBuffer over Chromium SCTP — no Base64"
-          badge={summary ? (summary.integrityPass ? 'PASS' : 'FAIL') : 'SCTP'}
-          badgeColor={summary ? (summary.integrityPass ? THEME.green : THEME.red) : THEME.cyan}
-        />
-
-        <SectionCard
-          eyebrow="BENCHMARK"
-          title="Binary payload throughput"
-          subtitle="Includes the full DTLS + ICE + SCTP handshake and per-chunk checksums"
-        >
-          <SegmentedControl
-            options={presetOptions}
-            value={`${selectedPresetIdx}`}
-            onChange={(v) => setSelectedPresetIdx(Number(v))}
-            disabled={running}
+        <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+          <View layout={{ flex: 1, gap: 2 }}>
+            <Text fontSize={24} fontWeight="bold" color={THEME.ink}>
+              DataChannel
+            </Text>
+            <Text fontSize={13} color={THEME.inkSecondary}>
+              Zero-copy ArrayBuffer over Chromium SCTP
+            </Text>
+          </View>
+          <StatusPill
+            label={summary ? (summary.integrityPass ? 'Pass' : 'Fail') : 'SCTP'}
+            dotColor={summary ? (summary.integrityPass ? THEME.greenBright : THEME.red) : THEME.nitro}
           />
+        </View>
+
+        <Card title="Binary Throughput Benchmark" trailing="No Base64">
+          <Text fontSize={13} color={THEME.inkSecondary}>
+            Measures full DTLS + ICE + SCTP handshake, raw ArrayBuffer transfer, and per-chunk byte checksums.
+          </Text>
+          <View layout={{ flexDirection: 'row', gap: 8 }}>
+            {PAYLOAD_PRESETS.map((p, idx) => (
+              <Chip
+                key={p.label}
+                label={p.label}
+                selected={selectedPresetIdx === idx}
+                onPress={() => setSelectedPresetIdx(idx)}
+              />
+            ))}
+          </View>
           <ActionButton
-            label={running ? `Streaming ${preset.label}…` : `Run ${preset.label} Benchmark`}
+            label={running ? `Streaming ${preset.label}...` : `Run ${preset.label} Benchmark`}
             tone="primary"
-            onPress={() => {
-              runBenchmark().catch(() => {})
-            }}
+            onPress={() => void runBenchmark().catch(() => {})}
           />
-        </SectionCard>
 
-        {summary !== undefined ? (
-          <View
-            style={{ background: withAlpha(summary.integrityPass ? THEME.green : THEME.red, 0x40), cornerRadius: 22 }}
-            layout={{ padding: 1 }}
-          >
-            <View style={{ background: THEME.surface, cornerRadius: 21 }} layout={{ padding: 16, gap: 12 }}>
-              <View layout={{ gap: 2 }}>
-                <Text fontSize={TYPE.micro} fontWeight="semibold" color={THEME.green}>
-                  {`${summary.sizeLabel} · SCTP THROUGHPUT`}
-                </Text>
-                <Text fontSize={36} fontWeight="bold" color={THEME.textPrimary}>
+          {summary !== undefined ? (
+            <View layout={{ gap: 12, paddingTop: 4 }}>
+              <Hairline />
+              <View layout={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' }}>
+                <Text fontSize={34} fontWeight="bold" color={THEME.ink}>
                   {`${summary.mbPerSec.toFixed(2)} MB/s`}
                 </Text>
-                <Text fontSize={11} color={THEME.textSecondary}>
-                  {`Text echo: "${summary.textEcho}"`}
+                <Text fontSize={13} fontWeight="semibold" color={summary.integrityPass ? THEME.green : THEME.red}>
+                  {summary.integrityPass ? 'Checksum Verified' : 'Checksum Failed'}
                 </Text>
               </View>
-              <View layout={{ flexDirection: 'row', gap: 8 }}>
-                <MetricTile label="END-TO-END" value={`${summary.endToEndMs.toFixed(0)} ms`} accent={THEME.cyan} />
-                <MetricTile label="JS ENQUEUE" value={`${summary.enqueueMs.toFixed(1)} ms`} />
-                <MetricTile
-                  label="CHECKSUM"
-                  value={summary.integrityPass ? 'PASS' : 'FAIL'}
-                  accent={summary.integrityPass ? THEME.green : THEME.red}
-                />
+              <View layout={{ flexDirection: 'row', gap: 10 }}>
+                <StatCell label="End-to-End" value={`${summary.endToEndMs.toFixed(0)} ms`} />
+                <StatCell label="JS Enqueue" value={`${summary.enqueueMs.toFixed(1)} ms`} />
               </View>
             </View>
-          </View>
-        ) : null}
+          ) : null}
+        </Card>
 
-        <SectionCard eyebrow="LOG" title="Benchmark log">
-          <View style={{ background: THEME.surfaceSunken, cornerRadius: 14 }} layout={{ padding: 12, gap: 6 }}>
+        <Card title="Run Log">
+          <View layout={{ gap: 6 }}>
             {results.map((line, index) => (
-              <Text key={index} fontSize={11} fontWeight="medium" color={THEME.textSecondary} lineHeight={16}>
-                {`›  ${line}`}
+              <Text key={index} fontSize={12} color={THEME.inkSecondary}>
+                {line}
               </Text>
             ))}
           </View>
-        </SectionCard>
+        </Card>
       </ScrollViewContent>
     </ScrollView>
   )

@@ -1,4 +1,3 @@
-import { useEffect } from 'react'
 import { Platform } from 'nitro-ui-core'
 import { createBottomTabNavigator, NavigationContainer } from 'nitro-ui-navigation'
 import { Appearance } from 'nitro-ui-renderer'
@@ -9,19 +8,12 @@ import { AudioDiagnosticsScreen } from './screens/AudioDiagnosticsScreen'
 import { CallHubScreen } from './screens/CallHubScreen'
 import { LabsScreen } from './screens/LabsScreen'
 
+// Editorial nitro-ui.com light theme across tab bar, inputs, and keyboard.
+Appearance.setColorScheme('light')
+
 const Tab = createBottomTabNavigator()
 
 export function App() {
-  // The showcase is designed dark-only: force a dark tab bar, keyboard, and
-  // native text-input colors regardless of the phone's system appearance.
-  useEffect(() => {
-    try {
-      Appearance.setColorScheme('dark')
-    } catch {
-      // Appearance is best-effort; the custom surfaces are dark either way.
-    }
-  }, [])
-
   return (
     <NavigationContainer>
       <Tab.Navigator>

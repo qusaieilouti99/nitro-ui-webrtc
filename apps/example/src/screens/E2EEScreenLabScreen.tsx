@@ -3,15 +3,7 @@ import { ScrollView, ScrollViewContent, Text, View, useSafeAreaInsets } from 'ni
 import { FrameCryptor, KeyProvider } from 'nitro-ui-webrtc-e2ee'
 import { ScreenCapture, type ScreenCaptureStatus } from 'nitro-ui-webrtc-screen'
 import { ActionButton } from '../components/ActionButton'
-import {
-  MetricTile,
-  ScreenHeader,
-  SectionCard,
-  StatusPill,
-  THEME,
-  TYPE,
-  withAlpha,
-} from '../components/DesignSystem'
+import { Card, Hairline, ListRow, StatCell, StatusPill, THEME } from '../components/DesignSystem'
 
 interface AssertionRow {
   title: string
@@ -36,12 +28,8 @@ export function E2EEScreenLabScreen({ embedded = false }: { embedded?: boolean }
   )
 
   useEffect(() => {
-    const sub = ScreenCapture.addOnStatusChangeListener((next) => {
-      setScreenStatus(next)
-    })
-    return () => {
-      sub.remove()
-    }
+    const sub = ScreenCapture.addOnStatusChangeListener(setScreenStatus)
+    return () => sub.remove()
   }, [])
 
   const runE2EESuite = useCallback(() => {
@@ -60,7 +48,6 @@ export function E2EEScreenLabScreen({ embedded = false }: { embedded?: boolean }
       const sender = new FrameCryptor('alice', senderKeys)
       const receiver = new FrameCryptor('alice', receiverKeys)
 
-      // 1. Round-trip throughput: 100 x 4 KB frames = 400 KB
       const frameCount = 100
       const frameSize = 4096
       const sample = new ArrayBuffer(frameSize)
@@ -86,7 +73,6 @@ export function E2EEScreenLabScreen({ embedded = false }: { embedded?: boolean }
       const elapsedMs = performance.now() - t0
       const mbPerSec = ((frameCount * frameSize) / (1024 * 1024)) / Math.max(0.001, elapsedMs / 1000)
 
-      // 2. Tamper detection (flip 1 bit in GCM tag)
       const tampered = lastCiphertext.slice(0)
       const tamperedBytes = new Uint8Array(tampered)
       tamperedBytes[tamperedBytes.byteLength - 1] ^= 0x01
@@ -97,7 +83,6 @@ export function E2EEScreenLabScreen({ embedded = false }: { embedded?: boolean }
         tamperRejected = true
       }
 
-      // 3. Forward-secret HKDF key ratcheting (+2 steps ahead)
       senderKeys.ratchetKey('alice', 0)
       senderKeys.ratchetKey('alice', 0)
       const postRatchetCipher = sender.encryptFrame(sample, 500)
@@ -113,18 +98,18 @@ export function E2EEScreenLabScreen({ embedded = false }: { embedded?: boolean }
         keyRatchets: rStats.keyRatchets,
         assertions: [
           {
-            title: '100 × 4 KB SFrame AES-256-GCM Round-Trip',
+            title: '100 × 4 KB SFrame Round-Trip',
             detail: `${elapsedMs.toFixed(1)} ms (${mbPerSec.toFixed(2)} MB/s enc + dec)`,
             passed: allMatch,
           },
           {
             title: '1-Bit Ciphertext Tamper Rejection',
-            detail: `GCM tag verified — auth failures recorded: ${rStats.decryptionFailures}`,
+            detail: `GCM auth tag verified (${rStats.decryptionFailures} failure recorded)`,
             passed: tamperRejected,
           },
           {
-            title: 'RFC 5869 HKDF-SHA256 Auto-Ratchet (+2 Steps)',
-            detail: `Receiver advanced key ring automatically (${rStats.keyRatchets} ratchets)`,
+            title: 'HKDF-SHA256 Auto-Ratchet (+2)',
+            detail: `Receiver advanced key ring automatically`,
             passed: ratchetOk,
           },
         ],
@@ -136,160 +121,146 @@ export function E2EEScreenLabScreen({ embedded = false }: { embedded?: boolean }
 
   const allPassed = report !== undefined && report.assertions.every((a) => a.passed)
 
-  const screenColor =
-    screenStatus.state === 'capturing' ? THEME.green : screenStatus.state === 'error' ? THEME.red : THEME.textSecondary
-
   return (
     <ScrollView layout={{ flex: 1 }} style={{ background: THEME.bg }} showsVerticalScrollIndicator={false}>
       <ScrollViewContent
         layout={{
-          paddingTop: embedded ? 10 : insets.top + 12,
-          paddingBottom: insets.bottom + 36,
+          paddingTop: embedded ? 8 : insets.top + 12,
+          paddingBottom: insets.bottom + 32,
           paddingHorizontal: 16,
-          gap: 14,
+          gap: 16,
         }}
       >
-        <ScreenHeader
-          eyebrow="LABS"
-          title="E2EE & Screen"
-          subtitle="Shared C++20 SFrame AES-256-GCM · ReplayKit / MediaProjection"
-          badge={report ? (allPassed ? 'ALL PASS' : 'CHECK') : 'C++20'}
-          badgeColor={report ? (allPassed ? THEME.green : THEME.red) : THEME.purple}
-        />
+        <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+          <View layout={{ flex: 1, gap: 2 }}>
+            <Text fontSize={24} fontWeight="bold" color={THEME.ink}>
+              E2EE & Screen
+            </Text>
+            <Text fontSize={13} color={THEME.inkSecondary}>
+              Shared C++20 SFrame · ReplayKit / MediaProjection
+            </Text>
+          </View>
+          <StatusPill
+            label={report ? (allPassed ? 'All Pass' : 'Check') : 'C++20'}
+            dotColor={report ? (allPassed ? THEME.greenBright : THEME.red) : THEME.nitro}
+          />
+        </View>
 
-        <SectionCard
-          eyebrow="CRYPTO SUITE"
-          title="SFrame AES-256-GCM"
-          subtitle="One zero-dependency C++20 implementation, compiled for iOS and Android"
-        >
-          <ActionButton label="Run C++20 Crypto Suite" icon="lock" tone="primary" onPress={runE2EESuite} />
+        <Card title="SFrame AES-256-GCM Suite" trailing="Shared C++20">
+          <Text fontSize={13} color={THEME.inkSecondary}>
+            Zero-dependency C++20 AES-256-GCM and RFC 5869 HKDF-SHA256 compiled once for iOS and Android.
+          </Text>
+          <ActionButton label="Run C++20 Crypto Suite" tone="primary" onPress={runE2EESuite} />
 
           {errorMsg !== undefined ? (
-            <Text fontSize={TYPE.caption} fontWeight="medium" color={THEME.red}>
+            <Text fontSize={13} color={THEME.red}>
               {errorMsg}
             </Text>
           ) : null}
 
           {report !== undefined ? (
-            <View layout={{ gap: 12 }}>
-              <View
-                style={{ background: withAlpha(THEME.green, 0x1a), cornerRadius: 16 }}
-                layout={{ paddingHorizontal: 16, paddingVertical: 14, gap: 2 }}
-              >
-                <Text fontSize={TYPE.micro} fontWeight="semibold" color={THEME.green}>
-                  ENCRYPT + DECRYPT THROUGHPUT
+            <View layout={{ gap: 12, paddingTop: 4 }}>
+              <Hairline />
+              <View layout={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' }}>
+                <Text fontSize={32} fontWeight="bold" color={THEME.ink}>
+                  {`${report.throughputMbPerSec.toFixed(2)} MB/s`}
                 </Text>
-                <Text fontSize={34} fontWeight="bold" color={THEME.textPrimary}>
-                  {`${report.throughputMbPerSec.toFixed(1)} MB/s`}
-                </Text>
-                <Text fontSize={11} color={THEME.textSecondary}>
-                  {`400 KB round-trip in ${report.elapsedMs.toFixed(1)} ms`}
+                <Text fontSize={13} color={THEME.inkSecondary}>
+                  {`400 KB in ${report.elapsedMs.toFixed(1)} ms`}
                 </Text>
               </View>
 
-              <View layout={{ flexDirection: 'row', gap: 8 }}>
-                <MetricTile label="FRAMES" value={`${report.encryptedFrames}`} accent={THEME.cyan} />
-                <MetricTile label="RATCHETS" value={`${report.keyRatchets}`} accent={THEME.purple} />
-                <MetricTile
-                  label="ASSERTIONS"
-                  value={`${report.assertions.filter((a) => a.passed).length}/${report.assertions.length}`}
-                  accent={allPassed ? THEME.green : THEME.red}
-                />
+              <View layout={{ flexDirection: 'row', gap: 10 }}>
+                <StatCell label="Frames" value={`${report.encryptedFrames}`} />
+                <StatCell label="Ratchets" value={`${report.keyRatchets}`} valueColor={THEME.nitro} />
               </View>
 
-              <View layout={{ gap: 8 }}>
-                {report.assertions.map((row) => {
-                  const c = row.passed ? THEME.green : THEME.red
-                  return (
+              <View layout={{ gap: 10 }}>
+                {report.assertions.map((row, idx) => (
+                  <View key={row.title} layout={{ gap: 4 }}>
+                    {idx > 0 ? <Hairline /> : null}
                     <View
-                      key={row.title}
-                      style={{ background: THEME.surfaceRaised, cornerRadius: 14 }}
-                      layout={{ padding: 12, flexDirection: 'row', alignItems: 'center', gap: 12 }}
+                      layout={{
+                        flexDirection: 'row',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        paddingTop: idx > 0 ? 8 : 0,
+                        gap: 10,
+                      }}
                     >
-                      <View
-                        style={{ background: withAlpha(c, 0x2e), cornerRadius: 15 }}
-                        layout={{ width: 30, height: 30, alignItems: 'center', justifyContent: 'center' }}
-                      >
-                        <Text fontSize={15} fontWeight="bold" color={c}>
-                          {row.passed ? '✓' : '✕'}
-                        </Text>
-                      </View>
                       <View layout={{ flex: 1, gap: 2 }}>
-                        <Text fontSize={13} fontWeight="semibold" color={THEME.textPrimary}>
+                        <Text fontSize={14} fontWeight="semibold" color={THEME.ink}>
                           {row.title}
                         </Text>
-                        <Text fontSize={11} color={THEME.textSecondary}>
+                        <Text fontSize={12} color={THEME.inkSecondary}>
                           {row.detail}
                         </Text>
                       </View>
+                      <StatusPill
+                        label={row.passed ? 'Pass' : 'Fail'}
+                        dotColor={row.passed ? THEME.greenBright : THEME.red}
+                      />
                     </View>
-                  )
-                })}
+                  </View>
+                ))}
               </View>
             </View>
-          ) : (
-            <Text fontSize={TYPE.caption} color={THEME.textMuted} lineHeight={17}>
-              Verifies AES-256-GCM encrypt/decrypt, authentication-tag tamper rejection, and forward-secret HKDF-SHA256 ratcheting natively in C++20.
-            </Text>
-          )}
-        </SectionCard>
+          ) : null}
+        </Card>
 
-        <SectionCard
-          eyebrow="SCREEN SHARE"
-          title="Native screen capture"
-          subtitle="iOS ReplayKit (in-app + broadcast extension) · Android MediaProjection"
-          rightBadge={screenStatus.state.toUpperCase()}
-          rightBadgeColor={screenColor}
+        <Card
+          title="Native Screen Capture"
+          trailing={screenStatus.state.charAt(0).toUpperCase() + screenStatus.state.slice(1)}
+          padding={0}
         >
-          <View layout={{ flexDirection: 'row', gap: 8 }}>
-            <MetricTile
-              label="SUPPORTED"
-              value={screenStatus.isSupported ? 'Yes' : 'No'}
-              accent={screenStatus.isSupported ? THEME.green : THEME.red}
-            />
-            <MetricTile label="STATE" value={screenStatus.state} accent={screenColor} />
-          </View>
-
+          <ListRow
+            title="Platform Support"
+            subtitle="iOS ReplayKit · Android 14+ MediaProjection"
+            value={screenStatus.isSupported ? 'Supported' : 'Unavailable'}
+            valueColor={screenStatus.isSupported ? THEME.green : THEME.red}
+            showDivider
+          />
           {screenStatus.activeTrackId !== undefined ? (
-            <StatusPill label={`TRACK ${screenStatus.activeTrackId}`} color={THEME.cyan} />
+            <ListRow title="Active Track" value={screenStatus.activeTrackId} showDivider />
           ) : null}
-          {screenStatus.errorMessage !== undefined ? (
-            <Text fontSize={11} fontWeight="medium" color={THEME.red}>
-              {screenStatus.errorMessage}
-            </Text>
-          ) : null}
-
-          <View layout={{ flexDirection: 'row', gap: 8 }}>
-            <ActionButton
-              fill
-              compact
-              label="Start Capture"
-              tone="primary"
-              onPress={() => {
-                ScreenCapture.startCapture({ width: 1280, height: 720, fps: 30 })
-                  .then(setScreenStatus)
-                  .catch((err) => {
-                    setScreenStatus({
-                      state: 'error',
-                      isSupported: ScreenCapture.isSupported(),
-                      errorMessage: err instanceof Error ? err.message : String(err),
+          <View layout={{ padding: 16, gap: 10 }}>
+            {screenStatus.errorMessage !== undefined ? (
+              <Text fontSize={12} color={THEME.red}>
+                {screenStatus.errorMessage}
+              </Text>
+            ) : null}
+            <View layout={{ flexDirection: 'row', gap: 10 }}>
+              <ActionButton
+                fill
+                compact
+                label="Start Capture"
+                tone="dark"
+                onPress={() => {
+                  ScreenCapture.startCapture({ width: 1280, height: 720, fps: 30 })
+                    .then(setScreenStatus)
+                    .catch((err) => {
+                      setScreenStatus({
+                        state: 'error',
+                        isSupported: ScreenCapture.isSupported(),
+                        errorMessage: err instanceof Error ? err.message : String(err),
+                      })
                     })
-                  })
-              }}
-            />
-            <ActionButton
-              fill
-              compact
-              label="Stop Capture"
-              tone="neutral"
-              onPress={() => {
-                ScreenCapture.stopCapture()
-                  .then(() => setScreenStatus(ScreenCapture.getStatus()))
-                  .catch(() => {})
-              }}
-            />
+                }}
+              />
+              <ActionButton
+                fill
+                compact
+                label="Stop"
+                tone="neutral"
+                onPress={() => {
+                  ScreenCapture.stopCapture()
+                    .then(() => setScreenStatus(ScreenCapture.getStatus()))
+                    .catch(() => {})
+                }}
+              />
+            </View>
           </View>
-        </SectionCard>
+        </Card>
       </ScrollViewContent>
     </ScrollView>
   )
