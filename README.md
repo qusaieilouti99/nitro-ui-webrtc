@@ -7,7 +7,7 @@
 [![CI](https://github.com/qusaieilouti99/nitro-ui-webrtc/actions/workflows/ci.yml/badge.svg)](https://github.com/qusaieilouti99/nitro-ui-webrtc/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![NitroUI](https://img.shields.io/badge/NitroUI-0.3.x-7c3aed.svg)](https://nitro-ui.com)
-[![Chromium iOS](https://img.shields.io/badge/Chromium%20iOS-M158-2563eb.svg)](./engine/README.md)
+[![Chromium iOS](https://img.shields.io/badge/Chromium%20iOS-M150%20E2EE-2563eb.svg)](./engine/README.md)
 [![Chromium Android](https://img.shields.io/badge/Chromium%20Android-M150-16a34a.svg)](./engine/README.md)
 
 **Precompiled Chromium Core · Zero UI-Thread Blocking · Pluggable Native Architecture · Zero-Copy `ArrayBuffer` DataChannels · Shared C++20 E2EE · Pre-Encode GPU Filters · W3C `web-compat`**
@@ -16,44 +16,36 @@
 
 ---
 
-## 🎬 Live Hardware Showcase (iPhone 15 ↔ Galaxy S24 Ultra)
+## 🎬 Live Hardware Showcase (iPhone 15 · Chromium M150 E2EE + Metal + Liquid Glass)
 
-Real end-to-end recordings captured directly on physical hardware running **iPhone 15 (Chromium M158)** and **Samsung Galaxy S24 Ultra (Android 17, Chromium M150)**:
+Real recordings captured directly on physical **iPhone 15** running our precompiled Chromium M150 E2EE engine (`nitro-ui-webrtc`, `view`, `e2ee`, `processors`, and `screen`), playing inline below:
 
 <div align="center">
 <table>
   <tr>
-    <td align="center" width="25%">
-      <a href="./docs/media/demo-live-call-e2ee.mp4">
-        <img src="./docs/media/screenshot-live-call.png" width="190" alt="Live WebRTC Video and GPU Filters" />
+    <td align="center" width="33%">
+      <a href="./docs/media/demo-live-call-filters.mp4">
+        <img src="./docs/media/demo-live-call-filters.gif" width="240" alt="Live Sealed WebRTC Call and Metal GPU Filters" />
       </a><br />
-      <b>Live Video &amp; GPU Filters</b><br />
-      <sub>720×1280 · Metal / OpenGL ES 2.0</sub><br />
-      <a href="./docs/media/demo-live-call-e2ee.mp4">▶ Watch Video (MP4)</a>
+      <b>Live Call &amp; Metal GPU Filters</b><br />
+      <sub>Pre-encode Metal shaders · Liquid Glass · PiP</sub><br />
+      <a href="./docs/media/demo-live-call-filters.mp4">▶ Watch Full HD (MP4)</a>
     </td>
-    <td align="center" width="25%">
-      <a href="./docs/media/demo-labs-benchmarks.mp4">
-        <img src="./docs/media/screenshot-e2ee.png" width="190" alt="Shared C++20 SFrame AES-256-GCM Suite" />
+    <td align="center" width="33%">
+      <a href="./docs/media/demo-live-e2ee.mp4">
+        <img src="./docs/media/demo-live-e2ee.gif" width="240" alt="Live Native RTP Media E2EE and Encrypted DataChannel" />
       </a><br />
-      <b>Shared C++20 E2EE</b><br />
-      <sub>SFrame AES-256-GCM · HKDF Ratchet</sub><br />
-      <a href="./docs/media/demo-labs-benchmarks.mp4">▶ Watch Video (MP4)</a>
+      <b>Live Media E2EE &amp; DataChannel</b><br />
+      <sub>1,457+ AES-256-GCM frames sealed &amp; opened · HKDF ratchet</sub><br />
+      <a href="./docs/media/demo-live-e2ee.mp4">▶ Watch Full HD (MP4)</a>
     </td>
-    <td align="center" width="25%">
-      <a href="./docs/media/demo-labs-benchmarks.mp4">
-        <img src="./docs/media/screenshot-datachannel.png" width="190" alt="Zero-Copy 1 MB DataChannel Benchmark" />
+    <td align="center" width="33%">
+      <a href="./docs/media/demo-encrypted-messages.mp4">
+        <img src="./docs/media/demo-encrypted-messages.gif" width="240" alt="Standalone Encrypted Messages Wire Inspector" />
       </a><br />
-      <b>Zero-Copy DataChannel</b><br />
-      <sub>10–12 MB/s · No Base64 · Checksummed</sub><br />
-      <a href="./docs/media/demo-labs-benchmarks.mp4">▶ Watch Video (MP4)</a>
-    </td>
-    <td align="center" width="25%">
-      <a href="./docs/media/demo-diagnostics-codecs.mp4">
-        <img src="./docs/media/screenshot-diagnostics.png" width="190" alt="Chromium Hardware Video Codecs and Leak Inspector" />
-      </a><br />
-      <b>Codecs &amp; Diagnostics</b><br />
-      <sub>AV1 · H265 · H264 · VP9 · VP8</sub><br />
-      <a href="./docs/media/demo-diagnostics-codecs.mp4">▶ Watch Video (MP4)</a>
+      <b>Zero-Copy Encrypted Messages</b><br />
+      <sub>Plaintext vs. SFrame wire ciphertext · C++20</sub><br />
+      <a href="./docs/media/demo-encrypted-messages.mp4">▶ Watch Full HD (MP4)</a>
     </td>
   </tr>
 </table>
