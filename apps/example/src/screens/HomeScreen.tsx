@@ -26,7 +26,6 @@ const STUDIES: readonly { route: Exclude<keyof DemoRoutes, 'Home' | 'Call'>; pkg
 export function HomeScreen() {
   const page = usePagePadding(20, 24)
   const navigation = useNavigation<StackNavigationProp<DemoRoutes>>()
-  const openCall = useTap(() => navigation.navigate('Call'))
 
   return (
     <ScrollView style={{ background: color.paper }} showsVerticalScrollIndicator={false} contentInsetAdjustmentBehavior="never">
@@ -41,16 +40,12 @@ export function HomeScreen() {
         </View>
 
         <Rule marks />
-        <View layout={{ paddingTop: 20, paddingBottom: 22, gap: 8 }} gestureRecognizers={openCall}>
-          <Label>nitro-ui-webrtc + processors + e2ee</Label>
-          <View layout={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-            <Display size={30}>Call</Display>
-            <Text fontSize={22} lineHeight={30} color={color.accentText}>
-              →
-            </Text>
-          </View>
-          <Body>One live call with everything in it: camera looks, messages, and encryption you can watch.</Body>
-        </View>
+        <StudyRow
+          pkg="nitro-ui-webrtc + processors + e2ee"
+          title="Call"
+          summary="One live call with everything in it: camera looks, messages, and encryption you can watch."
+          onPress={() => navigation.navigate('Call')}
+        />
         <Rule marks />
         {STUDIES.map((study) => (
           <View key={study.route}>
@@ -80,10 +75,8 @@ function StudyRow({ pkg, title, summary, onPress }: { pkg: string; title: string
     <View layout={{ paddingVertical: 18, gap: 6 }} gestureRecognizers={tap}>
       <Label>{pkg}</Label>
       <View layout={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-        <Text fontSize={19} lineHeight={24} fontWeight="semibold" color={color.ink}>
-          {title}
-        </Text>
-        <Text fontSize={19} lineHeight={24} color={color.accentText}>
+        <Display size={24}>{title}</Display>
+        <Text fontSize={20} lineHeight={26} color={color.accentText}>
           →
         </Text>
       </View>
