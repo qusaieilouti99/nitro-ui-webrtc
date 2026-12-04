@@ -23,6 +23,10 @@ final class HybridRtpSender: HybridRtpSenderSpec {
     return try? WebRTCConverters.wrapTrack(nativeTrack)
   }
 
+  var supportsNativeFrameEncryption: Bool {
+    return nativeSender.responds(to: NSSelectorFromString("setNativeFrameEncryptorPointer:"))
+  }
+
   func replaceTrack(track: (any HybridMediaStreamTrackSpec)?) throws -> any Promise<Void> {
     return Promise_void.parallel(WebRTCEngine.shared.signalingQueue) { [weak self] in
       guard let self else { throw RuntimeError("RtpSender was deallocated.") }

@@ -15,6 +15,17 @@ class HybridRtpSender(
   override val track: HybridMediaStreamTrackSpec?
     get() = nativeSender.track()?.let { WebRTCConverters.wrapTrack(it) }
 
+  override val supportsNativeFrameEncryption: Boolean
+    get() = findBridgeMethod() != null
+
+  private fun findBridgeMethod(): java.lang.reflect.Method? {
+    return try {
+      nativeSender.javaClass.getMethod("setNitroFrameEncryptorBridge", Long::class.javaPrimitiveType)
+    } catch (_: NoSuchMethodException) {
+      null
+    }
+  }
+
   override fun replaceTrack(track: HybridMediaStreamTrackSpec?): Promise<Unit> {
     return Promise.parallel(WebRTCEngine.signalingExecutor) {
       val nativeTrack = when (track) {
@@ -54,6 +65,11 @@ class HybridRtpSender(
   }
 
   override fun setNativeFrameEncryptor(nativePointer: Long) {
+    val bridgeMethod = findBridgeMethod()
+    if (bridgeMethod != null) {
+      bridgeMethod.invoke(nativeSender, nativePointer)
+      return
+    }
     if (nativePointer == 0L) {
       nativeSender.setFrameEncryptor(null)
     } else {

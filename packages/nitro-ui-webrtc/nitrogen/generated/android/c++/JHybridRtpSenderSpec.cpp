@@ -13,12 +13,12 @@
 #include <NitroModules/JSIConverter+JHybridObject.hpp>
 #include <NitroModules/JNIConverter+Optional.hpp>
 #include <NitroModules/JSIConverter+JOptional.hpp>
+#include <NitroModules/JNIConverter+Primitives.hpp>
+#include <NitroModules/JSIConverter+JNIPrimitives.hpp>
 #include <NitroModules/JNIConverter+Promise.hpp>
 #include <NitroModules/JSIConverter+JTypedPromise.hpp>
 #include <NitroWebRTC/private/JRtpSendParameters.hpp>
 #include <NitroWebRTC/private/JRTCStatsReport.hpp>
-#include <NitroModules/JNIConverter+Primitives.hpp>
-#include <NitroModules/JSIConverter+JNIPrimitives.hpp>
 
 namespace margelo::nitro::webrtc {
 
@@ -30,6 +30,7 @@ namespace margelo::nitro::webrtc {
     static const auto hybridClass = HybridClass::create<Class>([](HybridClass& clazz) {
       clazz.registerHybridProperty("id", &JHybridRtpSenderSpec::getId);
       clazz.registerHybridProperty("track", &JHybridRtpSenderSpec::getTrack);
+      clazz.registerHybridProperty("supportsNativeFrameEncryption", &JHybridRtpSenderSpec::getSupportsNativeFrameEncryption);
       clazz.registerHybridMethod("replaceTrack", &JHybridRtpSenderSpec::replaceTrack);
       clazz.registerHybridMethod("getParameters", &JHybridRtpSenderSpec::getParameters);
       clazz.registerHybridMethod("setParameters", &JHybridRtpSenderSpec::setParameters);
@@ -80,6 +81,11 @@ namespace margelo::nitro::webrtc {
   }
   jni::local_ref<JOptional<JHybridMediaStreamTrackSpecJavaPart>> JHybridRtpSenderSpec::getTrack() {
     static const auto __method = CxxPart::getClass()->getNonvirtualMethod<jni::local_ref<JOptional<JHybridMediaStreamTrackSpecJavaPart>>()>("getTrack");
+    auto __result = __method(_javaPart, CxxPart::getClass());
+    return __result;
+  }
+  jboolean JHybridRtpSenderSpec::getSupportsNativeFrameEncryption() {
+    static const auto __method = CxxPart::getClass()->getNonvirtualMethod<jboolean()>("getSupportsNativeFrameEncryption");
     auto __result = __method(_javaPart, CxxPart::getClass());
     return __result;
   }

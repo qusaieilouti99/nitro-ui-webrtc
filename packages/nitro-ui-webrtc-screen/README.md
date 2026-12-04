@@ -1,17 +1,13 @@
-# 🖥️ `nitro-ui-webrtc-screen`
+# `nitro-ui-webrtc-screen`
 
 **Native screen sharing plugin (iOS ReplayKit + Android 14+ `MediaProjection`) for [`nitro-ui-webrtc`](../nitro-ui-webrtc/README.md).**
 
----
-
-## ✨ Highlights
-
-- **iOS:** Zero-setup in-app screen capture via `RPScreenRecorder`, plus `RPSystemBroadcastPickerView` system-wide broadcast trigger and a ready-to-drop Broadcast Upload Extension template in [`templates/ios-broadcast-extension/SampleHandler.swift`](./templates/ios-broadcast-extension/SampleHandler.swift).
-- **Android:** `MediaProjection` + `ScreenCapturerAndroid` paired with an Android 14+ compliant `ScreenCaptureForegroundService` (`FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION`) that starts and stops automatically with capture lifecycle.
+- **iOS:** Zero-setup in-app screen capture via `RPScreenRecorder`, plus `RPSystemBroadcastPickerView` system-wide broadcast support with a ready-to-drop Broadcast Upload Extension template in [`templates/ios-broadcast-extension/SampleHandler.swift`](./templates/ios-broadcast-extension/SampleHandler.swift).
+- **Android:** `MediaProjection` + `ScreenCapturerAndroid` paired with an Android 14+ compliant `ScreenCaptureForegroundService` (`FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION`) started and stopped automatically with capture lifecycle.
 
 ---
 
-## 📦 Installation
+## Installation
 
 ```bash
 bun add nitro-ui-webrtc nitro-ui-webrtc-screen
@@ -36,27 +32,65 @@ Add these permissions and service entry to your app's `AndroidManifest.xml`:
 
 ---
 
-## 🚀 Usage
+## Usage (Capturing & Previewing with `<RTCVideoView>`)
 
-```ts
-import { ScreenCapture } from 'nitro-ui-webrtc-screen'
+```tsx
+import { useEffect, useState } from 'react'
+import { RTCVideoView } from 'nitro-ui-webrtc-view'
+import { ScreenCapture, type ScreenCaptureStatus } from 'nitro-ui-webrtc-screen'
 
-const status = await ScreenCapture.startCapture({
-  width: 1280,
-  height: 720,
-  fps: 30,
-  // Optional iOS system-wide Broadcast Upload Extension bundle ID:
-  // iosBroadcastExtensionBundleId: 'com.yourapp.broadcast',
-})
+export function ScreenSharePreview() {
+  const [status, setStatus] = useState<ScreenCaptureStatus>(() => ScreenCapture.getStatus())
 
-console.log(status.state, status.activeTrackId)
+  useEffect(() => {
+    const sub = ScreenCapture.addOnStatusChangeListener(setStatus)
+    return () => sub.remove()
+  }, [])
 
-// Later:
-await ScreenCapture.stopCapture()
+  async function toggleShare() {
+    if (status.state === 'capturing') {
+      await ScreenCapture.stopCapture()
+      return
+    }
+    const next = await ScreenCapture.startCapture({
+      width: 1280,
+      height: 720,
+      fps: 30,
+      // Optional iOS system-wide Broadcast Upload Extension settings:
+      // appGroupId: 'group.com.yourapp.broadcast',
+      // broadcastExtensionBundleId: 'com.yourapp.broadcast',
+    })
+    setStatus(next)
+  }
+
+  return (
+    <RTCVideoView
+      track={
+        status.activeTrackId !== undefined
+          ? { id: status.activeTrackId, isLocal: true }
+          : undefined
+      }
+      objectFit="contain"
+      layout={{ flex: 1 }}
+    />
+  )
+}
 ```
 
 ---
 
-## 📄 License
+## API Reference
+
+| Method | Signature | Description |
+|---|---|---|
+| `ScreenCapture.isSupported()` | `() => boolean` | Returns `true` if ReplayKit (iOS) or `MediaProjection` (Android) is available. |
+| `ScreenCapture.getStatus()` | `() => ScreenCaptureStatus` | Current state (`'idle' \| 'starting' \| 'capturing' \| 'stopped' \| 'error'`), `isSupported`, `activeTrackId`, `errorMessage`. |
+| `ScreenCapture.startCapture(options)` | `(options: ScreenCaptureOptions) => Promise<ScreenCaptureStatus>` | Requests system permission and starts screen capture. |
+| `ScreenCapture.stopCapture()` | `() => Promise<void>` | Stops capture and tears down the Android foreground service cleanly. |
+| `ScreenCapture.addOnStatusChangeListener(cb)` | `(cb: (status: ScreenCaptureStatus) => void) => { remove(): void }` | Subscribes to capture start, stop, and OS interruption events. |
+
+---
+
+## License
 
 MIT © [Qusai Eilouti](https://github.com/qusaieilouti99)

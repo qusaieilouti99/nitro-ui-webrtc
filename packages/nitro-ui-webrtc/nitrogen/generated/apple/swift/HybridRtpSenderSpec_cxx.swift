@@ -138,6 +138,11 @@ public final class HybridRtpSenderSpec_cxx {
     return value.map { $0.getCxxWrapper() }
   }
 
+  public final func getSupportsNativeFrameEncryption() -> Bool {
+    let value = __implementation.supportsNativeFrameEncryption
+    return value
+  }
+
   // Methods
 
   public final func replaceTrack(track: HybridMediaStreamTrackSpec_cxx?, __outResult: UnsafeMutableRawPointer) -> bridge.Result_void {

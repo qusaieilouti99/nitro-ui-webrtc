@@ -19,11 +19,11 @@
 #include <NitroModules/JSIConverter+JHybridObject.hpp>
 #include <NitroModules/JNIConverter+Optional.hpp>
 #include <NitroModules/JSIConverter+JOptional.hpp>
+#include <NitroModules/JNIConverter+Primitives.hpp>
+#include <NitroModules/JSIConverter+JNIPrimitives.hpp>
 #include <NitroWebRTC/private/JRTCStatsReport.hpp>
 #include <NitroModules/JNIConverter+Promise.hpp>
 #include <NitroModules/JSIConverter+JTypedPromise.hpp>
-#include <NitroModules/JNIConverter+Primitives.hpp>
-#include <NitroModules/JSIConverter+JNIPrimitives.hpp>
 
 namespace margelo::nitro::webrtc {
 
@@ -71,6 +71,7 @@ namespace margelo::nitro::webrtc {
     // Properties
     jni::local_ref<jni::JString> getId();
     jni::local_ref<JOptional<JHybridMediaStreamTrackSpecJavaPart>> getTrack();
+    jboolean getSupportsNativeFrameDecryption();
 
   public:
     // Methods

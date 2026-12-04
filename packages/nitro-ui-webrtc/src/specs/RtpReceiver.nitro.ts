@@ -11,11 +11,19 @@ export declare class RtpReceiver extends HybridObject {
   readonly id: string
   readonly track?: MediaStreamTrack
 
+  /**
+   * True when the linked Chromium WebRTC binary exposes ABI-stable
+   * `NitroFrameCryptorBridge` hooks for native RTP media packet decryption.
+   * Always check this before attaching `nitro-ui-webrtc-e2ee` to media tracks.
+   */
+  readonly supportsNativeFrameDecryption: boolean
+
   getStats(): Promise<RTCStatsReport>
 
   /**
-   * Low-level native extension point for attaching a C++ `webrtc::FrameDecryptorInterface*`
-   * pointer (E2EE / SFrame / custom encoded frame transforms). Pass `0n` to detach.
+   * Low-level native extension point for attaching a C++ `NitroFrameCryptorBridge*`
+   * or `webrtc::FrameDecryptorInterface*` pointer. Pass `0n` to detach.
+   * For `nitro-ui-webrtc-e2ee`, prefer `attachFrameDecryptor(receiver, cryptor)`.
    */
   setNativeFrameDecryptor(nativePointer: Int64): void
 }

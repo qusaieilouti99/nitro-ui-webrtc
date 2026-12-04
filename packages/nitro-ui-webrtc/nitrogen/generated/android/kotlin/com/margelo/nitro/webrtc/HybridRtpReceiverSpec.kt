@@ -36,6 +36,10 @@ abstract class HybridRtpReceiverSpec: HybridObject() {
   @get:Keep
   abstract val track: HybridMediaStreamTrackSpec?
 
+  @get:DoNotStrip
+  @get:Keep
+  abstract val supportsNativeFrameDecryption: Boolean
+
   // Methods
   @DoNotStrip
   @Keep

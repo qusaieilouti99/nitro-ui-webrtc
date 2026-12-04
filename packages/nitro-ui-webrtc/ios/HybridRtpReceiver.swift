@@ -23,6 +23,10 @@ final class HybridRtpReceiver: HybridRtpReceiverSpec {
     return try? WebRTCConverters.wrapTrack(nativeTrack)
   }
 
+  var supportsNativeFrameDecryption: Bool {
+    return nativeReceiver.responds(to: NSSelectorFromString("setNativeFrameDecryptorPointer:"))
+  }
+
   func getStats() throws -> any Promise<RTCStatsReport> {
     let promise = Promise___NitroWebRTC__RTCStatsReport.pending()
     guard let pc = peerConnection else {

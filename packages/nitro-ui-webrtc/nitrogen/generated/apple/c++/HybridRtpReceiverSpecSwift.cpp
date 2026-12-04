@@ -26,6 +26,10 @@ namespace margelo::nitro::webrtc {
     return _swiftPart.getTrack();
   }
 
+  bool HybridRtpReceiverSpecSwift::getSupportsNativeFrameDecryption() {
+    return _swiftPart.getSupportsNativeFrameDecryption();
+  }
+
   // Methods
 
   Promise<::NitroWebRTC::RTCStatsReport> HybridRtpReceiverSpecSwift::getStats() {
@@ -49,6 +53,7 @@ namespace margelo::nitro::webrtc {
     static const auto hybridClass = HybridClass::create<Class>([](HybridClass& clazz) {
       clazz.registerHybridProperty("id", &HybridRtpReceiverSpecSwift::getId);
       clazz.registerHybridProperty("track", &HybridRtpReceiverSpecSwift::getTrack);
+      clazz.registerHybridProperty("supportsNativeFrameDecryption", &HybridRtpReceiverSpecSwift::getSupportsNativeFrameDecryption);
       clazz.registerHybridMethod("getStats", &HybridRtpReceiverSpecSwift::getStats);
       clazz.registerHybridMethod("setNativeFrameDecryptor", &HybridRtpReceiverSpecSwift::setNativeFrameDecryptor);
     });

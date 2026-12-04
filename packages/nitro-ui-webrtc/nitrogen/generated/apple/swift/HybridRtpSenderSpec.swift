@@ -15,6 +15,7 @@ public protocol HybridRtpSenderSpec_protocol: HybridRtpSenderSpec_base, HybridOb
   // Properties
   var id: String { get }
   var track: (any HybridMediaStreamTrackSpec)? { get }
+  var supportsNativeFrameEncryption: Bool { get }
 
   // Methods
   func replaceTrack(track: (any HybridMediaStreamTrackSpec)?) throws -> any Promise<Void>

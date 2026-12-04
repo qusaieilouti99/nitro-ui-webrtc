@@ -137,6 +137,11 @@ public final class HybridRtpReceiverSpec_cxx {
     return value.map { $0.getCxxWrapper() }
   }
 
+  public final func getSupportsNativeFrameDecryption() -> Bool {
+    let value = __implementation.supportsNativeFrameDecryption
+    return value
+  }
+
   // Methods
 
   public final func getStats(__outResult: UnsafeMutableRawPointer) -> bridge.Result_void {

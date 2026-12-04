@@ -295,37 +295,50 @@ dc.addOnBinaryMessageListener((buffer: ArrayBuffer) => {
 ### 3. 🔒 Shared C++20 E2EE (`nitro-ui-webrtc-e2ee`)
 
 ```ts
-import { EncryptedDataChannel, FrameCryptor, KeyProvider } from 'nitro-ui-webrtc-e2ee'
+import {
+  EncryptedDataChannel,
+  FrameCryptor,
+  KeyProvider,
+  attachFrameCryptor,
+  attachFrameDecryptor,
+  isNativeMediaEncryptionSupported,
+} from 'nitro-ui-webrtc-e2ee'
 
 const keys = new KeyProvider({ sharedKeyMode: true, ratchetWindowSize: 16, ratchetSalt: 'room-salt' })
 keys.setSharedKey(roomKey32Bytes, 0)
 
 const cryptor = new FrameCryptor('room-1', keys)
 
-// Live mid-call toggleable E2EE DataChannel
+// 1. Live mid-call toggleable E2EE DataChannel (works on all stock Chromium builds)
 const secureDc = new EncryptedDataChannel(dc, cryptor, true)
 secureDc.sendText('Authenticated AES-256-GCM payload')
 keys.ratchetSharedKey(0) // Forward-secret HKDF-SHA256 ratchet (peer auto-ratchets!)
 
-// Or attach ABI-stable C++ FrameCryptor pointers directly to RTP media senders/receivers
-rtpSender.setNativeFrameEncryptor(cryptor.getNativeEncryptorHandle())
-rtpReceiver.setNativeFrameDecryptor(cryptor.getNativeDecryptorHandle())
+// 2. Native RTP audio/video packet encryption (requires custom engine/ build with bridge hooks)
+const sender = pc.addTrack(videoTrack, ['local-stream'])
+if (isNativeMediaEncryptionSupported(sender)) {
+  const handle = attachFrameCryptor(sender, cryptor)
+  // Later on teardown: handle.detach()
+}
+pc.addOnTrackListener((event) => {
+  if (isNativeMediaEncryptionSupported(event.receiver)) {
+    attachFrameDecryptor(event.receiver, cryptor)
+  }
+})
 ```
 
-### 4. 🔥 Pre-Encode GPU Video Filters & Audio DSP (`nitro-ui-webrtc-processors`)
+### 4. 🔥 Pre-Encode GPU Video Filters (`nitro-ui-webrtc-processors`)
 
 ```ts
-import { AudioProcessor, VideoProcessor } from 'nitro-ui-webrtc-processors'
+import { applyVideoFilter, clearVideoFilter } from 'nitro-ui-webrtc-processors'
 
 // Runs pre-encode off the UI thread (Metal CoreImage on iOS, OpenGL ES 2.0 GPU shaders on Android)
-// Both local preview AND remote peers see the filtered stream live!
-VideoProcessor.setFilter(videoTrack.id, 'noir', 0.85)
-VideoProcessor.clearFilter(videoTrack.id)
-
-// Native PCM16 Audio DSP off the UI thread ('noise-gate' | 'high-pass' | 'voice-clarity' | 'gain-boost' | 'robot')
-AudioProcessor.setFilter('*', 'voice-clarity', 0.75)
-AudioProcessor.clearFilter('*')
+// Both local <RTCVideoView> preview AND remote peers see the filtered stream live!
+applyVideoFilter(videoTrack, 'noir', 0.85)
+clearVideoFilter(videoTrack)
 ```
+
+*(See [`packages/nitro-ui-webrtc-processors/README.md`](./packages/nitro-ui-webrtc-processors/README.md) for the full `PeerConnection` example and notes on experimental `AudioProcessor` custom ADM hooks.)*
 
 ### 5. 📡 Simulcast, SVC & Codec Preferences (`nitro-ui-webrtc`)
 
