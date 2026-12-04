@@ -199,19 +199,19 @@ On Android, `MediaDevices.requestPermissions(camera, microphone)` launches the s
 
 | Export | Summary |
 |---|---|
-| `PeerConnection` | Unified Plan `RTCPeerConnection`: `addTrack`, `removeTrack`, `addTransceiver`, `getSenders`, `getReceivers`, `getTransceivers`, `createDataChannel`, `createOffer`, `createAnswer`, `setLocalDescription`, `setRemoteDescription`, `addIceCandidate`, `restartIce`, `getStats`, `close`, plus `addOn*Listener` subscriptions. |
-| `MediaDevices` | `checkPermissions()`, `requestPermissions(camera, microphone)`, `enumerateDevices()`, `getUserMedia(constraints)`. |
-| `VideoTrack` | `id`, `enabled`, `readyState`, `isLocal`, `getSettings()`, `switchCamera()`, `setZoom(zoom)`, `setTorch(enabled)`, `applyConstraints(constraints)`, `stop()`. |
-| `AudioTrack` | `id`, `enabled`, `readyState`, `volume`, `stop()`, plus `addOnAudioLevelListener(intervalMs, cb)` *(placeholder stub today: emits gain/volume rather than real mic RMS/VAD)*. |
-| `DataChannel` | Binary `ArrayBuffer` (no Base64) + UTF-8 text SCTP channel: `id`, `label`, `ordered`, `readyState`, `bufferedAmount`, `bufferedAmountLowThreshold`, `sendText`, `sendBinary`, `addOnTextMessageListener`, `addOnBinaryMessageListener`, `addOnStateChangeListener`, `addOnBufferedAmountLowListener`, `close()`. |
-| `RtpSender` | `id`, `track`, `supportsNativeFrameEncryption`, `replaceTrack`, `getParameters`, `setParameters`, `getStats`, `setNativeFrameEncryptor(ptr)`. |
-| `RtpReceiver` | `id`, `track`, `supportsNativeFrameDecryption`, `getStats`, `setNativeFrameDecryptor(ptr)`. |
-| `RtpTransceiver` | `mid`, `mediaType`, `direction`, `currentDirection`, `sender`, `receiver`, `setCodecPreferences(codecs)`, `RtpTransceiver.getCapabilities(kind)`, `stop()`. |
-| `AudioSession` | `configure(config)`, `setActive(active)`, `getAvailableRoutes()`, `selectRoute(kind)`, `addOnRouteChangeListener(cb)`. *(Android note: `allowBluetooth` in `configure()` is currently ignored and `AudioManager.requestAudioFocus` is not called.)* |
-| `createSimulcastEncodings` / `prioritizeCodecs` | Helpers for simulcast/SVC encoding presets (`'low-bandwidth' \| 'hd' \| 'fhd' \| 'svc-l3t3'`) and reordering codec capabilities while keeping `RTX`/`RED`/`FEC`. |
-| `WebRTCDebug` | `WebRTCDebug.getStats()` returns live native object counts for leak checks. |
-| React 19 hooks (`nitro-ui-webrtc` or `nitro-ui-webrtc/hooks`) | `useUserMedia`, `usePeerConnectionState`, `useConnectionStats`, `useAudioRoute`, `useAudioLevel` *(placeholder stub)*. |
-| W3C shim (`nitro-ui-webrtc/web-compat`) | Basic W3C subset (`registerWebRTCGlobals()`, `RTCPeerConnection`, `MediaStream`, `MediaStreamTrack`, `RTCDataChannel`, `RTCIceCandidate`, `RTCSessionDescription`, `mediaDevices`). `mediaDevices.getUserMedia` does not auto-request OS permissions, and `getSenders()` returns native `RtpSender` objects rather than full browser shims. |
+| `PeerConnection` | Unified Plan connection: tracks, transceivers, DataChannels, offer/answer, ICE, stats, and listeners. |
+| `MediaDevices` | `checkPermissions`, `requestPermissions`, `enumerateDevices`, `getUserMedia`. |
+| `VideoTrack` | `id`, `enabled`, `readyState`, `isLocal`, `getSettings`, `switchCamera`, `setZoom`, `setTorch`, `applyConstraints`, `stop`. |
+| `AudioTrack` | `id`, `enabled`, `readyState`, `volume`, `stop`, `addOnAudioLevelListener` *(placeholder stub today)*. |
+| `DataChannel` | Binary `ArrayBuffer` (no Base64) and text SCTP transport with pre-listener buffering. |
+| `RtpSender` | `id`, `track`, `supportsNativeFrameEncryption`, `replaceTrack`, `getParameters`, `setParameters`, `getStats`, `setNativeFrameEncryptor`. |
+| `RtpReceiver` | `id`, `track`, `supportsNativeFrameDecryption`, `getStats`, `setNativeFrameDecryptor`. |
+| `RtpTransceiver` | `direction`, `sender`, `receiver`, `setCodecPreferences`, `RtpTransceiver.getCapabilities(kind)`, `stop`. |
+| `AudioSession` | `configure`, `setActive`, `getAvailableRoutes`, `selectRoute`, `addOnRouteChangeListener`. *(Android ignores `allowBluetooth` and does not request audio focus.)* |
+| `createSimulcastEncodings`, `prioritizeCodecs` | Presets: `'low-bandwidth'`, `'hd'`, `'fhd'`, `'svc-l3t3'`; codec ordering preserving `RTX`/`RED`/`FEC`. |
+| `WebRTCDebug` | `WebRTCDebug.getStats()` returns active native instance counts. |
+| React 19 hooks (`nitro-ui-webrtc/hooks`) | `useUserMedia`, `usePeerConnectionState`, `useConnectionStats`, `useAudioRoute`, `useAudioLevel` *(stub)*. |
+| W3C shim (`nitro-ui-webrtc/web-compat`) | Basic W3C subset (`registerWebRTCGlobals()`, `RTCPeerConnection`, `MediaStream`, `RTCDataChannel`, `mediaDevices`). Does not auto-request permissions. |
 
 ---
 

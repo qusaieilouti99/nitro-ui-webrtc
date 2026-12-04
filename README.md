@@ -57,42 +57,46 @@ Captured on a physical **iPhone 15** running our precompiled Chromium M150 E2EE 
 
 `nitro-ui-webrtc` is a modular WebRTC library built for **NitroUI + Nitro v1 + Static Hermes**.
 
-Because NitroUI runs React 19 and JavaScript synchronously on the **Main (UI) thread**, heavy media work (camera capture, video encoding/decoding, Metal and OpenGL ES 2.0 filters, native RTP frame encryption, ICE/DTLS/SCTP, and stats polling) runs off the UI thread on dedicated native queues and Chromium worker threads. *(Note: `EncryptedDataChannel` and direct `FrameCryptor.encryptFrame` calls run synchronously in C++20 on the JS thread.)*
+Because NitroUI runs React 19 and JavaScript synchronously on the **Main (UI) thread**, heavy media work (camera capture, video encoding/decoding, Metal and OpenGL ES 2.0 filters, native RTP frame encryption, ICE/DTLS/SCTP, and stats polling) runs off the UI thread on dedicated native queues and Chromium worker threads.
 
 No `stream.toURL()` string registries and no Base64 encoding on binary DataChannels.
 
 ---
 
-## Current Status & Platform Matrix
+## Current Status & Platform Support
 
-This table reflects what actually works today in code, including platform gaps and caveats:
+| Feature | iOS | Android |
+|---|---|---|
+| **Chromium Engine** | Upstream M150 (E2EE hooks, SwiftPM) | M150 (`webrtc-sdk` Maven; E2EE AAR in progress) |
+| **Calls, Simulcast & Codecs** | Ready | Ready |
+| **Native `<RTCVideoView />`** | Ready (`AVSampleBufferDisplayLayer`, PiP) | Ready (shared `EglBase`, Activity PiP) |
+| **Binary DataChannels** | Ready (`ArrayBuffer`, no Base64) | Ready (`ArrayBuffer`, no Base64) |
+| **DataChannel E2EE** | Ready (C++20 AES-256-GCM + HKDF) | Ready (C++20 AES-256-GCM + HKDF) |
+| **Native RTP Media E2EE** | Ready (H.264 + Opus out of the box) | Needs custom Android E2EE AAR |
+| **GPU Video Filters** | Ready (Metal CoreImage) | Ready (OpenGL ES 2.0 + I420 fallback) |
+| **Audio Routing & CallKit/Telecom** | Ready (`manualAudioSession`) | Partial (`manualAudioSession`; no audio focus) |
+| **W3C `web-compat` Shim** | Basic subset | Basic subset |
+| **Screen Capture** | In-app preview ready | Experimental preview |
+| **Audio DSP (`AudioProcessor`)** | No-op today | No-op today |
+| **Audio Levels (`useAudioLevel`)** | Placeholder stub | Placeholder stub |
 
-| Capability | iOS | Android | Notes |
-|---|---|---|---|
-| **Chromium Engine** | **Upstream M150** (our prebuilt XCFramework with `NitroFrameCryptorBridge` E2EE hooks, via SwiftPM) | **M150** (`io.github.webrtc-sdk:android:150.7871.09` via Maven) | Android currently uses the community `webrtc-sdk/android` M150 AAR while our upstream M150 E2EE `libwebrtc.aar` build in [`engine/`](./engine/README.md) is finalized. |
-| **Audio/Video Calls, Simulcast/SVC, Codecs** | Ready | Ready | Tested 2-phone cross-platform (iPhone 15 <-> Galaxy S24 Ultra). On Android first launch, `requestPermissions` returns before the dialog closes (see core README). |
-| **Native `<RTCVideoView />`** | Ready (`AVSampleBufferDisplayLayer`, Metal rotation, PiP, PNG snapshot) | Ready (shared `EglBase`, `TextureView`/`SurfaceView`, API 26+ Activity PiP, PNG snapshot) | iOS Simulator has no camera (returns a blank track). |
-| **Binary DataChannels (`ArrayBuffer`)** | Ready | Ready | Sends/receives binary `ArrayBuffer` directly (no Base64) with pre-listener buffering. |
-| **DataChannel E2EE (`EncryptedDataChannel`)** | Ready | Ready | Shared C++20 AES-256-GCM + HKDF-SHA256. Use per-direction keys (see [`e2ee` README](./packages/nitro-ui-webrtc-e2ee/README.md)). |
-| **Native RTP Media E2EE (`attachFrameCryptor`)** | **Ready out of the box** (H.264 + Opus verified live on iPhone 15; both peers must link E2EE hooks) | **Requires custom Android E2EE AAR** (current Maven AAR returns `false` for `isNativeMediaEncryptionSupported()`) | Throws a clear error instead of crashing when hooks are absent. Non-H.264 video codecs (AV1/VP8/VP9) require `requireFrameEncryption: true` on both peers. |
-| **Pre-Encode GPU Video Filters** | Ready (Metal CoreImage) | Ready (OpenGL ES 2.0 + I420 fallback) | Runs before encoding so both local preview and remote peers see the filtered stream. |
-| **Audio DSP (`AudioProcessor`)** | No-op today | No-op today | Core currently instantiates Chromium's default ADM with no injection API, so registered audio filters have no audible effect on outbound audio. |
-| **Audio Level Metering (`useAudioLevel`)** | Placeholder stub | Placeholder stub | Currently emits a constant gain/volume value rather than real microphone RMS/VAD. |
-| **Screen Capture (`ScreenCapture`)** | In-app ReplayKit ready; system-wide extension is template-only | Experimental (requires manual `Activity.onActivityResult` wiring; see caveats) | **Cannot be sent over `PeerConnection` from JS yet** (currently registers `activeTrackId` for `<RTCVideoView />` preview only). |
-| **Audio Routing & CallKit/Telecom Handoff** | Ready (`manualAudioSession: true`) | Partial (`manualAudioSession: true` works; `allowBluetooth` option is ignored and audio focus is not requested) | OS call UI stays in standalone CallKit/Telecom libraries. |
-| **W3C `web-compat` Shim** | Basic subset | Basic subset | Covers `RTCPeerConnection`, `MediaStream`, `RTCDataChannel`, `navigator.mediaDevices` (does not auto-request permissions; not a full drop-in for `mediasoup-client` or LiveKit JS). |
+**Key caveats to know upfront:**
+- **Native RTP media E2EE:** Works out of the box on iOS (H.264 + Opus; non-H.264 video requires `requireFrameEncryption: true` on both peers). On Android, the current Maven AAR returns `false` from `isNativeMediaEncryptionSupported()` and throws a clear error instead of crashing.
+- **Screen capture:** Currently previews in `<RTCVideoView />` via `activeTrackId`; attaching a captured screen track to `PeerConnection` from JS is not wired yet.
+- **Audio DSP & levels:** `AudioProcessor` has no audible effect on outbound audio today (core uses Chromium's default ADM), and `useAudioLevel` emits a constant placeholder value rather than real mic RMS.
+- **Android permissions:** `requestPermissions()` returns before the system dialog closes on first launch (see [`packages/nitro-ui-webrtc/README.md`](./packages/nitro-ui-webrtc/README.md)).
 
 ---
 
 ## Packages
 
-| Package | What It Does | Native Layer |
+| Package | Role | Native |
 |---|---|---|
-| [`nitro-ui-webrtc`](./packages/nitro-ui-webrtc/README.md) | Core engine (`PeerConnection`, `MediaDevices`, `AudioSession`, tracks, `DataChannel`, `RtpSender`/`Receiver`/`Transceiver`, Simulcast/SVC helpers, `WebRTCDebug`, React 19 hooks, `web-compat`). Includes and re-exports `RTCVideoView` for convenience. | Swift + Kotlin |
-| [`nitro-ui-webrtc-view`](./packages/nitro-ui-webrtc-view/README.md) | Hardware-accelerated `<RTCVideoView />` subclassing `nitro-ui-renderer`'s native `View`. | Swift + Kotlin |
-| [`nitro-ui-webrtc-e2ee`](./packages/nitro-ui-webrtc-e2ee/README.md) | Shared C++20 SFrame-inspired AES-256-GCM + HKDF-SHA256 (`KeyProvider`, `FrameCryptor`, `EncryptedDataChannel`, `attachFrameCryptor`/`attachFrameDecryptor`). | Shared C++20 |
-| [`nitro-ui-webrtc-processors`](./packages/nitro-ui-webrtc-processors/README.md) | Pre-encode GPU video filters (`blur`, `noir`, `sepia`, `pixelate`, `vivid`, `invert`) plus experimental `AudioProcessor` hook. | Metal (iOS) / OpenGL ES 2.0 (Android) |
-| [`nitro-ui-webrtc-screen`](./packages/nitro-ui-webrtc-screen/README.md) | Screen capture preview via iOS ReplayKit and Android `MediaProjection`. | Swift + Kotlin |
+| [`nitro-ui-webrtc`](./packages/nitro-ui-webrtc/README.md) | Core engine, React 19 hooks, `web-compat` (re-exports `RTCVideoView`) | Swift + Kotlin |
+| [`nitro-ui-webrtc-view`](./packages/nitro-ui-webrtc-view/README.md) | Hardware-accelerated `<RTCVideoView />`, PiP, PNG snapshots | Swift + Kotlin |
+| [`nitro-ui-webrtc-e2ee`](./packages/nitro-ui-webrtc-e2ee/README.md) | Shared C++20 AES-256-GCM + HKDF for DataChannels and RTP media | Shared C++20 |
+| [`nitro-ui-webrtc-processors`](./packages/nitro-ui-webrtc-processors/README.md) | Pre-encode GPU video filters (`blur`, `noir`, `sepia`, `pixelate`, `vivid`, `invert`) | Metal / OpenGL ES 2.0 |
+| [`nitro-ui-webrtc-screen`](./packages/nitro-ui-webrtc-screen/README.md) | Local screen capture preview (iOS ReplayKit, Android `MediaProjection`) | Swift + Kotlin |
 
 Every companion package connects to core through native extension hooks so you can replace any of them with your own renderer, CoreML/MediaPipe filter, or Signal/MLS cryptor. See [`docs/PLUGINS.md`](./docs/PLUGINS.md).
 
@@ -262,13 +266,13 @@ transceiver.setCodecPreferences(prioritizeCodecs(caps, ['video/AV1', 'video/H265
 
 Measured on physical devices during development:
 
-| Test | Hardware | Result |
+| Test | Devices | Result |
 |---|---|---|
-| **2-Phone Cross-Platform Video + Audio + E2EE Chat** | iPhone 15 (iOS M150 E2EE) <-> Samsung Galaxy S24 Ultra (Android M150) | `720x1280` upright video, `5-10 ms` LAN RTT, `0` packet loss, live `EncryptedDataChannel` + HKDF ratcheting, Metal & OpenGL ES 2.0 GPU filters |
-| **Native RTP Media E2EE (Video + Audio)** | Physical iPhone 15 (iOS M150 E2EE) | Smooth H.264 video from Frame #1 (`1,457+` AES-256-GCM frames sealed & opened), live coordinated ON/OFF toggle and key rotation |
-| **1 MB Binary DataChannel** | Samsung Galaxy S24 Ultra | `11.22 MB/s` (`89 ms` end-to-end incl. ICE/DTLS handshake), 100% byte checksum match |
-| **Shared C++20 SFrame AES-256-GCM** | Samsung Galaxy S24 Ultra (debug build) | `2.8 MB/s` on 100x4 KB round-trip, 1-bit tamper rejection, +2 HKDF auto-ratchet recovery |
-| **Hardware Codecs** | Samsung Galaxy S24 Ultra (Android M150) | 5 negotiable video codecs (`AV1`, `H265`, `H264`, `VP9`, `VP8`) + `RTX`, `RED`, `ULPFEC` |
+| **2-Phone Video + Audio + E2EE Chat** | iPhone 15 + Galaxy S24 Ultra | `720x1280` upright video, `5-10 ms` LAN RTT, 0 loss, GPU filters |
+| **Native RTP Media E2EE** | Physical iPhone 15 (M150 E2EE) | Smooth H.264 from Frame #1 (`1,457+` frames), live toggle & rotation |
+| **1 MB Binary DataChannel** | Samsung Galaxy S24 Ultra | `11.22 MB/s` (`89 ms` incl. ICE/DTLS), 100% checksum match |
+| **C++20 AES-256-GCM Suite** | Samsung Galaxy S24 Ultra (debug) | `2.8 MB/s` (100x4 KB), 1-bit tamper rejection, +2 ratchet recovery |
+| **Hardware Video Codecs** | Samsung Galaxy S24 Ultra (M150) | `AV1`, `H265`, `H264`, `VP9`, `VP8` + `RTX`, `RED`, `ULPFEC` |
 
 ---
 

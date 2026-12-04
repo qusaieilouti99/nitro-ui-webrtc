@@ -89,15 +89,15 @@ const pngFilePath = await remoteViewRef.current?.captureFrameToFile()
 
 ## Props
 
-| Prop | Type | Default | Notes |
-|---|---|---|---|
-| `track` | `VideoTrack \| { id: string; isLocal: boolean }` | `undefined` | Pass any local or remote `VideoTrack` (or `{ id, isLocal }` from `ScreenCapture`). |
-| `objectFit` | `'cover' \| 'contain'` | `'cover'` | Aspect-fill (`'cover'`) or letterbox (`'contain'`) inside the view bounds. |
-| `mirror` | `boolean` | `false` | Horizontal flip (typically `true` for front camera preview, `false` for remote peers). |
-| `androidRenderMode` | `'texture' \| 'surface'` | `'texture'` | Use `'texture'` when clipping to rounded corners, overlaying UI, or inside scroll views. Use `'surface'` for lowest latency on full-screen non-scrolling video. |
-| `enablePiP` | `boolean` | `false` | Enables iOS `AVPictureInPictureController` on this view. |
-| `onFirstFrameRendered` | `() => void` | `undefined` | Fires once when the first frame renders. |
-| `onVideoSizeChanged` | `(dims: { width: number; height: number; rotation: number }) => void` | `undefined` | Fires when the decoded video dimensions or rotation change. |
+| Prop | Values / Default | Notes |
+|---|---|---|
+| `track` | `VideoTrack` or `{ id, isLocal }` (`undefined`) | Any local, remote, or screen capture track. |
+| `objectFit` | `'cover'` (default) or `'contain'` | Aspect-fill or letterbox inside view bounds. |
+| `mirror` | `boolean` (`false`) | Horizontal flip (typically `true` for front camera). |
+| `androidRenderMode` | `'texture'` (default) or `'surface'` | `'texture'` supports rounded corners, overlays, and scroll views; `'surface'` minimizes latency. |
+| `enablePiP` | `boolean` (`false`) | Enables iOS `AVPictureInPictureController`. |
+| `onFirstFrameRendered` | `() => void` | Fires once when the first frame paints. |
+| `onVideoSizeChanged` | `(dims) => void` | Receives `{ width, height, rotation }` when dimensions change. |
 
 ## License
 

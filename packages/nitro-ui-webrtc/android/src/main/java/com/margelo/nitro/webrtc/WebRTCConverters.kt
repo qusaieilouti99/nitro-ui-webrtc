@@ -62,7 +62,7 @@ internal object WebRTCConverters {
 
       if (config.requireFrameEncryption == true) {
         cryptoOptions = CryptoOptions.builder()
-          .setSFrameRequireFrameEncryption(true)
+          .setRequireFrameEncryption(true)
           .createCryptoOptions()
       }
     }

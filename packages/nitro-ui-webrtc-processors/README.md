@@ -94,13 +94,13 @@ Do not rely on `AudioProcessor` for live voice processing yet.
 
 ## API Reference
 
-| Export | Signature | Notes |
-|---|---|---|
-| `applyVideoFilter` | `(trackOrId: VideoTrack \| string, filter: VideoFilterType, intensity?: number) => void` | Applies a pre-encode GPU filter to a local `VideoTrack`, a track ID string, or `'*'`. |
-| `clearVideoFilter` | `(trackOrId: VideoTrack \| string) => void` | Removes any active video filter from that track. |
-| `getActiveVideoFilter` | `(trackOrId: VideoTrack \| string) => VideoFilterType` | Returns the active filter name. |
-| `VideoProcessor` | `.setFilter(trackId, filter, intensity?)`, `.clearFilter(trackId)`, `.getActiveFilter(trackId)` | Underlying Nitro v1 `HybridObject` singleton. |
-| `AudioProcessor` | `.setFilter(trackId, filter, intensity?)`, `.clearFilter(trackId)`, `.getActiveFilter(trackId)` | Registry API only; no audible effect on outbound audio today. |
+| Export | Summary |
+|---|---|
+| `applyVideoFilter(trackOrId, filter, intensity?)` | Applies a pre-encode GPU filter to a local `VideoTrack`, a track ID string, or `'*'`. |
+| `clearVideoFilter(trackOrId)` | Removes any active video filter from that track (or `'*'`). |
+| `getActiveVideoFilter(trackOrId)` | Returns the active `VideoFilterType` for that track. |
+| `VideoProcessor` | Underlying Nitro v1 singleton (`setFilter`, `clearFilter`, `getActiveFilter`). |
+| `AudioProcessor` | Registry API only (`setFilter`, `clearFilter`, `getActiveFilter`); no audible effect today. |
 
 Want to plug in CoreML background segmentation or MediaPipe? See [`docs/PLUGINS.md`](../../docs/PLUGINS.md).
 

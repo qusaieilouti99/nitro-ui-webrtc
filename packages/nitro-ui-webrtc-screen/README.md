@@ -105,13 +105,13 @@ export function ScreenSharePreview({ sharing }: { sharing: boolean }) {
 
 ## API Reference
 
-| Method | Signature | Description |
-|---|---|---|
-| `ScreenCapture.isSupported()` | `() => boolean` | Returns `true` if ReplayKit (iOS) or `MediaProjection` (Android API 21+) is available. |
-| `ScreenCapture.getStatus()` | `() => ScreenCaptureStatus` | Current `{ state, isSupported, activeTrackId?, errorMessage? }` snapshot. |
-| `ScreenCapture.startCapture(options)` | `(options: ScreenCaptureOptions) => Promise<ScreenCaptureStatus>` | Starts capture (or launches the Android `MediaProjection` consent prompt on the first call). |
-| `ScreenCapture.stopCapture()` | `() => Promise<void>` | Stops capture, unregisters the track, and stops the Android foreground service. |
-| `ScreenCapture.addOnStatusChangeListener(cb)` | `(cb: (status: ScreenCaptureStatus) => void) => { remove(): void }` | Subscribes to capture start, stop, and OS interruption updates. |
+| Method | Description |
+|---|---|
+| `ScreenCapture.isSupported()` | Returns `true` if ReplayKit (iOS) or `MediaProjection` (Android API 21+) is available. |
+| `ScreenCapture.getStatus()` | Returns `{ state, isSupported, activeTrackId?, errorMessage? }`. |
+| `ScreenCapture.startCapture(options)` | Starts capture (or launches the Android consent prompt on first call). |
+| `ScreenCapture.stopCapture()` | Stops capture, unregisters the track, and stops the Android foreground service. |
+| `ScreenCapture.addOnStatusChangeListener(cb)` | Subscribes to status updates; returns `{ remove() }`. |
 
 ## License
 

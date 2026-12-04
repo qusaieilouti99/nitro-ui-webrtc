@@ -14,13 +14,14 @@ Compiled from a single zero-dependency C++20 codebase for both iOS and Android v
 
 ## Platform Support Today
 
-| Mode | API | Thread | iOS (`nitro-ui-webrtc` default) | Android (`nitro-ui-webrtc` default) |
-|---|---|---|---|---|
-| **DataChannel E2EE** | `new EncryptedDataChannel(dc, cryptor)` | Synchronous C++20 on JS thread | Ready out of the box | Ready out of the box |
-| **Raw Buffer E2EE** | `cryptor.encryptFrame` / `decryptFrame` | Synchronous C++20 on JS thread | Ready out of the box | Ready out of the box |
-| **Native RTP Media E2EE (Audio & Video)** | `attachFrameCryptor` / `attachFrameDecryptor` | Chromium C++ media worker thread | **Ready out of the box** (H.264 + Opus verified live on iPhone 15; both peers must link E2EE hooks) | **Requires custom Android E2EE AAR** (current Maven AAR returns `false` from `isNativeMediaEncryptionSupported()`) |
+| Mode | iOS (default) | Android (default) |
+|---|---|---|
+| **DataChannel E2EE** (`EncryptedDataChannel`) | Ready | Ready |
+| **Raw Buffer E2EE** (`encryptFrame` / `decryptFrame`) | Ready | Ready |
+| **Native RTP Media E2EE** (`attachFrameCryptor` / `attachFrameDecryptor`) | Ready (H.264 + Opus) | Needs custom Android E2EE AAR |
 
-Always check `isNativeMediaEncryptionSupported(sender)` / `isNativeMediaEncryptionSupported(receiver)` before attaching. On builds without `NitroFrameCryptorBridge`, `attachFrameCryptor` throws a descriptive error instead of crashing.
+- Native RTP media E2EE runs on Chromium's C++ media worker thread; `EncryptedDataChannel` and direct `encryptFrame` / `decryptFrame` calls run synchronously in C++20.
+- Always check `isNativeMediaEncryptionSupported(sender)` / `isNativeMediaEncryptionSupported(receiver)` before attaching. On builds without `NitroFrameCryptorBridge`, `attachFrameCryptor` throws a descriptive error instead of crashing.
 
 ---
 
@@ -198,12 +199,12 @@ const stats = cryptor.getStats() // { encryptedFrames, decryptedFrames, decrypti
 
 | Export | Summary |
 |---|---|
-| `KeyProvider` | Stores per-participant (`sharedKeyMode: false`, recommended) or shared (`sharedKeyMode: true`) 32-byte keys, derives AES-256-GCM + salt material via HKDF-SHA256 (`ratchetSalt` required), and advances keys with `ratchetKey(participantId, keyIndex)` / `ratchetSharedKey(keyIndex)`. |
-| `FrameCryptor` | Shared C++20 encryptor/decryptor (`participantId`, `enabled`, `keyIndex`, `encryptFrame`, `decryptFrame`, `getStats`, `resetStats`, `getNativeEncryptorHandle`, `getNativeDecryptorHandle`). |
-| `EncryptedDataChannel` | Wraps a `DataChannel` for AES-256-GCM text messaging with `enabled` toggling and hex wire preview. Use separate outbound and inbound wrappers with distinct keys. |
-| `attachFrameCryptor(sender, cryptor)` | Verifies native support, retains `cryptor` via a `WeakMap` + handle closure, attaches it to `RtpSender`, and returns `{ detach() }`. Keep the handle alive until `detach()`. |
-| `attachFrameDecryptor(receiver, cryptor)` | Verifies native support, retains `cryptor` via a `WeakMap` + handle closure, attaches it to `RtpReceiver`, and returns `{ detach() }`. Keep the handle alive until `detach()`. |
-| `isNativeMediaEncryptionSupported(target)` | Returns `true` if the linked Chromium binary exposes `NitroFrameCryptorBridge` hooks on that `RtpSender` or `RtpReceiver`. |
+| `KeyProvider` | Manages per-participant (`sharedKeyMode: false`) or shared 32-byte keys with HKDF-SHA256 derivation (`ratchetSalt` required) and `ratchetKey` / `ratchetSharedKey`. |
+| `FrameCryptor` | Shared C++20 encryptor/decryptor (`enabled`, `keyIndex`, `encryptFrame`, `decryptFrame`, `getStats`, `resetStats`, native handles). |
+| `EncryptedDataChannel` | Wraps a `DataChannel` for AES-256-GCM text messaging with `enabled` toggle and wire hex preview. Use separate outbound/inbound wrappers. |
+| `attachFrameCryptor` | Verifies support, attaches `FrameCryptor` to `RtpSender`, returns `{ detach() }`. Keep the handle alive until `detach()`. |
+| `attachFrameDecryptor` | Verifies support, attaches `FrameCryptor` to `RtpReceiver`, returns `{ detach() }`. Keep the handle alive until `detach()`. |
+| `isNativeMediaEncryptionSupported` | Returns `true` if the linked Chromium binary exposes `NitroFrameCryptorBridge` on that sender or receiver. |
 
 ## License
 
