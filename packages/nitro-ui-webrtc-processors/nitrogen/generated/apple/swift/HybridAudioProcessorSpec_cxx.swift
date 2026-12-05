@@ -161,4 +161,11 @@ public final class HybridAudioProcessorSpec_cxx {
       return bridge.Result_void.withError(error.toCpp())
     }
   }
+
+  // Static properties
+
+  public class func getIsInPlaceAudioProcessingSupported_NitroWebRTCProcessors_AudioProcessor() -> Bool {
+    let value = HybridAudioProcessor.isInPlaceAudioProcessingSupported
+    return value
+  }
 }

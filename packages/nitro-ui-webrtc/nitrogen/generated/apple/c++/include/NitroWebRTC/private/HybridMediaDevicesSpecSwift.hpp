@@ -62,6 +62,7 @@ namespace margelo::nitro::webrtc {
     static Promise<::NitroWebRTC::MediaPermissions> checkPermissions();
     static Promise<::NitroWebRTC::MediaPermissions> requestPermissions(bool camera, bool microphone);
     static Promise<::NitroWebRTC::UserMediaResult> getUserMedia(const ::NitroWebRTC::UserMediaConstraints& constraints);
+    static swift::Optional<::NitroWebRTC::HybridVideoTrackSpec_cxx> getVideoTrack(const swift::String& trackId);
 
   protected:
     const std::shared_ptr<const HybridClass>& getHybridClass() override {

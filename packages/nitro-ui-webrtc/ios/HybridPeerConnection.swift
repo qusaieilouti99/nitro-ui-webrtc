@@ -3,11 +3,17 @@ internal import NitroModules
 internal import WebRTC
 
 final class HybridPeerConnection: HybridPeerConnectionSpec {
+  private static let baseMemoryBytes = 512 * 1024
+  private static let maxPendingIceCandidates = 128
+  private static let maxPendingTrackEvents = 64
+  private static let maxPendingDataChannels = 64
+
   private let nativePeerConnection: RTCPeerConnection
   private var delegateProxy: PeerConnectionDelegateProxy?
 
   private let lock = NSLock()
   private var isClosed = false
+  private var hasClosedNative = false
   private var _connectionState: PeerConnectionState = .new
   private var _iceConnectionState: IceConnectionState = .new
   private var _iceGatheringState: IceGatheringState = .new
@@ -20,6 +26,7 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   private var pendingTrackEvents: [TrackEvent] = []
   private var hasDataChannelListener = false
   private var pendingDataChannels: [any HybridDataChannelSpec] = []
+  private var receiverStreamIds: [String: [String]] = [:]
 
   private var iceCandidateListeners: [UInt64: any Callback<(IceCandidate?), Void>] = [:]
   private var trackListeners: [UInt64: any Callback<(TrackEvent), Void>] = [:]
@@ -51,19 +58,34 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
 
   deinit {
     let shouldDecrement: Bool
+    let shouldCloseNative: Bool
     lock.lock()
     shouldDecrement = !isClosed
     isClosed = true
+    shouldCloseNative = !hasClosedNative
+    hasClosedNative = true
     lock.unlock()
+
     nativePeerConnection.delegate = nil
-    nativePeerConnection.close()
+    if shouldCloseNative {
+      let pc = nativePeerConnection
+      WebRTCEngine.shared.signalingQueue.async {
+        pc.close()
+      }
+    }
     if shouldDecrement {
       WebRTCEngine.shared.adjustPeerConnections(-1)
     }
   }
 
   var memorySize: Int {
-    return 16384
+    lock.lock()
+    let pendingBytes =
+      (pendingIceCandidates.count * 256) +
+      (pendingTrackEvents.count * 4096) +
+      (pendingDataChannels.count * 2048)
+    lock.unlock()
+    return Self.baseMemoryBytes + pendingBytes
   }
 
   var connectionState: PeerConnectionState {
@@ -458,15 +480,19 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
 
   func close() throws {
     let shouldDecrement: Bool
+    let shouldCloseNative: Bool
     lock.lock()
     shouldDecrement = !isClosed
     isClosed = true
+    shouldCloseNative = !hasClosedNative
+    hasClosedNative = true
     _connectionState = .closed
     _iceConnectionState = .closed
     _signalingState = .closed
     pendingIceCandidates.removeAll()
     pendingTrackEvents.removeAll()
     pendingDataChannels.removeAll()
+    receiverStreamIds.removeAll()
     iceCandidateListeners.removeAll()
     trackListeners.removeAll()
     dataChannelListeners.removeAll()
@@ -478,7 +504,12 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     lock.unlock()
 
     nativePeerConnection.delegate = nil
-    nativePeerConnection.close()
+    if shouldCloseNative {
+      let pc = nativePeerConnection
+      WebRTCEngine.shared.signalingQueue.async {
+        pc.close()
+      }
+    }
     if shouldDecrement {
       WebRTCEngine.shared.adjustPeerConnections(-1)
     }
@@ -489,6 +520,10 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   func handleSignalingStateChange(_ state: RTCSignalingState) {
     let mapped = WebRTCConverters.toSignalingState(state)
     lock.lock()
+    if isClosed {
+      lock.unlock()
+      return
+    }
     _signalingState = mapped
     let listeners = Array(signalingStateListeners.values)
     lock.unlock()
@@ -500,6 +535,10 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   func handleConnectionStateChange(_ state: RTCPeerConnectionState) {
     let mapped = WebRTCConverters.toPeerConnectionState(state)
     lock.lock()
+    if isClosed {
+      lock.unlock()
+      return
+    }
     _connectionState = mapped
     let listeners = Array(connectionStateListeners.values)
     lock.unlock()
@@ -511,6 +550,10 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   func handleIceConnectionStateChange(_ state: RTCIceConnectionState) {
     let mapped = WebRTCConverters.toIceConnectionState(state)
     lock.lock()
+    if isClosed {
+      lock.unlock()
+      return
+    }
     _iceConnectionState = mapped
     let listeners = Array(iceConnectionStateListeners.values)
     lock.unlock()
@@ -522,6 +565,10 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   func handleIceGatheringStateChange(_ state: RTCIceGatheringState) {
     let mapped = WebRTCConverters.toIceGatheringState(state)
     lock.lock()
+    if isClosed {
+      lock.unlock()
+      return
+    }
     _iceGatheringState = mapped
     let listeners = Array(iceGatheringStateListeners.values)
     lock.unlock()
@@ -539,9 +586,13 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
 
   private func emitIceCandidate(_ candidate: IceCandidate?) {
     lock.lock()
+    if isClosed {
+      lock.unlock()
+      return
+    }
     let listeners = Array(iceCandidateListeners.values)
     if listeners.isEmpty && !hasIceCandidateListener {
-      if pendingIceCandidates.count < 128 {
+      if pendingIceCandidates.count < Self.maxPendingIceCandidates {
         pendingIceCandidates.append(candidate)
       }
       lock.unlock()
@@ -555,6 +606,10 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
 
   func handleNegotiationNeeded() {
     lock.lock()
+    if isClosed {
+      lock.unlock()
+      return
+    }
     let listeners = Array(negotiationListeners.values)
     lock.unlock()
     for listener in listeners {
@@ -565,9 +620,15 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   func handleDataChannel(_ channel: RTCDataChannel) {
     guard let wrapped = try? HybridDataChannel(nativeChannel: channel) else { return }
     lock.lock()
+    if isClosed {
+      lock.unlock()
+      return
+    }
     let listeners = Array(dataChannelListeners.values)
     if listeners.isEmpty && !hasDataChannelListener {
-      pendingDataChannels.append(wrapped)
+      if pendingDataChannels.count < Self.maxPendingDataChannels {
+        pendingDataChannels.append(wrapped)
+      }
       lock.unlock()
       return
     }
@@ -577,9 +638,33 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     }
   }
 
+  func handleAddReceiver(_ receiver: RTCRtpReceiver, streams: [RTCMediaStream]) {
+    let ids = streams.map { $0.streamId }
+    lock.lock()
+    if isClosed {
+      lock.unlock()
+      return
+    }
+    if receiverStreamIds.count >= Self.maxPendingTrackEvents * 2 {
+      receiverStreamIds.removeAll()
+    }
+    receiverStreamIds[receiver.receiverId] = ids
+    lock.unlock()
+  }
+
   func handleTrack(transceiver: RTCRtpTransceiver) {
-    guard let nativeTrack = transceiver.receiver.track,
-          let wrappedTrack = try? WebRTCConverters.wrapTrack(nativeTrack),
+    guard let nativeTrack = transceiver.receiver.track else {
+      return
+    }
+    lock.lock()
+    if isClosed {
+      lock.unlock()
+      return
+    }
+    let streamIds = receiverStreamIds.removeValue(forKey: transceiver.receiver.receiverId) ?? []
+    lock.unlock()
+
+    guard let wrappedTrack = try? WebRTCConverters.wrapTrack(nativeTrack),
           let wrappedReceiver = try? HybridRtpReceiver(
             nativeReceiver: transceiver.receiver,
             peerConnection: nativePeerConnection
@@ -594,12 +679,18 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
       track: wrappedTrack,
       receiver: wrappedReceiver,
       transceiver: wrappedTransceiver,
-      streamIds: []
+      streamIds: streamIds
     )
     lock.lock()
+    if isClosed {
+      lock.unlock()
+      return
+    }
     let listeners = Array(trackListeners.values)
     if listeners.isEmpty && !hasTrackListener {
-      pendingTrackEvents.append(event)
+      if pendingTrackEvents.count < Self.maxPendingTrackEvents {
+        pendingTrackEvents.append(event)
+      }
       lock.unlock()
       return
     }

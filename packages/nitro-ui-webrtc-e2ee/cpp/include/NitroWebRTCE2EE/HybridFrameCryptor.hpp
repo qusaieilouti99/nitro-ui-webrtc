@@ -4,7 +4,7 @@
 #include <NitroWebRTCE2EE/HybridKeyProvider.hpp>
 #include <NitroWebRTCE2EE/NitroFrameCryptorBridge.h>
 
-#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -13,9 +13,12 @@ namespace margelo::nitro::webrtce2ee {
 
 class HybridFrameCryptor final : public HybridFrameCryptorSpec {
 public:
+  struct CryptorCore;
+
   HybridFrameCryptor(
       const std::string& participantId,
       const std::shared_ptr<HybridKeyProviderSpec>& keyProvider);
+  ~HybridFrameCryptor() override = default;
 
   std::string getParticipantId() override;
   bool getEnabled() override;
@@ -25,6 +28,8 @@ public:
 
   ArrayBuffer encryptFrame(const ArrayBuffer& plaintext, double frameCounter) override;
   ArrayBuffer decryptFrame(const ArrayBuffer& ciphertext) override;
+  Promise<ArrayBuffer> encryptFrameAsync(const ArrayBuffer& plaintext, double frameCounter) override;
+  Promise<ArrayBuffer> decryptFrameAsync(const ArrayBuffer& ciphertext) override;
   int64_t getNativeEncryptorHandle() override;
   int64_t getNativeDecryptorHandle() override;
   FrameCryptorStats getStats() override;
@@ -37,7 +42,9 @@ public:
       size_t inSize,
       uint8_t* outData,
       size_t outCapacity,
-      size_t* outWritten);
+      size_t* outWritten,
+      const uint8_t* aad = nullptr,
+      size_t aadSize = 0);
 
   int decryptRawPacket(
       int mediaType,
@@ -45,19 +52,12 @@ public:
       size_t inSize,
       uint8_t* outData,
       size_t outCapacity,
-      size_t* outWritten);
+      size_t* outWritten,
+      const uint8_t* aad = nullptr,
+      size_t aadSize = 0);
 
 private:
-  const std::string _participantId;
-  std::shared_ptr<HybridKeyProvider> _keyProvider;
-  std::atomic<bool> _enabled{true};
-  std::atomic<uint32_t> _keyIndex{0};
-  std::atomic<uint64_t> _mediaFrameCounter{1};
-  std::atomic<uint64_t> _encryptedFrames{0};
-  std::atomic<uint64_t> _decryptedFrames{0};
-  std::atomic<uint64_t> _decryptionFailures{0};
-  std::atomic<uint64_t> _keyRatchets{0};
-  NitroFrameCryptorBridge _bridge{};
+  std::shared_ptr<CryptorCore> _core;
 };
 
 } // namespace margelo::nitro::webrtce2ee

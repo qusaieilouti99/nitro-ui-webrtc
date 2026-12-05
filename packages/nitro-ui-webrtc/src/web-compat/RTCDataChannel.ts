@@ -1,5 +1,5 @@
 import type { DataChannel } from '../specs/DataChannel.nitro'
-import type { DataChannelState } from '../specs/types/DataChannelTypes'
+import type { DataChannelInit, DataChannelState } from '../specs/types/DataChannelTypes'
 import type { ListenerSubscription } from '../specs/types/ListenerSubscription'
 import { CompatEventTarget, type CompatEvent } from './EventTarget'
 
@@ -7,13 +7,22 @@ export interface RTCMessageEvent extends CompatEvent {
   readonly data: string | ArrayBuffer
 }
 
+export interface RTCErrorEvent extends CompatEvent {
+  readonly error: Error
+}
+
 /** W3C-compatible `RTCDataChannel` backed by NitroUI's zero-copy binary `DataChannel`. */
 export class RTCDataChannel extends CompatEventTarget {
   readonly nativeChannel: DataChannel
+  readonly maxPacketLifeTime: number | null
+  readonly maxRetransmits: number | null
+  readonly negotiated: boolean
   binaryType: 'arraybuffer' = 'arraybuffer'
 
   onopen: ((event: CompatEvent) => void) | null = null
+  onclosing: ((event: CompatEvent) => void) | null = null
   onclose: ((event: CompatEvent) => void) | null = null
+  onerror: ((event: RTCErrorEvent) => void) | null = null
   onmessage: ((event: RTCMessageEvent) => void) | null = null
   onbufferedamountlow: ((event: CompatEvent) => void) | null = null
 
@@ -21,39 +30,40 @@ export class RTCDataChannel extends CompatEventTarget {
   private readonly binarySub: ListenerSubscription
   private readonly stateSub: ListenerSubscription
   private readonly lowSub: ListenerSubscription
+  private closedFired = false
+  private cleanedUp = false
 
-  constructor(nativeChannel: DataChannel) {
+  constructor(nativeChannel: DataChannel, init?: DataChannelInit) {
     super()
     this.nativeChannel = nativeChannel
+    this.maxPacketLifeTime = init?.maxPacketLifeTime ?? null
+    this.maxRetransmits = init?.maxRetransmits ?? null
+    this.negotiated = init?.negotiated ?? false
 
     this.textSub = nativeChannel.addOnTextMessageListener((text) => {
-      const event: RTCMessageEvent = { type: 'message', data: text }
-      if (this.onmessage !== null) this.onmessage(event)
-      this.dispatchEvent(event)
+      this.emitCompatEvent<RTCMessageEvent>({ type: 'message', data: text }, this.onmessage)
     })
 
     this.binarySub = nativeChannel.addOnBinaryMessageListener((data) => {
-      const event: RTCMessageEvent = { type: 'message', data }
-      if (this.onmessage !== null) this.onmessage(event)
-      this.dispatchEvent(event)
+      this.emitCompatEvent<RTCMessageEvent>({ type: 'message', data }, this.onmessage)
     })
 
     this.stateSub = nativeChannel.addOnStateChangeListener((state) => {
       if (state === 'open') {
-        const event: CompatEvent = { type: 'open' }
-        if (this.onopen !== null) this.onopen(event)
-        this.dispatchEvent(event)
+        this.emitCompatEvent({ type: 'open' }, this.onopen)
+      } else if (state === 'closing') {
+        this.emitCompatEvent({ type: 'closing' }, this.onclosing)
       } else if (state === 'closed') {
-        const event: CompatEvent = { type: 'close' }
-        if (this.onclose !== null) this.onclose(event)
-        this.dispatchEvent(event)
+        if (!this.closedFired) {
+          this.closedFired = true
+          this.emitCompatEvent({ type: 'close' }, this.onclose)
+        }
+        this.cleanupSubscriptions()
       }
     })
 
     this.lowSub = nativeChannel.addOnBufferedAmountLowListener(() => {
-      const event: CompatEvent = { type: 'bufferedamountlow' }
-      if (this.onbufferedamountlow !== null) this.onbufferedamountlow(event)
-      this.dispatchEvent(event)
+      this.emitCompatEvent({ type: 'bufferedamountlow' }, this.onbufferedamountlow)
     })
   }
 
@@ -101,10 +111,20 @@ export class RTCDataChannel extends CompatEventTarget {
   }
 
   close(): void {
+    // Call native close() FIRST so the 'closed' state transition listener fires onclose / 'close'
+    // before subscriptions are cleaned up.
+    this.nativeChannel.close()
+    if (this.nativeChannel.readyState === 'closed' && this.closedFired) {
+      this.cleanupSubscriptions()
+    }
+  }
+
+  private cleanupSubscriptions(): void {
+    if (this.cleanedUp) return
+    this.cleanedUp = true
     this.textSub.remove()
     this.binarySub.remove()
     this.stateSub.remove()
     this.lowSub.remove()
-    this.nativeChannel.close()
   }
 }

@@ -1,3 +1,5 @@
+import java.io.RandomAccessFile
+import java.nio.channels.FileLock
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 
@@ -5,106 +7,188 @@ import java.util.zip.ZipFile
 // Downloaded once into Gradle's user cache, verified by SHA-256, and unpacked into
 // classes.jar + jniLibs so Android Gradle Plugin builds both :app APKs and :runtime AARs
 // cleanly under FAIL_ON_PROJECT_REPOS without triggering AGP's `hasLocalAarDeps` error.
+//
+// Enterprises and air-gapped CI mirrors can override the GitHub Releases download by setting:
+//   -PnitroWebRtcMavenCoord=com.example:libwebrtc:M150-e2ee
 def nitroWebRtcVersion = "M150-e2ee"
 def nitroWebRtcUrl = "https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/download/webrtc-${nitroWebRtcVersion}/libwebrtc.aar"
 def nitroWebRtcSha256 = "76dd55c99095f6f5e8a89ac0502a2a7903437fa02d4c35e188df7a57d08e1e22"
 def nitroShortSha = nitroWebRtcSha256.take(12)
 
-def nitroCacheDir = new File(gradle.gradleUserHomeDir, "caches/nitro-ui-webrtc")
-def nitroWebRtcAar = new File(nitroCacheDir, "libwebrtc-${nitroWebRtcVersion}-${nitroShortSha}.aar")
-def nitroExtractDir = new File(nitroCacheDir, "extracted-${nitroWebRtcVersion}-${nitroShortSha}")
-def nitroClassesJar = new File(nitroExtractDir, "classes.jar")
-def nitroJniDir = new File(nitroExtractDir, "jni")
-def nitroReadyMarker = new File(nitroExtractDir, ".ready")
+def nitroWebRtcAndroidDir = (buildscript.sourceFile ?: file(".")).parentFile
+def nitroConsumerProguard = new File(nitroWebRtcAndroidDir, "consumer-rules.pro")
+def nitroWebRtcMavenCoord = (findProperty("nitroWebRtcMavenCoord") ?: "").toString().trim()
 
-def computeSha256 = { File file ->
-  def digest = MessageDigest.getInstance("SHA-256")
-  file.withInputStream { stream ->
-    byte[] buffer = new byte[65536]
-    int read
-    while ((read = stream.read(buffer)) != -1) {
-      digest.update(buffer, 0, read)
-    }
-  }
-  digest.digest().collect { String.format("%02x", it) }.join()
-}
+def nitroClassesJar = null
+def nitroJniDir = null
 
-if (!nitroWebRtcAar.isFile() || computeSha256(nitroWebRtcAar) != nitroWebRtcSha256) {
-  nitroCacheDir.mkdirs()
-  def tmpFile = new File(nitroCacheDir, "${nitroWebRtcAar.name}.${System.nanoTime()}.tmp")
-  logger.lifecycle("Downloading pure upstream Chromium WebRTC Android AAR (${nitroWebRtcVersion})...")
-  try {
-    def conn = (HttpURLConnection) new URL(nitroWebRtcUrl).openConnection()
-    conn.instanceFollowRedirects = true
-    conn.connectTimeout = 30_000
-    conn.readTimeout = 120_000
-    conn.connect()
-    while (conn.responseCode in [301, 302, 303, 307, 308]) {
-      def nextUrl = conn.getHeaderField("Location")
-      conn.disconnect()
-      conn = (HttpURLConnection) new URL(nextUrl).openConnection()
-      conn.instanceFollowRedirects = true
-      conn.connectTimeout = 30_000
-      conn.readTimeout = 120_000
-      conn.connect()
-    }
-    if (conn.responseCode != 200) {
-      throw new GradleException("Failed to download ${nitroWebRtcUrl} (HTTP ${conn.responseCode}).")
-    }
-    conn.inputStream.withCloseable { input ->
-      tmpFile.withOutputStream { output -> output << input }
-    }
-    def actualSha = computeSha256(tmpFile)
-    if (actualSha != nitroWebRtcSha256) {
-      tmpFile.delete()
-      throw new GradleException(
-        "SHA-256 mismatch for ${nitroWebRtcUrl}: expected ${nitroWebRtcSha256}, got ${actualSha}."
-      )
-    }
-    if (!tmpFile.renameTo(nitroWebRtcAar)) {
-      nitroWebRtcAar.bytes = tmpFile.bytes
-      tmpFile.delete()
-    }
-  } finally {
-    if (tmpFile.exists()) tmpFile.delete()
-  }
-}
+if (nitroWebRtcMavenCoord.isEmpty()) {
+  def nitroCacheDir = new File(gradle.gradleUserHomeDir, "caches/nitro-ui-webrtc")
+  def nitroWebRtcAar = new File(nitroCacheDir, "libwebrtc-${nitroWebRtcVersion}-${nitroShortSha}.aar")
+  def nitroExtractDir = new File(nitroCacheDir, "extracted-${nitroWebRtcVersion}-${nitroShortSha}")
+  nitroClassesJar = new File(nitroExtractDir, "classes.jar")
+  nitroJniDir = new File(nitroExtractDir, "jni")
+  def nitroReadyMarker = new File(nitroExtractDir, ".ready")
+  def nitroLockFile = new File(nitroCacheDir, "libwebrtc-${nitroWebRtcVersion}-${nitroShortSha}.lock")
 
-if (!nitroReadyMarker.isFile() || !nitroClassesJar.isFile() || !nitroJniDir.isDirectory()) {
-  def tmpExtract = new File(nitroCacheDir, "extract-tmp-${System.nanoTime()}")
-  tmpExtract.mkdirs()
-  try {
-    new ZipFile(nitroWebRtcAar).withCloseable { zip ->
-      zip.entries().each { entry ->
-        if (entry.isDirectory()) return
-        if (entry.name == "classes.jar" || entry.name.startsWith("jni/")) {
-          def outFile = new File(tmpExtract, entry.name)
-          outFile.parentFile.mkdirs()
-          zip.getInputStream(entry).withCloseable { input ->
-            outFile.withOutputStream { output -> output << input }
-          }
-        }
+  def computeSha256 = { File targetFile ->
+    def digest = MessageDigest.getInstance("SHA-256")
+    targetFile.withInputStream { stream ->
+      byte[] buffer = new byte[65536]
+      int read
+      while ((read = stream.read(buffer)) != -1) {
+        digest.update(buffer, 0, read)
       }
     }
-    new File(tmpExtract, ".ready").text = nitroWebRtcSha256
-    if (nitroExtractDir.exists()) nitroExtractDir.deleteDir()
-    if (!tmpExtract.renameTo(nitroExtractDir)) {
-      throw new GradleException("Failed to move extracted WebRTC cache to ${nitroExtractDir}")
+    digest.digest().collect { String.format("%02x", it) }.join()
+  }
+
+  def isCacheReady = {
+    nitroReadyMarker.isFile() &&
+      nitroReadyMarker.text.trim() == nitroWebRtcSha256 &&
+      nitroClassesJar.isFile() &&
+      nitroJniDir.isDirectory() &&
+      nitroWebRtcAar.isFile() &&
+      nitroWebRtcAar.length() > 0L
+  }
+
+  // Fast path: avoid re-hashing the 36.65 MB AAR or contending on file locks once ready.
+  if (!isCacheReady()) {
+    nitroCacheDir.mkdirs()
+    def lockRaf = new RandomAccessFile(nitroLockFile, "rw")
+    def lockChannel = lockRaf.channel
+    FileLock fileLock = null
+    try {
+      fileLock = lockChannel.lock()
+
+      // Re-check inside the lock in case a concurrent Gradle worker just finished.
+      if (!isCacheReady()) {
+        if (!nitroWebRtcAar.isFile() || computeSha256(nitroWebRtcAar) != nitroWebRtcSha256) {
+          if (gradle.startParameter.isOffline) {
+            throw new GradleException(
+              "Gradle is running in offline mode and cached Chromium WebRTC AAR is missing or invalid at " +
+                "${nitroWebRtcAar}. Run once online to populate the cache, or pass -PnitroWebRtcMavenCoord=<group:artifact:version>."
+            )
+          }
+
+          def tmpFile = new File(nitroCacheDir, "${nitroWebRtcAar.name}.${System.nanoTime()}.tmp")
+          logger.lifecycle("Downloading pure upstream Chromium WebRTC Android AAR (${nitroWebRtcVersion})...")
+          HttpURLConnection conn = null
+          try {
+            def currentUrl = new URL(nitroWebRtcUrl)
+            def maxRedirects = 10
+            def redirectCount = 0
+            while (true) {
+              conn = (HttpURLConnection) currentUrl.openConnection()
+              conn.instanceFollowRedirects = false
+              conn.connectTimeout = 30_000
+              conn.readTimeout = 120_000
+              conn.connect()
+              def code = conn.responseCode
+              if (code in [301, 302, 303, 307, 308]) {
+                if (redirectCount >= maxRedirects) {
+                  throw new GradleException(
+                    "Too many HTTP redirects (>${maxRedirects}) while downloading ${nitroWebRtcUrl}."
+                  )
+                }
+                def nextLocation = conn.getHeaderField("Location")
+                if (!nextLocation) {
+                  throw new GradleException(
+                    "HTTP ${code} redirect missing Location header while downloading ${nitroWebRtcUrl}."
+                  )
+                }
+                currentUrl = new URL(conn.URL, nextLocation)
+                conn.disconnect()
+                conn = null
+                redirectCount++
+                continue
+              }
+              if (code != 200) {
+                throw new GradleException("Failed to download ${nitroWebRtcUrl} (HTTP ${code}).")
+              }
+              break
+            }
+
+            conn.inputStream.withCloseable { input ->
+              tmpFile.withOutputStream { output -> output << input }
+            }
+            def actualSha = computeSha256(tmpFile)
+            if (actualSha != nitroWebRtcSha256) {
+              tmpFile.delete()
+              throw new GradleException(
+                "SHA-256 mismatch for ${nitroWebRtcUrl}: expected ${nitroWebRtcSha256}, got ${actualSha}."
+              )
+            }
+            if (!tmpFile.renameTo(nitroWebRtcAar)) {
+              nitroWebRtcAar.bytes = tmpFile.bytes
+              tmpFile.delete()
+            }
+          } finally {
+            if (conn != null) {
+              try { conn.disconnect() } catch (Throwable ignored) {}
+            }
+            if (tmpFile.exists()) tmpFile.delete()
+          }
+        }
+
+        def tmpExtract = new File(nitroCacheDir, "extract-tmp-${System.nanoTime()}")
+        tmpExtract.mkdirs()
+        try {
+          new ZipFile(nitroWebRtcAar).withCloseable { zip ->
+            zip.entries().each { entry ->
+              if (entry.isDirectory()) return
+              if (entry.name == "classes.jar" || entry.name.startsWith("jni/")) {
+                def outFile = new File(tmpExtract, entry.name)
+                outFile.parentFile.mkdirs()
+                zip.getInputStream(entry).withCloseable { input ->
+                  outFile.withOutputStream { output -> output << input }
+                }
+              }
+            }
+          }
+          new File(tmpExtract, ".ready").text = nitroWebRtcSha256
+          if (nitroExtractDir.exists()) nitroExtractDir.deleteDir()
+          if (!tmpExtract.renameTo(nitroExtractDir)) {
+            throw new GradleException("Failed to move extracted WebRTC cache to ${nitroExtractDir}")
+          }
+        } finally {
+          if (tmpExtract.exists()) tmpExtract.deleteDir()
+        }
+      }
+    } finally {
+      if (fileLock != null) {
+        try { fileLock.release() } catch (Throwable ignored) {}
+      }
+      try { lockChannel.close() } catch (Throwable ignored) {}
+      try { lockRaf.close() } catch (Throwable ignored) {}
     }
-  } finally {
-    if (tmpExtract.exists()) tmpExtract.deleteDir()
   }
 }
 
 android {
-  sourceSets {
-    main {
-      jniLibs.srcDir(nitroJniDir)
+  defaultConfig {
+    if (nitroConsumerProguard.isFile()) {
+      if (delegate.hasProperty("consumerProguardFiles")) {
+        consumerProguardFiles(nitroConsumerProguard)
+      } else {
+        proguardFiles(nitroConsumerProguard)
+      }
+    }
+  }
+  if (nitroJniDir != null) {
+    sourceSets {
+      main {
+        jniLibs.srcDir(nitroJniDir)
+      }
     }
   }
 }
 
 dependencies {
-  implementation(files(nitroClassesJar))
+  if (!nitroWebRtcMavenCoord.isEmpty()) {
+    api(nitroWebRtcMavenCoord)
+  } else {
+    api(files(nitroClassesJar))
+  }
   implementation("androidx.annotation:annotation:1.9.1")
 }

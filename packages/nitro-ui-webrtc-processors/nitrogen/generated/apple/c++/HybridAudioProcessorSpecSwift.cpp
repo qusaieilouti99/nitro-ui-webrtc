@@ -46,8 +46,15 @@ namespace margelo::nitro::webrtcprocessors {
     return std::move(__result.value());
   }
 
+  // Static properties
+
+  bool HybridAudioProcessorSpecSwift::getIsInPlaceAudioProcessingSupported() {
+    return ::NitroWebRTCProcessors::HybridAudioProcessorSpec_cxx::getIsInPlaceAudioProcessingSupported_NitroWebRTCProcessors_AudioProcessor();
+  }
+
   const std::shared_ptr<const HybridClass>& HybridAudioProcessorSpecSwift::Class::get() {
     static const auto hybridClass = HybridClass::create<Class>([](HybridClass& clazz) {
+      clazz.registerStaticHybridProperty("isInPlaceAudioProcessingSupported", &HybridAudioProcessorSpecSwift::getIsInPlaceAudioProcessingSupported);
       clazz.registerStaticHybridMethod("setFilter", &HybridAudioProcessorSpecSwift::setFilter);
       clazz.registerStaticHybridMethod("clearFilter", &HybridAudioProcessorSpecSwift::clearFilter);
       clazz.registerStaticHybridMethod("getActiveFilter", &HybridAudioProcessorSpecSwift::getActiveFilter);

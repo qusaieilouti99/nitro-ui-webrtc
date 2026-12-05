@@ -13,18 +13,26 @@ import org.webrtc.RtpReceiver as NativeRtpReceiver
 import org.webrtc.RtpTransceiver as NativeRtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription as NativeSessionDescription
+import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class HybridPeerConnection private constructor(
   configuration: RTCConfiguration,
 ) : HybridPeerConnectionSpec() {
   private val lock = Any()
   private var isClosed = false
+  private val nativeDisposed = AtomicBoolean(false)
   private val nativePeerConnection: NativePeerConnection
 
   @Volatile private var _connectionState: PeerConnectionState = PeerConnectionState.NEW
   @Volatile private var _iceConnectionState: IceConnectionState = IceConnectionState.NEW
   @Volatile private var _iceGatheringState: IceGatheringState = IceGatheringState.NEW
   @Volatile private var _signalingState: SignalingState = SignalingState.STABLE
+  @Volatile private var _localDescription: SessionDescription? = null
+  @Volatile private var _remoteDescription: SessionDescription? = null
+
+  private val pendingQueueMemoryBytes = AtomicLong(0L)
 
   private var nextListenerId = 1L
   private var hasIceCandidateListener = false
@@ -33,6 +41,7 @@ class HybridPeerConnection private constructor(
   private val pendingTrackEvents = ArrayList<TrackEvent>()
   private var hasDataChannelListener = false
   private val pendingDataChannels = ArrayList<HybridDataChannelSpec>()
+  private val receiverStreamIds = HashMap<String, Array<String>>()
 
   private val iceCandidateListeners = LinkedHashMap<Long, Callback<(IceCandidate?) -> Unit>>()
   private val trackListeners = LinkedHashMap<Long, Callback<(TrackEvent) -> Unit>>()
@@ -47,94 +56,14 @@ class HybridPeerConnection private constructor(
     val nativeConfig = WebRTCConverters.toNativeConfiguration(configuration)
     nativePeerConnection = WebRTCEngine.factory.createPeerConnection(
       nativeConfig,
-      object : NativePeerConnection.Observer {
-        override fun onSignalingChange(newState: NativePeerConnection.SignalingState) {
-          val mapped = WebRTCConverters.toSignalingState(newState)
-          _signalingState = mapped
-          val listeners = synchronized(lock) { signalingStateListeners.values.toList() }
-          listeners.forEach { it.callAndForget(mapped) }
-        }
-
-        override fun onIceConnectionChange(newState: NativePeerConnection.IceConnectionState) {
-          val mapped = WebRTCConverters.toIceConnectionState(newState)
-          _iceConnectionState = mapped
-          val listeners = synchronized(lock) { iceConnectionStateListeners.values.toList() }
-          listeners.forEach { it.callAndForget(mapped) }
-        }
-
-        override fun onConnectionChange(newState: NativePeerConnection.PeerConnectionState) {
-          val mapped = WebRTCConverters.toPeerConnectionState(newState)
-          _connectionState = mapped
-          val listeners = synchronized(lock) { connectionStateListeners.values.toList() }
-          listeners.forEach { it.callAndForget(mapped) }
-        }
-
-        override fun onIceConnectionReceivingChange(receiving: Boolean) {}
-
-        override fun onIceGatheringChange(newState: NativePeerConnection.IceGatheringState) {
-          val mapped = WebRTCConverters.toIceGatheringState(newState)
-          _iceGatheringState = mapped
-          val listeners = synchronized(lock) { iceGatheringStateListeners.values.toList() }
-          listeners.forEach { it.callAndForget(mapped) }
-          if (mapped == IceGatheringState.COMPLETE) {
-            emitIceCandidate(null)
-          }
-        }
-
-        override fun onIceCandidate(candidate: NativeIceCandidate) {
-          emitIceCandidate(WebRTCConverters.toIceCandidate(candidate))
-        }
-
-        override fun onIceCandidatesRemoved(candidates: Array<NativeIceCandidate>) {}
-
-        override fun onAddStream(stream: NativeMediaStream) {}
-
-        override fun onRemoveStream(stream: NativeMediaStream) {}
-
-        override fun onDataChannel(dataChannel: NativeDataChannel) {
-          val wrapped = HybridDataChannel(dataChannel)
-          val listeners = synchronized(lock) {
-            if (dataChannelListeners.isEmpty() && !hasDataChannelListener) {
-              pendingDataChannels.add(wrapped)
-              return
-            }
-            dataChannelListeners.values.toList()
-          }
-          listeners.forEach { it.callAndForget(wrapped) }
-        }
-
-        override fun onRenegotiationNeeded() {
-          val listeners = synchronized(lock) { negotiationListeners.values.toList() }
-          listeners.forEach { it.callAndForget() }
-        }
-
-        override fun onAddTrack(receiver: NativeRtpReceiver, mediaStreams: Array<NativeMediaStream>) {}
-
-        override fun onTrack(transceiver: NativeRtpTransceiver) {
-          val nativeTrack = transceiver.receiver.track() ?: return
-          val event = TrackEvent(
-            track = WebRTCConverters.wrapTrack(nativeTrack),
-            receiver = HybridRtpReceiver(transceiver.receiver, nativePeerConnection),
-            transceiver = HybridRtpTransceiver(transceiver, nativePeerConnection),
-            streamIds = emptyArray()
-          )
-          val listeners = synchronized(lock) {
-            if (trackListeners.isEmpty() && !hasTrackListener) {
-              pendingTrackEvents.add(event)
-              return
-            }
-            trackListeners.values.toList()
-          }
-          listeners.forEach { it.callAndForget(event) }
-        }
-      }
+      PeerConnectionObserverProxy(this)
     ) ?: throw RuntimeException("Failed to create Chromium PeerConnection.")
 
     WebRTCEngine.adjustPeerConnections(1)
   }
 
   override val memorySize: Long
-    get() = 16384L
+    get() = BASE_MEMORY_BYTES + pendingQueueMemoryBytes.get()
 
   override val connectionState: PeerConnectionState
     get() = _connectionState
@@ -149,12 +78,15 @@ class HybridPeerConnection private constructor(
     get() = _signalingState
 
   override val localDescription: SessionDescription?
-    get() = nativePeerConnection.localDescription?.let { WebRTCConverters.toSessionDescription(it) }
+    get() = _localDescription
 
   override val remoteDescription: SessionDescription?
-    get() = nativePeerConnection.remoteDescription?.let { WebRTCConverters.toSessionDescription(it) }
+    get() = _remoteDescription
 
   override fun createOffer(options: OfferOptions?): Promise<SessionDescription> {
+    if (nativeDisposed.get()) {
+      return Promise.rejected(IllegalStateException("PeerConnection is closed."))
+    }
     val promise = Promise<SessionDescription>()
     nativePeerConnection.createOffer(object : SdpObserver {
       override fun onCreateSuccess(sdp: NativeSessionDescription) {
@@ -170,6 +102,9 @@ class HybridPeerConnection private constructor(
   }
 
   override fun createAnswer(options: AnswerOptions?): Promise<SessionDescription> {
+    if (nativeDisposed.get()) {
+      return Promise.rejected(IllegalStateException("PeerConnection is closed."))
+    }
     val promise = Promise<SessionDescription>()
     nativePeerConnection.createAnswer(object : SdpObserver {
       override fun onCreateSuccess(sdp: NativeSessionDescription) {
@@ -185,10 +120,23 @@ class HybridPeerConnection private constructor(
   }
 
   override fun setLocalDescription(description: SessionDescription?): Promise<Unit> {
+    if (nativeDisposed.get()) {
+      return Promise.rejected(IllegalStateException("PeerConnection is closed."))
+    }
     val promise = Promise<Unit>()
     val observer = object : SdpObserver {
       override fun onCreateSuccess(sdp: NativeSessionDescription?) {}
-      override fun onSetSuccess() { promise.resolve(Unit) }
+      override fun onSetSuccess() {
+        if (!nativeDisposed.get()) {
+          _localDescription = try {
+            nativePeerConnection.localDescription?.let { WebRTCConverters.toSessionDescription(it) }
+              ?: description
+          } catch (_: Throwable) {
+            description
+          }
+        }
+        promise.resolve(Unit)
+      }
       override fun onCreateFailure(error: String?) {}
       override fun onSetFailure(error: String?) {
         promise.reject(RuntimeException(error ?: "setLocalDescription() failed"))
@@ -203,10 +151,23 @@ class HybridPeerConnection private constructor(
   }
 
   override fun setRemoteDescription(description: SessionDescription): Promise<Unit> {
+    if (nativeDisposed.get()) {
+      return Promise.rejected(IllegalStateException("PeerConnection is closed."))
+    }
     val promise = Promise<Unit>()
     nativePeerConnection.setRemoteDescription(object : SdpObserver {
       override fun onCreateSuccess(sdp: NativeSessionDescription?) {}
-      override fun onSetSuccess() { promise.resolve(Unit) }
+      override fun onSetSuccess() {
+        if (!nativeDisposed.get()) {
+          _remoteDescription = try {
+            nativePeerConnection.remoteDescription?.let { WebRTCConverters.toSessionDescription(it) }
+              ?: description
+          } catch (_: Throwable) {
+            description
+          }
+        }
+        promise.resolve(Unit)
+      }
       override fun onCreateFailure(error: String?) {}
       override fun onSetFailure(error: String?) {
         promise.reject(RuntimeException(error ?: "setRemoteDescription() failed"))
@@ -216,6 +177,9 @@ class HybridPeerConnection private constructor(
   }
 
   override fun addIceCandidate(candidate: IceCandidate): Promise<Unit> {
+    if (nativeDisposed.get()) {
+      return Promise.rejected(IllegalStateException("PeerConnection is closed."))
+    }
     val promise = Promise<Unit>()
     nativePeerConnection.addIceCandidate(
       WebRTCConverters.toNativeIceCandidate(candidate),
@@ -230,10 +194,14 @@ class HybridPeerConnection private constructor(
   }
 
   override fun restartIce() {
+    if (nativeDisposed.get()) return
     nativePeerConnection.restartIce()
   }
 
   override fun getStats(track: HybridMediaStreamTrackSpec?): Promise<RTCStatsReport> {
+    if (nativeDisposed.get()) {
+      return Promise.rejected(IllegalStateException("PeerConnection is closed."))
+    }
     val promise = Promise<RTCStatsReport>()
     nativePeerConnection.getStats { report ->
       promise.resolve(WebRTCConverters.toStatsReport(report))
@@ -242,6 +210,9 @@ class HybridPeerConnection private constructor(
   }
 
   override fun addTrack(track: HybridMediaStreamTrackSpec, streamIds: Array<String>?): HybridRtpSenderSpec {
+    if (nativeDisposed.get()) {
+      throw IllegalStateException("PeerConnection is closed.")
+    }
     val nativeTrack = when (track) {
       is HybridVideoTrack -> track.nativeVideoTrack
       is HybridAudioTrack -> track.nativeAudioTrack
@@ -253,6 +224,7 @@ class HybridPeerConnection private constructor(
   }
 
   override fun removeTrack(sender: HybridRtpSenderSpec) {
+    if (nativeDisposed.get()) return
     val hybridSender = sender as? HybridRtpSender
       ?: throw IllegalArgumentException("Invalid RtpSender passed to removeTrack().")
     nativePeerConnection.removeTrack(hybridSender.nativeSender)
@@ -262,6 +234,9 @@ class HybridPeerConnection private constructor(
     trackOrKind: Variant_HybridMediaStreamTrackSpec_MediaKind,
     options: RtpTransceiverInit?
   ): HybridRtpTransceiverSpec {
+    if (nativeDisposed.get()) {
+      throw IllegalStateException("PeerConnection is closed.")
+    }
     val direction = options?.direction?.let { WebRTCConverters.toNativeTransceiverDirection(it) }
       ?: NativeRtpTransceiver.RtpTransceiverDirection.SEND_RECV
     val streamIds = options?.streamIds?.toList() ?: emptyList()
@@ -292,18 +267,24 @@ class HybridPeerConnection private constructor(
   }
 
   override fun getSenders(): Array<HybridRtpSenderSpec> {
+    if (nativeDisposed.get()) return emptyArray()
     return nativePeerConnection.senders.map { HybridRtpSender(it, nativePeerConnection) }.toTypedArray()
   }
 
   override fun getReceivers(): Array<HybridRtpReceiverSpec> {
+    if (nativeDisposed.get()) return emptyArray()
     return nativePeerConnection.receivers.map { HybridRtpReceiver(it, nativePeerConnection) }.toTypedArray()
   }
 
   override fun getTransceivers(): Array<HybridRtpTransceiverSpec> {
+    if (nativeDisposed.get()) return emptyArray()
     return nativePeerConnection.transceivers.map { HybridRtpTransceiver(it, nativePeerConnection) }.toTypedArray()
   }
 
   override fun createDataChannel(label: String, options: DataChannelInit?): HybridDataChannelSpec {
+    if (nativeDisposed.get()) {
+      throw IllegalStateException("PeerConnection is closed.")
+    }
     val config = NativeDataChannel.Init().apply {
       options?.ordered?.let { ordered = it }
       options?.maxPacketLifeTime?.let { maxRetransmitTimeMs = it.toInt() }
@@ -314,7 +295,11 @@ class HybridPeerConnection private constructor(
     }
     val channel = nativePeerConnection.createDataChannel(label, config)
       ?: throw RuntimeException("Failed to create DataChannel '$label'.")
-    return HybridDataChannel(channel)
+    return HybridDataChannel(
+      nativeChannel = channel,
+      subprotocol = config.protocol ?: "",
+      ordered = config.ordered
+    )
   }
 
   override fun addOnIceCandidateListener(listener: Callback<(IceCandidate?) -> Unit>): ListenerSubscription {
@@ -326,6 +311,7 @@ class HybridPeerConnection private constructor(
       hasIceCandidateListener = true
       buffered = pendingIceCandidates.toList()
       pendingIceCandidates.clear()
+      recomputePendingMemoryLocked()
     }
     buffered.forEach { listener.callAndForget(it) }
     return ListenerSubscription(Callback.native {
@@ -342,6 +328,7 @@ class HybridPeerConnection private constructor(
       hasTrackListener = true
       buffered = pendingTrackEvents.toList()
       pendingTrackEvents.clear()
+      recomputePendingMemoryLocked()
     }
     buffered.forEach { listener.callAndForget(it) }
     return ListenerSubscription(Callback.native {
@@ -358,6 +345,7 @@ class HybridPeerConnection private constructor(
       hasDataChannelListener = true
       buffered = pendingDataChannels.toList()
       pendingDataChannels.clear()
+      recomputePendingMemoryLocked()
     }
     buffered.forEach { listener.callAndForget(it) }
     return ListenerSubscription(Callback.native {
@@ -428,9 +416,12 @@ class HybridPeerConnection private constructor(
       _connectionState = PeerConnectionState.CLOSED
       _iceConnectionState = IceConnectionState.CLOSED
       _signalingState = SignalingState.CLOSED
+      _localDescription = null
+      _remoteDescription = null
       pendingIceCandidates.clear()
       pendingTrackEvents.clear()
       pendingDataChannels.clear()
+      receiverStreamIds.clear()
       iceCandidateListeners.clear()
       trackListeners.clear()
       dataChannelListeners.clear()
@@ -439,18 +430,136 @@ class HybridPeerConnection private constructor(
       iceConnectionStateListeners.clear()
       iceGatheringStateListeners.clear()
       signalingStateListeners.clear()
+      pendingQueueMemoryBytes.set(0L)
     }
-    nativePeerConnection.close()
     if (shouldDecrement) {
       WebRTCEngine.adjustPeerConnections(-1)
     }
+    disposeNativeOnce()
+  }
+
+  override fun dispose() {
+    close()
+    super.dispose()
+  }
+
+  private fun disposeNativeOnce() {
+    if (!nativeDisposed.compareAndSet(false, true)) return
+    val pc = nativePeerConnection
+    WebRTCEngine.signalingExecutor.execute {
+      try {
+        pc.close()
+      } catch (_: Throwable) {
+      }
+      try {
+        pc.dispose()
+      } catch (_: Throwable) {
+      }
+    }
+  }
+
+  // MARK: - Observer Handlers
+
+  internal fun handleSignalingChange(newState: NativePeerConnection.SignalingState) {
+    val mapped = WebRTCConverters.toSignalingState(newState)
+    _signalingState = mapped
+    val listeners = synchronized(lock) { signalingStateListeners.values.toList() }
+    listeners.forEach { it.callAndForget(mapped) }
+  }
+
+  internal fun handleIceConnectionChange(newState: NativePeerConnection.IceConnectionState) {
+    val mapped = WebRTCConverters.toIceConnectionState(newState)
+    _iceConnectionState = mapped
+    val listeners = synchronized(lock) { iceConnectionStateListeners.values.toList() }
+    listeners.forEach { it.callAndForget(mapped) }
+  }
+
+  internal fun handleConnectionChange(newState: NativePeerConnection.PeerConnectionState) {
+    val mapped = WebRTCConverters.toPeerConnectionState(newState)
+    _connectionState = mapped
+    val listeners = synchronized(lock) { connectionStateListeners.values.toList() }
+    listeners.forEach { it.callAndForget(mapped) }
+  }
+
+  internal fun handleIceGatheringChange(newState: NativePeerConnection.IceGatheringState) {
+    val mapped = WebRTCConverters.toIceGatheringState(newState)
+    _iceGatheringState = mapped
+    val listeners = synchronized(lock) { iceGatheringStateListeners.values.toList() }
+    listeners.forEach { it.callAndForget(mapped) }
+    if (mapped == IceGatheringState.COMPLETE) {
+      emitIceCandidate(null)
+    }
+  }
+
+  internal fun handleIceCandidate(candidate: NativeIceCandidate) {
+    emitIceCandidate(WebRTCConverters.toIceCandidate(candidate))
+  }
+
+  internal fun handleDataChannel(dataChannel: NativeDataChannel) {
+    val wrapped = HybridDataChannel(dataChannel)
+    val listeners = synchronized(lock) {
+      if (isClosed) return
+      if (dataChannelListeners.isEmpty() && !hasDataChannelListener) {
+        if (pendingDataChannels.size < MAX_PENDING_DATA_CHANNELS) {
+          pendingDataChannels.add(wrapped)
+          recomputePendingMemoryLocked()
+        }
+        return
+      }
+      dataChannelListeners.values.toList()
+    }
+    listeners.forEach { it.callAndForget(wrapped) }
+  }
+
+  internal fun handleRenegotiationNeeded() {
+    val listeners = synchronized(lock) { negotiationListeners.values.toList() }
+    listeners.forEach { it.callAndForget() }
+  }
+
+  internal fun handleAddTrack(receiver: NativeRtpReceiver, mediaStreams: Array<NativeMediaStream>?) {
+    val streamIds = mediaStreams?.mapNotNull { it?.id }?.toTypedArray() ?: emptyArray()
+    synchronized(lock) {
+      if (isClosed) return
+      if (receiverStreamIds.size >= MAX_PENDING_TRACK_EVENTS * 2) {
+        receiverStreamIds.clear()
+      }
+      receiverStreamIds[receiver.id()] = streamIds
+    }
+  }
+
+  internal fun handleTrack(transceiver: NativeRtpTransceiver) {
+    val nativeTrack = transceiver.receiver.track() ?: return
+    val streamIds = synchronized(lock) {
+      if (isClosed) return
+      receiverStreamIds.remove(transceiver.receiver.id())
+    } ?: emptyArray()
+    val event = TrackEvent(
+      track = WebRTCConverters.wrapTrack(nativeTrack),
+      receiver = HybridRtpReceiver(transceiver.receiver, nativePeerConnection),
+      transceiver = HybridRtpTransceiver(transceiver, nativePeerConnection),
+      streamIds = streamIds
+    )
+    val listeners = synchronized(lock) {
+      if (isClosed) return
+      if (trackListeners.isEmpty() && !hasTrackListener) {
+        if (pendingTrackEvents.size < MAX_PENDING_TRACK_EVENTS) {
+          pendingTrackEvents.add(event)
+          recomputePendingMemoryLocked()
+        }
+        return
+      }
+      trackListeners.values.toList()
+    }
+    listeners.forEach { it.callAndForget(event) }
   }
 
   private fun emitIceCandidate(candidate: IceCandidate?) {
     val listeners = synchronized(lock) {
+      if (isClosed) return
       if (iceCandidateListeners.isEmpty() && !hasIceCandidateListener) {
-        if (pendingIceCandidates.size < 128) {
+        if (pendingIceCandidates.size < MAX_PENDING_ICE_CANDIDATES) {
           pendingIceCandidates.add(candidate)
+          recomputePendingMemoryLocked()
         }
         return
       }
@@ -459,7 +568,69 @@ class HybridPeerConnection private constructor(
     listeners.forEach { it.callAndForget(candidate) }
   }
 
+  private fun recomputePendingMemoryLocked() {
+    val bytes = (pendingIceCandidates.size * 256L) +
+      (pendingTrackEvents.size * 4096L) +
+      (pendingDataChannels.size * 2048L)
+    pendingQueueMemoryBytes.set(bytes)
+  }
+
+  private class PeerConnectionObserverProxy(
+    owner: HybridPeerConnection,
+  ) : NativePeerConnection.Observer {
+    private val ownerRef = WeakReference(owner)
+
+    override fun onSignalingChange(newState: NativePeerConnection.SignalingState) {
+      ownerRef.get()?.handleSignalingChange(newState)
+    }
+
+    override fun onIceConnectionChange(newState: NativePeerConnection.IceConnectionState) {
+      ownerRef.get()?.handleIceConnectionChange(newState)
+    }
+
+    override fun onConnectionChange(newState: NativePeerConnection.PeerConnectionState) {
+      ownerRef.get()?.handleConnectionChange(newState)
+    }
+
+    override fun onIceConnectionReceivingChange(receiving: Boolean) {}
+
+    override fun onIceGatheringChange(newState: NativePeerConnection.IceGatheringState) {
+      ownerRef.get()?.handleIceGatheringChange(newState)
+    }
+
+    override fun onIceCandidate(candidate: NativeIceCandidate) {
+      ownerRef.get()?.handleIceCandidate(candidate)
+    }
+
+    override fun onIceCandidatesRemoved(candidates: Array<NativeIceCandidate>) {}
+
+    override fun onAddStream(stream: NativeMediaStream) {}
+
+    override fun onRemoveStream(stream: NativeMediaStream) {}
+
+    override fun onDataChannel(dataChannel: NativeDataChannel) {
+      ownerRef.get()?.handleDataChannel(dataChannel)
+    }
+
+    override fun onRenegotiationNeeded() {
+      ownerRef.get()?.handleRenegotiationNeeded()
+    }
+
+    override fun onAddTrack(receiver: NativeRtpReceiver, mediaStreams: Array<NativeMediaStream>?) {
+      ownerRef.get()?.handleAddTrack(receiver, mediaStreams)
+    }
+
+    override fun onTrack(transceiver: NativeRtpTransceiver) {
+      ownerRef.get()?.handleTrack(transceiver)
+    }
+  }
+
   companion object : HybridPeerConnectionSpec.Companion {
+    private const val BASE_MEMORY_BYTES = 512L * 1024L
+    private const val MAX_PENDING_ICE_CANDIDATES = 128
+    private const val MAX_PENDING_TRACK_EVENTS = 64
+    private const val MAX_PENDING_DATA_CHANNELS = 64
+
     override fun constructor(configuration: RTCConfiguration): HybridPeerConnection {
       return HybridPeerConnection(configuration)
     }

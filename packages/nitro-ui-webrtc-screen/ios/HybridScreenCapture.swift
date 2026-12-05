@@ -1,17 +1,29 @@
+internal import CoreFoundation
 internal import CoreMedia
+internal import CoreVideo
+internal import Darwin
 internal import Foundation
+internal import ImageIO
 internal import NitroModules
 internal import ReplayKit
 internal import UIKit
 internal import WebRTC
 
 final class HybridScreenCapture: HybridScreenCaptureSpec {
+  private static let socketFileName = "nitro-webrtc-screen.sock"
+  private static let broadcastStartedNotification = "com.nitroui.webrtc.broadcast.started"
+  private static let broadcastFinishedNotification = "com.nitroui.webrtc.broadcast.finished"
+  private static let darwinObserverToken = NSObject()
+
   private static let lock = NSLock()
   private static var currentState: ScreenCaptureState = .idle
   private static var activeTrackId: String?
   private static var activeTrack: RTCVideoTrack?
   private static var activeSource: RTCVideoSource?
+  private static var activeCapturer: RTCVideoCapturer?
   private static var activeFactory: RTCPeerConnectionFactory?
+  private static var broadcastReceiver: BroadcastSocketReceiver?
+  private static var isObservingBroadcastNotifications = false
   private static var lastError: String?
   private static var nextListenerId: UInt64 = 1
   private static var listeners: [UInt64: any Callback<(ScreenCaptureStatus), Void>] = [:]
@@ -28,20 +40,11 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
     let promise = Promise___NitroWebRTCScreen__ScreenCaptureStatus.pending()
 
     if let extensionId = options.broadcastExtensionBundleId, !extensionId.isEmpty {
-      // Trigger the system ReplayKit Broadcast Picker sheet for full system-wide screen sharing.
-      DispatchQueue.main.async {
-        updateStatus(state: .starting, trackId: nil, error: nil)
-        let picker = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
-        picker.preferredExtension = extensionId
-        picker.showsMicrophoneButton = options.captureAudio ?? false
-        for subview in picker.subviews {
-          if let button = subview as? UIButton {
-            button.sendActions(for: .allTouchEvents)
-            break
-          }
-        }
-        promise.resolve(result: snapshotStatus())
-      }
+      startBroadcastExtensionCapture(
+        extensionId: extensionId,
+        options: options,
+        promise: promise
+      )
       return promise
     }
 
@@ -54,13 +57,13 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
       return promise
     }
 
+    teardownActiveSession(emitStopped: false)
     updateStatus(state: .starting, trackId: nil, error: nil)
-    RTCInitializeSSL()
-    let factory = RTCPeerConnectionFactory(
-      encoderFactory: RTCDefaultVideoEncoderFactory(),
-      decoderFactory: RTCDefaultVideoDecoderFactory()
-    )
+
+    let factory = resolveSharedFactory()
     let source = factory.videoSource()
+    applyOutputFormat(to: source, options: options)
+
     let trackId = "screen-\(UUID().uuidString)"
     let track = factory.videoTrack(with: source, trackId: trackId)
     let capturer = RTCVideoCapturer(delegate: source)
@@ -68,13 +71,19 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
     lock.lock()
     activeFactory = factory
     activeSource = source
+    activeCapturer = capturer
     activeTrack = track
+    activeTrackId = trackId
     lock.unlock()
 
     registerTrackInCore(track)
+    registerStopHandlerInCore(trackId: trackId) {
+      stopCaptureFromTrack()
+    }
 
     recorder.startCapture(handler: { sampleBuffer, sampleBufferType, error in
       if let error {
+        teardownActiveSession(emitStopped: false)
         updateStatus(state: .error, trackId: nil, error: error.localizedDescription)
         return
       }
@@ -82,13 +91,16 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
             let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
         return
       }
-      let timestampNs = Int64(CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer)) * 1_000_000_000)
+      let timestampSec = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+      let timestampNs = timestampSec.isFinite ? Int64(timestampSec * 1_000_000_000) : 0
+      let rotation = extractRotation(from: sampleBuffer)
       let rtcBuffer = RTCCVPixelBuffer(pixelBuffer: pixelBuffer)
-      let frame = RTCVideoFrame(buffer: rtcBuffer, rotation: ._0, timeStampNs: timestampNs)
-      source.capturer(capturer, didCapture: frame)
+      let rawFrame = RTCVideoFrame(buffer: rtcBuffer, rotation: rotation, timeStampNs: timestampNs)
+      let processed = processFrameInCore(rawFrame, trackId: trackId)
+      source.capturer(capturer, didCapture: processed)
     }, completionHandler: { error in
       if let error {
-        unregisterTrackInCore(trackId)
+        teardownActiveSession(emitStopped: false)
         updateStatus(state: .error, trackId: nil, error: error.localizedDescription)
         promise.reject(error: RuntimeError(error.localizedDescription))
       } else {
@@ -104,16 +116,7 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
     let promise = Promise_void.pending()
     let recorder = RPScreenRecorder.shared()
 
-    lock.lock()
-    let oldTrackId = activeTrackId
-    activeTrack = nil
-    activeSource = nil
-    activeFactory = nil
-    lock.unlock()
-
-    if let oldTrackId {
-      unregisterTrackInCore(oldTrackId)
-    }
+    teardownActiveSession(emitStopped: false)
 
     if recorder.isRecording {
       recorder.stopCapture { error in
@@ -147,6 +150,227 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
     })
   }
 
+  // MARK: - Broadcast Extension Host Receiver
+
+  private static func startBroadcastExtensionCapture(
+    extensionId: String,
+    options: ScreenCaptureOptions,
+    promise: Promise___NitroWebRTCScreen__ScreenCaptureStatus
+  ) {
+    teardownActiveSession(emitStopped: false)
+
+    var preparedTrackId: String?
+
+    if let appGroupId = options.appGroupId, !appGroupId.isEmpty {
+      guard let containerURL = FileManager.default.containerURL(
+        forSecurityApplicationGroupIdentifier: appGroupId
+      ) else {
+        let err = "Unable to resolve App Group container '\(appGroupId)'. Verify App Group entitlements."
+        updateStatus(state: .error, trackId: nil, error: err)
+        promise.reject(error: RuntimeError(err))
+        return
+      }
+
+      let socketPath = containerURL.appendingPathComponent(socketFileName).path
+      let factory = resolveSharedFactory()
+      let source = factory.videoSource()
+      applyOutputFormat(to: source, options: options)
+
+      let trackId = "screen-\(UUID().uuidString)"
+      let track = factory.videoTrack(with: source, trackId: trackId)
+      let capturer = RTCVideoCapturer(delegate: source)
+
+      let receiver = BroadcastSocketReceiver(socketPath: socketPath) { frame in
+        lock.lock()
+        let needsCapturingTransition = (currentState == .starting && activeTrackId == trackId)
+        lock.unlock()
+        if needsCapturingTransition {
+          updateStatus(state: .capturing, trackId: trackId, error: nil)
+        }
+        let processed = processFrameInCore(frame, trackId: trackId)
+        source.capturer(capturer, didCapture: processed)
+      }
+
+      do {
+        try receiver.start()
+      } catch {
+        let err = "Failed to start broadcast socket receiver: \(error.localizedDescription)"
+        updateStatus(state: .error, trackId: nil, error: err)
+        promise.reject(error: RuntimeError(err))
+        return
+      }
+
+      lock.lock()
+      activeFactory = factory
+      activeSource = source
+      activeCapturer = capturer
+      activeTrack = track
+      activeTrackId = trackId
+      broadcastReceiver = receiver
+      lock.unlock()
+
+      registerTrackInCore(track)
+      registerStopHandlerInCore(trackId: trackId) {
+        stopCaptureFromTrack()
+      }
+      registerBroadcastDarwinObservers()
+      preparedTrackId = trackId
+    }
+
+    DispatchQueue.main.async {
+      updateStatus(state: .starting, trackId: preparedTrackId, error: nil)
+      let picker = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+      picker.preferredExtension = extensionId
+      picker.showsMicrophoneButton = options.captureAudio ?? false
+      for subview in picker.subviews {
+        if let button = subview as? UIButton {
+          button.sendActions(for: .allTouchEvents)
+          break
+        }
+      }
+      promise.resolve(result: snapshotStatus())
+    }
+  }
+
+  private static func registerBroadcastDarwinObservers() {
+    lock.lock()
+    if isObservingBroadcastNotifications {
+      lock.unlock()
+      return
+    }
+    isObservingBroadcastNotifications = true
+    lock.unlock()
+
+    let center = CFNotificationCenterGetDarwinNotifyCenter()
+    let observer = Unmanaged.passUnretained(darwinObserverToken).toOpaque()
+
+    CFNotificationCenterAddObserver(
+      center,
+      observer,
+      { _, _, _, _, _ in
+        HybridScreenCapture.handleBroadcastStartedNotification()
+      },
+      broadcastStartedNotification as CFString,
+      nil,
+      .deliverImmediately
+    )
+
+    CFNotificationCenterAddObserver(
+      center,
+      observer,
+      { _, _, _, _, _ in
+        HybridScreenCapture.handleBroadcastFinishedNotification()
+      },
+      broadcastFinishedNotification as CFString,
+      nil,
+      .deliverImmediately
+    )
+  }
+
+  private static func unregisterBroadcastDarwinObservers() {
+    lock.lock()
+    let wasObserving = isObservingBroadcastNotifications
+    isObservingBroadcastNotifications = false
+    lock.unlock()
+
+    guard wasObserving else { return }
+    let center = CFNotificationCenterGetDarwinNotifyCenter()
+    let observer = Unmanaged.passUnretained(darwinObserverToken).toOpaque()
+    CFNotificationCenterRemoveObserver(
+      center,
+      observer,
+      CFNotificationName(broadcastStartedNotification as CFString),
+      nil
+    )
+    CFNotificationCenterRemoveObserver(
+      center,
+      observer,
+      CFNotificationName(broadcastFinishedNotification as CFString),
+      nil
+    )
+  }
+
+  private static func handleBroadcastStartedNotification() {
+    lock.lock()
+    let trackId = activeTrackId
+    let hasReceiver = broadcastReceiver != nil
+    lock.unlock()
+    guard hasReceiver else { return }
+    updateStatus(state: .capturing, trackId: trackId, error: nil)
+  }
+
+  private static func handleBroadcastFinishedNotification() {
+    teardownActiveSession(emitStopped: true)
+  }
+
+  private static func stopCaptureFromTrack() {
+    teardownActiveSession(emitStopped: false)
+    let recorder = RPScreenRecorder.shared()
+    if recorder.isRecording {
+      recorder.stopCapture { _ in
+        updateStatus(state: .stopped, trackId: nil, error: nil)
+      }
+    } else {
+      updateStatus(state: .stopped, trackId: nil, error: nil)
+    }
+  }
+
+  private static func teardownActiveSession(emitStopped: Bool) {
+    unregisterBroadcastDarwinObservers()
+
+    lock.lock()
+    let oldTrackId = activeTrackId
+    let oldReceiver = broadcastReceiver
+    broadcastReceiver = nil
+    activeTrack = nil
+    activeSource = nil
+    activeCapturer = nil
+    activeFactory = nil
+    activeTrackId = nil
+    lock.unlock()
+
+    oldReceiver?.stop()
+
+    if let oldTrackId {
+      registerStopHandlerInCore(trackId: oldTrackId, handler: nil)
+      unregisterTrackInCore(oldTrackId)
+    }
+
+    if emitStopped {
+      updateStatus(state: .stopped, trackId: nil, error: nil)
+    }
+  }
+
+  // MARK: - Helpers & Core Bridge
+
+  private static func applyOutputFormat(to source: RTCVideoSource, options: ScreenCaptureOptions) {
+    guard options.width != nil || options.height != nil || options.fps != nil else { return }
+    let width = Int32(max(16, Int(options.width ?? 1280)))
+    let height = Int32(max(16, Int(options.height ?? 720)))
+    let fps = Int32(max(1, Int(options.fps ?? 30)))
+    source.adaptOutputFormat(toWidth: width, height: height, fps: fps)
+  }
+
+  private static func extractRotation(from sampleBuffer: CMSampleBuffer) -> RTCVideoRotation {
+    guard let raw = CMGetAttachment(
+      sampleBuffer,
+      key: RPVideoSampleOrientationKey as CFString,
+      attachmentModeOut: nil
+    ) else {
+      return ._0
+    }
+    guard let num = raw as? NSNumber,
+          let orientation = CGImagePropertyOrientation(rawValue: num.uint32Value) else {
+      return ._0
+    }
+    switch orientation {
+    case .up, .upMirrored: return ._0
+    case .right, .rightMirrored: return ._90
+    case .down, .downMirrored: return ._180
+    case .left, .leftMirrored: return ._270
+    }
+  }
+
   private static func snapshotStatus() -> ScreenCaptureStatus {
     lock.lock()
     defer { lock.unlock() }
@@ -177,6 +401,33 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
     }
   }
 
+  private static func resolveSharedFactory() -> RTCPeerConnectionFactory {
+    if let cls = NSClassFromString("NitroWebRTCTrackRegistry") as? NSObject.Type {
+      let sel = NSSelectorFromString("sharedFactory")
+      if cls.responds(to: sel),
+         let factory = cls.perform(sel)?.takeUnretainedValue() as? RTCPeerConnectionFactory {
+        return factory
+      }
+    }
+    RTCInitializeSSL()
+    return RTCPeerConnectionFactory(
+      encoderFactory: RTCDefaultVideoEncoderFactory(),
+      decoderFactory: RTCDefaultVideoDecoderFactory()
+    )
+  }
+
+  private static func processFrameInCore(_ frame: RTCVideoFrame, trackId: String) -> RTCVideoFrame {
+    guard let cls = NSClassFromString("NitroWebRTCTrackRegistry") as? NSObject.Type else {
+      return frame
+    }
+    let sel = NSSelectorFromString("processFrame:trackId:")
+    guard cls.responds(to: sel),
+          let result = cls.perform(sel, with: frame, with: trackId)?.takeUnretainedValue() as? RTCVideoFrame else {
+      return frame
+    }
+    return result
+  }
+
   private static func registerTrackInCore(_ track: RTCVideoTrack) {
     guard let cls = NSClassFromString("NitroWebRTCTrackRegistry") as? NSObject.Type else { return }
     let sel = NSSelectorFromString("registerTrack:")
@@ -190,6 +441,371 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
     let sel = NSSelectorFromString("unregisterTrackId:")
     if cls.responds(to: sel) {
       _ = cls.perform(sel, with: trackId)
+    }
+  }
+
+  private static func registerStopHandlerInCore(
+    trackId: String,
+    handler: (@convention(block) () -> Void)?
+  ) {
+    guard let cls = NSClassFromString("NitroWebRTCTrackRegistry") as? NSObject.Type else { return }
+    let sel = NSSelectorFromString("registerStopHandlerForTrackId:block:")
+    guard cls.responds(to: sel) else { return }
+    let blockObj: AnyObject? = handler.map { unsafeBitCast($0, to: AnyObject.self) }
+    _ = cls.perform(sel, with: trackId, with: blockObj)
+  }
+}
+
+// MARK: - App Group Unix Domain Socket Broadcast Receiver
+
+private final class BroadcastSocketReceiver {
+  private static let headerByteCount = 28
+  private static let maxPayloadBytes = 64 * 1024 * 1024
+  private static let maxPoolBufferCount = 6
+
+  private let socketPath: String
+  private let onFrame: (RTCVideoFrame) -> Void
+  private let queue = DispatchQueue(
+    label: "com.nitroui.webrtcscreen.broadcast.receiver",
+    qos: .userInteractive
+  )
+  private let fdLock = NSLock()
+  private var listenFD: Int32 = -1
+  private var clientFD: Int32 = -1
+  private var isRunning = false
+
+  private var pixelBufferPool: CVPixelBufferPool?
+  private var poolWidth: Int = 0
+  private var poolHeight: Int = 0
+  private var poolFormat: OSType = 0
+  private var payloadScratch = [UInt8]()
+
+  init(socketPath: String, onFrame: @escaping (RTCVideoFrame) -> Void) {
+    self.socketPath = socketPath
+    self.onFrame = onFrame
+  }
+
+  func start() throws {
+    unlink(socketPath)
+
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else {
+      throw POSIXError(.EIO)
+    }
+    var noSigPipe: Int32 = 1
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+
+    var addr = sockaddr_un()
+    addr.sun_family = sa_family_t(AF_UNIX)
+    let pathBytes = socketPath.utf8CString
+    let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
+    guard pathBytes.count <= maxLen else {
+      close(fd)
+      throw POSIXError(.ENAMETOOLONG)
+    }
+    withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+      for i in 0..<pathBytes.count {
+        raw[i] = UInt8(bitPattern: pathBytes[i])
+      }
+    }
+
+    let bindRes = withUnsafePointer(to: &addr) { ptr in
+      ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+        Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+      }
+    }
+    guard bindRes == 0 else {
+      close(fd)
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+
+    guard Darwin.listen(fd, 2) == 0 else {
+      close(fd)
+      unlink(socketPath)
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+
+    fdLock.lock()
+    listenFD = fd
+    isRunning = true
+    fdLock.unlock()
+
+    queue.async { [weak self] in
+      self?.acceptLoop(listenFD: fd)
+    }
+  }
+
+  func stop() {
+    fdLock.lock()
+    isRunning = false
+    let lfd = listenFD
+    let cfd = clientFD
+    listenFD = -1
+    clientFD = -1
+    fdLock.unlock()
+
+    if cfd >= 0 {
+      shutdown(cfd, SHUT_RDWR)
+      close(cfd)
+    }
+    if lfd >= 0 {
+      shutdown(lfd, SHUT_RDWR)
+      close(lfd)
+    }
+    unlink(socketPath)
+
+    queue.async { [weak self] in
+      guard let self else { return }
+      if let pool = self.pixelBufferPool {
+        CVPixelBufferPoolFlush(pool, .excessBuffers)
+      }
+      self.pixelBufferPool = nil
+      self.payloadScratch.removeAll(keepingCapacity: false)
+    }
+  }
+
+  private func acceptLoop(listenFD: Int32) {
+    while true {
+      fdLock.lock()
+      let running = isRunning
+      fdLock.unlock()
+      if !running { break }
+
+      let accepted = Darwin.accept(listenFD, nil, nil)
+      if accepted < 0 {
+        if errno == EINTR { continue }
+        break
+      }
+
+      var noSigPipe: Int32 = 1
+      setsockopt(accepted, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+
+      fdLock.lock()
+      if !isRunning {
+        fdLock.unlock()
+        close(accepted)
+        break
+      }
+      clientFD = accepted
+      fdLock.unlock()
+
+      readFrames(from: accepted)
+
+      fdLock.lock()
+      if clientFD == accepted {
+        clientFD = -1
+      }
+      fdLock.unlock()
+      close(accepted)
+    }
+  }
+
+  private func readFrames(from fd: Int32) {
+    var headerBytes = [UInt8](repeating: 0, count: Self.headerByteCount)
+
+    while true {
+      let headerOk = headerBytes.withUnsafeMutableBytes { buf -> Bool in
+        guard let base = buf.baseAddress else { return false }
+        return readExact(fd, base, Self.headerByteCount)
+      }
+      guard headerOk else { break }
+
+      let width = Int(readUInt32LE(headerBytes, offset: 0))
+      let height = Int(readUInt32LE(headerBytes, offset: 4))
+      let pixelFormat = OSType(readUInt32LE(headerBytes, offset: 8))
+      let rotationDeg = readUInt32LE(headerBytes, offset: 12)
+      let timestampNs = readInt64LE(headerBytes, offset: 16)
+      let byteCount = Int(readUInt32LE(headerBytes, offset: 24))
+
+      guard width > 0, height > 0, width <= 8192, height <= 8192,
+            byteCount > 0, byteCount <= Self.maxPayloadBytes else {
+        break
+      }
+
+      if payloadScratch.count < byteCount {
+        payloadScratch = [UInt8](repeating: 0, count: byteCount)
+      }
+
+      let payloadOk = payloadScratch.withUnsafeMutableBytes { buf -> Bool in
+        guard let base = buf.baseAddress else { return false }
+        return readExact(fd, base, byteCount)
+      }
+      guard payloadOk else { break }
+
+      guard let pixelBuffer = buildPixelBuffer(
+        width: width,
+        height: height,
+        pixelFormat: pixelFormat,
+        byteCount: byteCount
+      ) else {
+        continue
+      }
+
+      let rotation = rtcRotation(fromDegrees: rotationDeg)
+      let rtcBuffer = RTCCVPixelBuffer(pixelBuffer: pixelBuffer)
+      let frame = RTCVideoFrame(buffer: rtcBuffer, rotation: rotation, timeStampNs: timestampNs)
+      onFrame(frame)
+    }
+  }
+
+  private func buildPixelBuffer(
+    width: Int,
+    height: Int,
+    pixelFormat: OSType,
+    byteCount: Int
+  ) -> CVPixelBuffer? {
+    let isNV12 = (
+      pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+      pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+    )
+    let isBGRA = (pixelFormat == kCVPixelFormatType_32BGRA)
+    guard isNV12 || isBGRA else { return nil }
+
+    let targetFormat: OSType = isBGRA
+      ? kCVPixelFormatType_32BGRA
+      : pixelFormat
+
+    guard let pb = dequeuePixelBuffer(width: width, height: height, format: targetFormat) else {
+      return nil
+    }
+
+    CVPixelBufferLockBaseAddress(pb, [])
+    defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+
+    return payloadScratch.withUnsafeBytes { rawPayload -> CVPixelBuffer? in
+      guard let srcBase = rawPayload.baseAddress else { return nil }
+
+      if isNV12 {
+        let ySize = width * height
+        let uvRowBytes = ((width + 1) / 2) * 2
+        let uvHeight = (height + 1) / 2
+        let uvSize = uvRowBytes * uvHeight
+        guard byteCount >= ySize + uvSize,
+              let dstY = CVPixelBufferGetBaseAddressOfPlane(pb, 0),
+              let dstUV = CVPixelBufferGetBaseAddressOfPlane(pb, 1) else {
+          return nil
+        }
+
+        let dstYStride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+        if dstYStride == width {
+          memcpy(dstY, srcBase, ySize)
+        } else {
+          for row in 0..<height {
+            memcpy(dstY.advanced(by: row * dstYStride), srcBase.advanced(by: row * width), width)
+          }
+        }
+
+        let srcUV = srcBase.advanced(by: ySize)
+        let dstUVStride = CVPixelBufferGetBytesPerRowOfPlane(pb, 1)
+        if dstUVStride == uvRowBytes {
+          memcpy(dstUV, srcUV, uvSize)
+        } else {
+          for row in 0..<uvHeight {
+            memcpy(
+              dstUV.advanced(by: row * dstUVStride),
+              srcUV.advanced(by: row * uvRowBytes),
+              uvRowBytes
+            )
+          }
+        }
+        return pb
+      } else {
+        let rowBytes = width * 4
+        guard byteCount >= rowBytes * height,
+              let dstBase = CVPixelBufferGetBaseAddress(pb) else {
+          return nil
+        }
+        let dstStride = CVPixelBufferGetBytesPerRow(pb)
+        if dstStride == rowBytes {
+          memcpy(dstBase, srcBase, rowBytes * height)
+        } else {
+          for row in 0..<height {
+            memcpy(dstBase.advanced(by: row * dstStride), srcBase.advanced(by: row * rowBytes), rowBytes)
+          }
+        }
+        return pb
+      }
+    }
+  }
+
+  private func dequeuePixelBuffer(width: Int, height: Int, format: OSType) -> CVPixelBuffer? {
+    if pixelBufferPool == nil || poolWidth != width || poolHeight != height || poolFormat != format {
+      if let oldPool = pixelBufferPool {
+        CVPixelBufferPoolFlush(oldPool, .excessBuffers)
+      }
+      var createdPool: CVPixelBufferPool?
+      let poolAttrs: [CFString: Any] = [
+        kCVPixelBufferPoolMinimumBufferCountKey: 2,
+      ]
+      let bufferAttrs: [CFString: Any] = [
+        kCVPixelBufferPixelFormatTypeKey: format,
+        kCVPixelBufferWidthKey: width,
+        kCVPixelBufferHeightKey: height,
+        kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any],
+        kCVPixelBufferMetalCompatibilityKey: true,
+      ]
+      CVPixelBufferPoolCreate(
+        kCFAllocatorDefault,
+        poolAttrs as CFDictionary,
+        bufferAttrs as CFDictionary,
+        &createdPool
+      )
+      pixelBufferPool = createdPool
+      poolWidth = width
+      poolHeight = height
+      poolFormat = format
+    }
+
+    guard let pool = pixelBufferPool else { return nil }
+    let auxAttrs: [CFString: Any] = [
+      kCVPixelBufferPoolAllocationThresholdKey: Self.maxPoolBufferCount,
+    ]
+    var out: CVPixelBuffer?
+    let status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+      kCFAllocatorDefault,
+      pool,
+      auxAttrs as CFDictionary,
+      &out
+    )
+    return status == kCVReturnSuccess ? out : nil
+  }
+
+  private func readExact(_ fd: Int32, _ dst: UnsafeMutableRawPointer, _ length: Int) -> Bool {
+    var offset = 0
+    while offset < length {
+      let n = Darwin.recv(fd, dst.advanced(by: offset), length - offset, 0)
+      if n > 0 {
+        offset += n
+      } else if n < 0 && errno == EINTR {
+        continue
+      } else {
+        return false
+      }
+    }
+    return true
+  }
+
+  private func readUInt32LE(_ bytes: [UInt8], offset: Int) -> UInt32 {
+    return UInt32(bytes[offset])
+      | (UInt32(bytes[offset + 1]) << 8)
+      | (UInt32(bytes[offset + 2]) << 16)
+      | (UInt32(bytes[offset + 3]) << 24)
+  }
+
+  private func readInt64LE(_ bytes: [UInt8], offset: Int) -> Int64 {
+    var value: UInt64 = 0
+    for i in 0..<8 {
+      value |= UInt64(bytes[offset + i]) << UInt64(i * 8)
+    }
+    return Int64(bitPattern: value)
+  }
+
+  private func rtcRotation(fromDegrees deg: UInt32) -> RTCVideoRotation {
+    switch deg {
+    case 90: return ._90
+    case 180: return ._180
+    case 270: return ._270
+    default: return ._0
     }
   }
 }

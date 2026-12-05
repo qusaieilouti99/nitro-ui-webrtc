@@ -19,7 +19,7 @@ public protocol HybridAudioProcessorSpec_protocol: HybridAudioProcessorSpec_base
 
 
   // Static Properties
-
+  static var isInPlaceAudioProcessingSupported: Bool { get }
 
   // Static Methods
   static func setFilter(trackId: String, filter: AudioFilterType, intensity: Double?) throws -> Void

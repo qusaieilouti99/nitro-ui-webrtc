@@ -138,7 +138,8 @@ final class HybridMediaDevices: HybridMediaDevicesSpec {
             facing: targetFacing,
             width: targetWidth,
             height: targetHeight,
-            fps: targetFps
+            fps: targetFps,
+            isLocal: true
           )
           promise.resolve(result: UserMediaResult(audioTrack: resultAudio, videoTrack: resultVideo))
           return
@@ -174,7 +175,8 @@ final class HybridMediaDevices: HybridMediaDevicesSpec {
                 facing: device.position == .front ? .front : .back,
                 width: selection.width,
                 height: selection.height,
-                fps: selection.fps
+                fps: selection.fps,
+                isLocal: true
               )
               promise.resolve(result: UserMediaResult(audioTrack: resultAudio, videoTrack: hybridVideo))
             } catch {
@@ -193,6 +195,21 @@ final class HybridMediaDevices: HybridMediaDevicesSpec {
     }
 
     return promise
+  }
+
+  static func getVideoTrack(trackId: String) throws -> (any HybridVideoTrackSpec)? {
+    guard let nativeTrack = NitroWebRTCTrackRegistry.track(forId: trackId) as? RTCVideoTrack else {
+      return nil
+    }
+    let hasStopHandler = NitroWebRTCTrackRegistry.hasStopHandler(trackId: trackId)
+    let onStop: (() -> Void)? = hasStopHandler ? {
+      NitroWebRTCTrackRegistry.invokeStopHandler(trackId: trackId)
+    } : nil
+    return try HybridVideoTrack(
+      nativeTrack: nativeTrack,
+      isLocal: hasStopHandler,
+      onStop: onStop
+    )
   }
 
   private static func mapAVAuthorizationStatus(_ status: AVAuthorizationStatus) -> PermissionState {

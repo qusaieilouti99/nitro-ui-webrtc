@@ -33,12 +33,20 @@ final class HybridNativeRTCVideoView: HybridNativeRTCVideoViewSpec {
   }
 
   deinit {
-    detachCurrentTrack()
+    let track = attachedNativeTrack
+    let videoView = view
+    attachedNativeTrack = nil
+    track?.remove(videoView)
+    DispatchQueue.main.async {
+      videoView.stopPiP()
+      videoView.isPiPEnabled = false
+      videoView.resetFrameState()
+    }
     Self.notifyVideoViewsDelta(-1)
   }
 
   var memorySize: Int {
-    return 8192
+    return 65536 + view.estimatedPoolMemoryBytes
   }
 
   var trackId: String? {

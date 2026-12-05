@@ -1,3 +1,4 @@
+import { createElement, useCallback, useEffect, useRef, type Ref } from 'react'
 import { registerView, viewPropsSetters, type SharedViewProps } from 'nitro-ui-renderer'
 import { NativeRTCVideoView } from './specs/NativeRTCVideoView.nitro'
 import type { AndroidRenderMode, VideoDimensions, VideoFit } from './specs/types/VideoViewTypes'
@@ -10,6 +11,8 @@ export interface VideoTrackLike {
 
 /** Props for {@link RTCVideoView}. */
 export interface RTCVideoViewProps extends SharedViewProps {
+  /** Ref to the underlying native `NativeRTCVideoView` HybridObject for imperative methods (`startPiP`, `stopPiP`, `captureFrameToFile`). */
+  ref?: Ref<NativeRTCVideoView>
   /** Live local or remote `VideoTrack` HybridObject (no stream URL strings!). */
   track?: VideoTrackLike
   /** Horizontally mirrors the video frame (typically `true` for front camera previews). Defaults to `false`. */
@@ -36,12 +39,7 @@ declare module 'nitro-ui-renderer' {
   }
 }
 
-/**
- * Native NitroUI video view backed by:
- * - iOS: `AVSampleBufferDisplayLayer` (direct hardware compositor scanout + native PiP)
- * - Android: shared singleton `EglBase` with selectable `TextureView` / `SurfaceView`
- */
-export const RTCVideoView = registerView('RTCVideoView', () => new NativeRTCVideoView(), {
+const NativeRTCVideoHostView = registerView('RTCVideoView', () => new NativeRTCVideoView(), {
   ...viewPropsSetters,
   track: (view, track) => {
     view.trackId = track === undefined ? undefined : track.id
@@ -65,3 +63,38 @@ export const RTCVideoView = registerView('RTCVideoView', () => new NativeRTCVide
     view.onVideoSizeChanged = callback
   },
 })
+
+/**
+ * Native NitroUI video view backed by:
+ * - iOS: `AVSampleBufferDisplayLayer` (direct hardware compositor scanout + native PiP)
+ * - Android: shared singleton `EglBase` with selectable `TextureView` / `SurfaceView`
+ */
+export function RTCVideoView({ ref, ...props }: RTCVideoViewProps) {
+  const nativeViewRef = useRef<NativeRTCVideoView | null>(null)
+
+  const handleRef = useCallback(
+    (instance: NativeRTCVideoView | null) => {
+      nativeViewRef.current = instance
+      if (typeof ref === 'function') {
+        ref(instance)
+      } else if (ref != null) {
+        ref.current = instance
+      }
+    },
+    [ref]
+  )
+
+  useEffect(() => {
+    return () => {
+      const view = nativeViewRef.current
+      if (view != null) {
+        view.trackId = undefined
+      }
+    }
+  }, [])
+
+  return createElement(NativeRTCVideoHostView, {
+    ...props,
+    ref: handleRef,
+  })
+}

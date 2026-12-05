@@ -15,16 +15,20 @@ import com.margelo.nitro.webrtc.WebRTCInitializer
 import org.webrtc.VideoTrack as NativeVideoTrack
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class HybridNativeRTCVideoView
 private constructor(
   private val hostView: RTCVideoHostView,
   override val nativeState: ViewState,
 ) : HybridNativeRTCVideoViewSpec(), NativeView, ViewOperations by nativeState {
+  private val disposed = AtomicBoolean(false)
   private var attachedNativeTrack: NativeVideoTrack? = null
 
   override var trackId: String? = null
     set(value) {
+      if (disposed.get()) return
       if (field == value) return
       detachCurrentTrack()
       field = value
@@ -78,7 +82,20 @@ private constructor(
   }
 
   override val memorySize: Long
-    get() = 8192L
+    get() = 65536L
+
+  override fun dispose() {
+    if (disposed.compareAndSet(false, true)) {
+      onFirstFrameRendered = null
+      onVideoSizeChanged = null
+      hostView.onFirstFrameCallback = null
+      hostView.onVideoSizeCallback = null
+      detachCurrentTrack()
+      hostView.teardownRenderer()
+      WebRTCEngine.adjustVideoViews(-1)
+    }
+    super.dispose()
+  }
 
   override fun startPiP(): Promise<Unit> {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
@@ -86,11 +103,13 @@ private constructor(
     }
     val activity = WebRTCInitializer.currentActivity?.get()
       ?: return Promise.rejected(IllegalStateException("No active Activity for Picture-in-Picture."))
+    val (videoW, videoH) = hostView.lastVideoDimensions()
+    val aspectRatio = computePiPAspectRatio(videoW, videoH)
     val promise = Promise<Unit>()
     activity.runOnUiThread {
       try {
         val params = PictureInPictureParams.Builder()
-          .setAspectRatio(Rational(16, 9))
+          .setAspectRatio(aspectRatio)
           .build()
         activity.enterPictureInPictureMode(params)
         promise.resolve(Unit)
@@ -106,7 +125,7 @@ private constructor(
   }
 
   override fun captureFrameToFile(): Promise<String> {
-    return Promise.parallel(WebRTCEngine.renderExecutor) {
+    return Promise.parallel(snapshotExecutor) {
       val png = hostView.capturePNGBytes()
         ?: throw IllegalStateException("No video frame has been rendered yet.")
       val outFile = File(WebRTCEngine.requireContext().cacheDir, "webrtc-frame-${UUID.randomUUID()}.png")
@@ -122,6 +141,23 @@ private constructor(
   }
 
   companion object : HybridNativeRTCVideoViewSpec.Companion {
+    private val snapshotExecutor = Executors.newFixedThreadPool(2) { r ->
+      Thread(r, "NitroWebRTC-Snapshot").apply { isDaemon = true }
+    }
+
+    private fun computePiPAspectRatio(width: Int, height: Int): Rational {
+      if (width <= 0 || height <= 0) {
+        return Rational(16, 9)
+      }
+      val ratio = width.toDouble() / height.toDouble()
+      // Android enforces aspect ratio within [1 / 2.39, 2.39].
+      return when {
+        ratio < 0.42 -> Rational(42, 100)
+        ratio > 2.38 -> Rational(238, 100)
+        else -> Rational(width, height)
+      }
+    }
+
     override fun constructor(): HybridNativeRTCVideoView {
       val view = RTCVideoHostView(AndroidHost.context)
       return HybridNativeRTCVideoView(view, ViewState(view))

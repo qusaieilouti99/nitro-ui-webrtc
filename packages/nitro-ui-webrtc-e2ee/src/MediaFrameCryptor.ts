@@ -18,8 +18,48 @@ export interface MediaCryptorAttachment {
   detach(): void
 }
 
-const retainedSenderCryptors = new WeakMap<RtpSenderLike, FrameCryptor>()
-const retainedReceiverCryptors = new WeakMap<RtpReceiverLike, FrameCryptor>()
+// Strong retention keyed by stable target ID (or unique attachment token) so ephemeral
+// HybridRtpSender / HybridRtpReceiver wrapper GCs never drop the native cryptor prematurely.
+const retainedSenderCryptors = new Map<string, FrameCryptor>()
+const retainedReceiverCryptors = new Map<string, FrameCryptor>()
+// Brief 250ms grace retention on detach for v1 Chromium binaries without native retain/release.
+const detachingGraceRefs = new Set<object>()
+const DETACH_GRACE_PERIOD_MS = 250
+let nextAnonymousAttachmentId = 1
+
+function retainForGracePeriod(cryptor: FrameCryptor): void {
+  const schedule = (
+    globalThis as unknown as {
+      setTimeout?: (fn: () => void, ms: number) => { unref?: () => void } | number
+    }
+  ).setTimeout
+  if (typeof schedule !== 'function') {
+    return
+  }
+  const token = { cryptor }
+  detachingGraceRefs.add(token)
+  const timer = schedule(() => {
+    detachingGraceRefs.delete(token)
+  }, DETACH_GRACE_PERIOD_MS)
+  if (timer && typeof timer === 'object') {
+    timer.unref?.()
+  }
+}
+
+function makeRetentionKey(prefix: 'sender' | 'receiver', id?: string): string {
+  if (id && id.length > 0) {
+    return `${prefix}:${id}`
+  }
+  return `${prefix}:anon:${nextAnonymousAttachmentId++}`
+}
+
+/** @internal Exposed for unit tests to verify strong retention lifecycle. */
+export function _getRetainedMediaCryptorCount(): { senders: number; receivers: number } {
+  return {
+    senders: retainedSenderCryptors.size,
+    receivers: retainedReceiverCryptors.size,
+  }
+}
 
 /**
  * Returns true if the linked Chromium WebRTC binary supports attaching
@@ -38,8 +78,8 @@ export function isNativeMediaEncryptionSupported(
  * Attaches a `FrameCryptor` to a `PeerConnection` `RtpSender` so outbound encoded
  * audio/video frames are encrypted in C++20 SFrame AES-256-GCM before SRTP packetization.
  *
- * Retains a strong reference to `cryptor` until `detach()` is called so the native
- * media thread never sees a dangling pointer.
+ * Strongly retains `cryptor` until `detach()` is called (plus a 250ms grace period for
+ * v1 Chromium binaries), so ephemeral `RtpSender` wrapper GC never leaves a dangling pointer.
  */
 export function attachFrameCryptor(
   sender: RtpSenderLike,
@@ -53,7 +93,12 @@ export function attachFrameCryptor(
     )
   }
 
-  retainedSenderCryptors.set(sender, cryptor)
+  const key = makeRetentionKey('sender', sender.id)
+  const previous = retainedSenderCryptors.get(key)
+  if (previous && previous !== cryptor) {
+    retainForGracePeriod(previous)
+  }
+  retainedSenderCryptors.set(key, cryptor)
   sender.setNativeFrameEncryptor(cryptor.getNativeEncryptorHandle())
 
   let detached = false
@@ -61,10 +106,15 @@ export function attachFrameCryptor(
     detach() {
       if (detached) return
       detached = true
-      sender.setNativeFrameEncryptor(0n)
-      if (retainedSenderCryptors.get(sender) === cryptor) {
-        retainedSenderCryptors.delete(sender)
+      try {
+        sender.setNativeFrameEncryptor(0n)
+      } catch {
+        // Safe to call detach() after PeerConnection.close() or sender disposal.
       }
+      if (retainedSenderCryptors.get(key) === cryptor) {
+        retainedSenderCryptors.delete(key)
+      }
+      retainForGracePeriod(cryptor)
     },
   }
 }
@@ -74,8 +124,8 @@ export function attachFrameCryptor(
  * audio/video frames are decrypted and authenticated in C++20 SFrame AES-256-GCM
  * after SRTP depacketization and before codec decoding.
  *
- * Retains a strong reference to `cryptor` until `detach()` is called so the native
- * media thread never sees a dangling pointer.
+ * Strongly retains `cryptor` until `detach()` is called (plus a 250ms grace period for
+ * v1 Chromium binaries), so ephemeral `RtpReceiver` wrapper GC never leaves a dangling pointer.
  */
 export function attachFrameDecryptor(
   receiver: RtpReceiverLike,
@@ -89,7 +139,12 @@ export function attachFrameDecryptor(
     )
   }
 
-  retainedReceiverCryptors.set(receiver, cryptor)
+  const key = makeRetentionKey('receiver', receiver.id)
+  const previous = retainedReceiverCryptors.get(key)
+  if (previous && previous !== cryptor) {
+    retainForGracePeriod(previous)
+  }
+  retainedReceiverCryptors.set(key, cryptor)
   receiver.setNativeFrameDecryptor(cryptor.getNativeDecryptorHandle())
 
   let detached = false
@@ -97,10 +152,15 @@ export function attachFrameDecryptor(
     detach() {
       if (detached) return
       detached = true
-      receiver.setNativeFrameDecryptor(0n)
-      if (retainedReceiverCryptors.get(receiver) === cryptor) {
-        retainedReceiverCryptors.delete(receiver)
+      try {
+        receiver.setNativeFrameDecryptor(0n)
+      } catch {
+        // Safe to call detach() after PeerConnection.close() or receiver disposal.
       }
+      if (retainedReceiverCryptors.get(key) === cryptor) {
+        retainedReceiverCryptors.delete(key)
+      }
+      retainForGracePeriod(cryptor)
     },
   }
 }

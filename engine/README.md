@@ -4,12 +4,12 @@
 
 Because Google stopped publishing official prebuilt mobile binaries after M80, this directory provides reproducible scripts and a GitHub Actions workflow (`.github/workflows/build-chromium-webrtc.yml`) to compile any upstream Chromium Stable milestone (`branch-heads/<milestone>`) into:
 
-- **iOS:** `WebRTC.xcframework` (device `arm64` + simulator `arm64`/`x64`, distributed via SwiftPM `binaryTarget`)
-- **Android:** `libwebrtc.aar` (`arm64-v8a`, `armeabi-v7a`, `x86_64`, distributed via Maven / GitHub Releases)
+- **iOS:** `WebRTC.xcframework` (device `arm64` + simulator `arm64`/`x64`, distributed via SwiftPM `binaryTarget`, built with `enable_dsyms=true` and `BUILD_INFO.txt` recording the exact upstream Chromium commit SHA)
+- **Android:** `libwebrtc.aar` (`arm64-v8a`, `armeabi-v7a`, `x86_64`, distributed via Maven / GitHub Releases, with bundled consumer `proguard.txt` keeping `org.webrtc.**` and `@org.webrtc.CalledByNative`, plus `BUILD_INFO.txt`)
 
 ## Prebuilt Releases (No Local Compilation Required)
 
-App developers and custom E2EE plugin authors **never** need to compile Chromium. We compile upstream Chromium once in GitHub Actions with our ~60-line ABI-stable `NitroFrameCryptorBridge` adapter and publish the binary to GitHub Releases:
+App developers and custom E2EE plugin authors **never** need to compile Chromium. We compile upstream Chromium once in GitHub Actions with our ABI-stable `NitroFrameCryptorBridge` adapter and publish the binary to GitHub Releases:
 
 - **iOS & Android M150 with E2EE FrameCryptor Hooks (`webrtc-M150-e2ee`):**
   - Release: <https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/tag/webrtc-M150-e2ee>
@@ -31,7 +31,12 @@ Upstream Chromium's C++ core already has `webrtc::FrameEncryptorInterface` and `
 1. iOS's ObjC wrapper (`sdk/objc/api/peerconnection/RTCRtpSender.{h,mm}`) does not expose them to Swift/ObjC.
 2. Implementing them directly in a separate plugin normally forces every plugin author to compile against Chromium's multi-gigabyte C++ header tree.
 
-[`patches/apply-ios-frame-cryptor-hooks.py`](./patches/apply-ios-frame-cryptor-hooks.py) (iOS `RTCRtpSender`/`RTCRtpReceiver`) and [`patches/apply-android-frame-cryptor-hooks.py`](./patches/apply-android-frame-cryptor-hooks.py) (Android JNI `RtpSender`/`RtpReceiver`) add a small adapter that accepts our pure-C `NitroFrameCryptorBridge` struct (magic `0x4E574331` / `'NWC1'`). Once compiled into the prebuilt engine binary, **any** developer can write a custom E2EE plugin (Signal Protocol, MLS, libsodium, Rust) using a small pure-C header with zero Chromium headers and zero Chromium rebuilds. See [`docs/PLUGINS.md`](../docs/PLUGINS.md).
+[`patches/apply-ios-frame-cryptor-hooks.py`](./patches/apply-ios-frame-cryptor-hooks.py) (iOS `RTCRtpSender`/`RTCRtpReceiver`) and [`patches/apply-android-frame-cryptor-hooks.py`](./patches/apply-android-frame-cryptor-hooks.py) (Android JNI `RtpSender`/`RtpReceiver`) add a small adapter that accepts our pure-C `NitroFrameCryptorBridge` struct (magic `0x4E574331` / `'NWC1'`):
+
+- **v1 & v2 backward compatibility:** Supports both v1 (`version == 1`) and v2 (`version >= 2`). When `version >= 2`, Chromium calls `retain(ctx)` in `NitroBridgeFrame{En,De}cryptor`'s constructor and `release(ctx)` in its destructor (preventing use-after-free on JS GC), maps `webrtc::MediaType` explicitly (`AUDIO=0`, `VIDEO=1`, `DATA=2`), and forwards `additional_data` and `csrcs` via `encryptV2`/`decryptV2`.
+- **Android disposal safety:** `RtpSender.setNitroFrameEncryptorBridge` and `RtpReceiver.setNitroFrameDecryptorBridge` validate `checkRtpSenderExists()` / `checkRtpReceiverExists()` in Java and null-check native pointers in JNI C++ before dereferencing.
+
+Once compiled into the prebuilt engine binary, **any** developer can write a custom E2EE plugin (Signal Protocol, MLS, libsodium, Rust) using a small pure-C header with zero Chromium headers and zero Chromium rebuilds. See [`docs/PLUGINS.md`](../docs/PLUGINS.md).
 
 ## Triggering a New Chromium Milestone Release
 

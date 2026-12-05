@@ -12,11 +12,11 @@
 #include <fbjni/fbjni.h>
 #include <stdexcept>
 #include <NitroWebRTCProcessors/private/JHybridAudioProcessorSpecJavaPart.hpp>
+#include <NitroModules/JNIConverter+Primitives.hpp>
+#include <NitroModules/JSIConverter+JNIPrimitives.hpp>
 #include <NitroWebRTCProcessors/private/JAudioFilterType.hpp>
 #include <NitroModules/JNIConverter+String.hpp>
 #include <NitroModules/JSIConverter+JString.hpp>
-#include <NitroModules/JNIConverter+Primitives.hpp>
-#include <NitroModules/JSIConverter+JNIPrimitives.hpp>
 #include <NitroModules/JNIConverter+Optional.hpp>
 #include <NitroModules/JSIConverter+JOptional.hpp>
 #include <NitroWebRTCProcessors/private/JHybridAudioProcessorSpec.hpp>
@@ -76,6 +76,7 @@ namespace margelo::nitro::webrtcprocessors {
     static void setFilter(const jni::local_ref<jni::JString>& trackId, const jni::local_ref<JAudioFilterType>& filter, const jni::local_ref<JOptional<jni::JDouble>>& intensity);
     static void clearFilter(const jni::local_ref<jni::JString>& trackId);
     static jni::local_ref<JAudioFilterType> getActiveFilter(const jni::local_ref<jni::JString>& trackId);
+    static jboolean getIsInPlaceAudioProcessingSupported();
 
   protected:
     const std::shared_ptr<const HybridClass>& getHybridClass() override {

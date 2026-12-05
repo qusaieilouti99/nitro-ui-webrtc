@@ -2,22 +2,37 @@ internal import AVFoundation
 internal import Foundation
 internal import NitroModules
 internal import WebRTC
+#if os(iOS)
+internal import UIKit
+#endif
 
 final class HybridAudioSession: HybridAudioSessionSpec {
   private static let lock = NSLock()
   private static var nextListenerId: UInt64 = 1
   private static var routeListeners: [UInt64: any Callback<([AudioRoute]), Void>] = [:]
-  private static var notificationObserver: NSObjectProtocol?
+  private static var routeObserver: NSObjectProtocol?
+  private static var interruptionObserver: NSObjectProtocol?
+  private static var resetObserver: NSObjectProtocol?
+
+  private static var configuredCategory: AVAudioSession.Category = .playAndRecord
+  private static var configuredMode: AVAudioSession.Mode = .videoChat
+  private static var configuredOptions: AVAudioSession.CategoryOptions = [
+    .allowBluetooth,
+    .allowBluetoothA2DP,
+    .defaultToSpeaker,
+  ]
+  private static var allowBluetooth = true
+  private static var isSessionActive = false
 
   static func configure(config: AudioSessionConfig) throws -> any Promise<Void> {
     return Promise_void.parallel(WebRTCEngine.shared.audioQueue) {
-      let rtcSession = RTCAudioSession.sharedInstance()
-      rtcSession.useManualAudio = config.manualAudioSession ?? false
-
       let avSession = AVAudioSession.sharedInstance()
+      let rtcSession = RTCAudioSession.sharedInstance()
+
       let category: AVAudioSession.Category
       let mode: AVAudioSession.Mode
       var options: AVAudioSession.CategoryOptions = []
+      let btAllowed = config.allowBluetooth ?? true
 
       switch config.mode ?? .videoChat {
       case .voiceChat:
@@ -35,7 +50,7 @@ final class HybridAudioSession: HybridAudioSessionSpec {
       }
 
       if category == .playAndRecord {
-        if config.allowBluetooth ?? true {
+        if btAllowed {
           options.insert(.allowBluetooth)
           options.insert(.allowBluetoothA2DP)
         }
@@ -44,8 +59,17 @@ final class HybridAudioSession: HybridAudioSessionSpec {
         }
       }
 
+      lock.lock()
+      configuredCategory = category
+      configuredMode = mode
+      configuredOptions = options
+      allowBluetooth = btAllowed
+      ensureLifecycleObserversLocked()
+      lock.unlock()
+
       rtcSession.lockForConfiguration()
       defer { rtcSession.unlockForConfiguration() }
+      rtcSession.useManualAudio = config.manualAudioSession ?? false
       try avSession.setCategory(category, mode: mode, options: options)
     }
   }
@@ -54,6 +78,14 @@ final class HybridAudioSession: HybridAudioSessionSpec {
     return Promise_void.parallel(WebRTCEngine.shared.audioQueue) {
       let avSession = AVAudioSession.sharedInstance()
       let rtcSession = RTCAudioSession.sharedInstance()
+
+      lock.lock()
+      isSessionActive = active
+      if active {
+        ensureLifecycleObserversLocked()
+      }
+      lock.unlock()
+
       rtcSession.lockForConfiguration()
       defer { rtcSession.unlockForConfiguration() }
       if rtcSession.useManualAudio {
@@ -65,7 +97,11 @@ final class HybridAudioSession: HybridAudioSessionSpec {
         }
         rtcSession.isAudioEnabled = active
       } else {
-        try avSession.setActive(active)
+        if active {
+          try avSession.setActive(true)
+        } else {
+          try avSession.setActive(false, options: .notifyOthersOnDeactivation)
+        }
       }
     }
   }
@@ -78,29 +114,57 @@ final class HybridAudioSession: HybridAudioSessionSpec {
     return Promise_void.parallel(WebRTCEngine.shared.audioQueue) {
       let avSession = AVAudioSession.sharedInstance()
       let rtcSession = RTCAudioSession.sharedInstance()
+
+      lock.lock()
+      let btAllowed = allowBluetooth
+      lock.unlock()
+
+      if kind == .bluetooth && !btAllowed {
+        return
+      }
+
       rtcSession.lockForConfiguration()
       defer { rtcSession.unlockForConfiguration() }
 
       switch kind {
       case .speaker:
         try avSession.overrideOutputAudioPort(.speaker)
+
       case .earpiece:
+        // Strip `.defaultToSpeaker` before clearing output override so iOS actually routes to the earpiece.
+        try removeDefaultToSpeakerIfNeeded(avSession)
         try avSession.overrideOutputAudioPort(.none)
         if let builtIn = avSession.availableInputs?.first(where: { $0.portType == .builtInMic }) {
           try avSession.setPreferredInput(builtIn)
         }
+
       case .bluetooth:
+        try removeDefaultToSpeakerIfNeeded(avSession)
         try avSession.overrideOutputAudioPort(.none)
         if let bt = avSession.availableInputs?.first(where: {
           $0.portType == .bluetoothHFP || $0.portType == .bluetoothLE
         }) {
           try avSession.setPreferredInput(bt)
         }
+
       case .wired:
+        try removeDefaultToSpeakerIfNeeded(avSession)
         try avSession.overrideOutputAudioPort(.none)
-        if let wired = avSession.availableInputs?.first(where: { $0.portType == .headsetMic }) {
-          try avSession.setPreferredInput(wired)
+        if let wiredInput = avSession.availableInputs?.first(where: {
+          $0.portType == .headsetMic || $0.portType == .usbAudio
+        }) {
+          try avSession.setPreferredInput(wiredInput)
+        } else {
+          // Output-only wired headphones / USB-C DACs have no input port; clearing speaker override
+          // and preferred input allows CoreAudio to route cleanly to the attached wired output.
+          let hasWiredOutput = avSession.currentRoute.outputs.contains {
+            $0.portType == .headphones || $0.portType == .usbAudio || $0.portType == .lineOut
+          }
+          if !hasWiredOutput {
+            try? avSession.setPreferredInput(nil)
+          }
         }
+
       case .unknown:
         try avSession.overrideOutputAudioPort(.none)
       }
@@ -115,40 +179,147 @@ final class HybridAudioSession: HybridAudioSessionSpec {
     nextListenerId += 1
     routeListeners[id] = listener
     ensureRouteObserverLocked()
+    ensureLifecycleObserversLocked()
     lock.unlock()
 
     return ListenerSubscription(remove: Callback_void.native {
+      let observerToRemove: NSObjectProtocol?
       lock.lock()
       routeListeners.removeValue(forKey: id)
-      if routeListeners.isEmpty, let obs = notificationObserver {
-        NotificationCenter.default.removeObserver(obs)
-        notificationObserver = nil
+      if routeListeners.isEmpty {
+        observerToRemove = routeObserver
+        routeObserver = nil
+      } else {
+        observerToRemove = nil
       }
       lock.unlock()
+
+      if let obs = observerToRemove {
+        NotificationCenter.default.removeObserver(obs)
+      }
     })
   }
 
+  private static func removeDefaultToSpeakerIfNeeded(_ avSession: AVAudioSession) throws {
+    let currentOptions = avSession.categoryOptions
+    if currentOptions.contains(.defaultToSpeaker) {
+      var updated = currentOptions
+      updated.remove(.defaultToSpeaker)
+      try avSession.setCategory(avSession.category, mode: avSession.mode, options: updated)
+      lock.lock()
+      configuredOptions.remove(.defaultToSpeaker)
+      lock.unlock()
+    }
+  }
+
   private static func ensureRouteObserverLocked() {
-    guard notificationObserver == nil else { return }
-    notificationObserver = NotificationCenter.default.addObserver(
+    guard routeObserver == nil else { return }
+    routeObserver = NotificationCenter.default.addObserver(
       forName: AVAudioSession.routeChangeNotification,
       object: nil,
       queue: nil
     ) { _ in
-      let routes = computeRoutes()
-      lock.lock()
-      let listeners = Array(routeListeners.values)
-      lock.unlock()
-      for listener in listeners {
-        listener.callAndForget(routes)
+      notifyRouteListeners()
+    }
+  }
+
+  private static func ensureLifecycleObserversLocked() {
+    if interruptionObserver == nil {
+      interruptionObserver = NotificationCenter.default.addObserver(
+        forName: AVAudioSession.interruptionNotification,
+        object: nil,
+        queue: nil
+      ) { notification in
+        handleInterruption(notification)
       }
     }
+    if resetObserver == nil {
+      resetObserver = NotificationCenter.default.addObserver(
+        forName: AVAudioSession.mediaServicesWereResetNotification,
+        object: nil,
+        queue: nil
+      ) { _ in
+        handleMediaServicesReset()
+      }
+    }
+  }
+
+  private static func handleInterruption(_ notification: Notification) {
+    guard let userInfo = notification.userInfo,
+          let rawType = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
+          let type = AVAudioSession.InterruptionType(rawValue: rawType) else {
+      return
+    }
+
+    if type == .ended {
+      let rawOptions = (userInfo[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
+      let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
+      if options.contains(.shouldResume) {
+        WebRTCEngine.shared.audioQueue.async {
+          restoreAudioSessionIfActive()
+          notifyRouteListeners()
+        }
+        return
+      }
+    }
+    notifyRouteListeners()
+  }
+
+  private static func handleMediaServicesReset() {
+    WebRTCEngine.shared.audioQueue.async {
+      restoreAudioSessionIfActive()
+      notifyRouteListeners()
+    }
+  }
+
+  private static func restoreAudioSessionIfActive() {
+    lock.lock()
+    let active = isSessionActive
+    let category = configuredCategory
+    let mode = configuredMode
+    let options = configuredOptions
+    lock.unlock()
+
+    let rtcSession = RTCAudioSession.sharedInstance()
+    let avSession = AVAudioSession.sharedInstance()
+    rtcSession.lockForConfiguration()
+    defer { rtcSession.unlockForConfiguration() }
+    guard !rtcSession.useManualAudio else { return }
+    try? avSession.setCategory(category, mode: mode, options: options)
+    if active {
+      try? avSession.setActive(true)
+    }
+  }
+
+  private static func notifyRouteListeners() {
+    let routes = computeRoutes()
+    lock.lock()
+    let listeners = Array(routeListeners.values)
+    lock.unlock()
+    for listener in listeners {
+      listener.callAndForget(routes)
+    }
+  }
+
+  private static func hasEarpieceReceiver(activeTypes: Set<AVAudioSession.Port>) -> Bool {
+    if activeTypes.contains(.builtInReceiver) {
+      return true
+    }
+    #if os(iOS)
+    return UIDevice.current.userInterfaceIdiom == .phone
+    #else
+    return false
+    #endif
   }
 
   private static func computeRoutes() -> [AudioRoute] {
     let avSession = AVAudioSession.sharedInstance()
     let activeOutputs = avSession.currentRoute.outputs
     let activeTypes = Set(activeOutputs.map { $0.portType })
+
+    lock.lock()
+    let btAllowed = allowBluetooth
+    lock.unlock()
 
     var routes: [AudioRoute] = [
       AudioRoute(
@@ -157,21 +328,28 @@ final class HybridAudioSession: HybridAudioSessionSpec {
         kind: .speaker,
         isActive: activeTypes.contains(.builtInSpeaker)
       ),
-      AudioRoute(
-        id: "earpiece",
-        name: "Earpiece",
-        kind: .earpiece,
-        isActive: activeTypes.contains(.builtInReceiver)
-      ),
     ]
+
+    if hasEarpieceReceiver(activeTypes: activeTypes) {
+      routes.append(
+        AudioRoute(
+          id: "earpiece",
+          name: "Earpiece",
+          kind: .earpiece,
+          isActive: activeTypes.contains(.builtInReceiver)
+        )
+      )
+    }
 
     for output in activeOutputs {
       switch output.portType {
       case .bluetoothHFP, .bluetoothA2DP, .bluetoothLE:
-        routes.append(
-          AudioRoute(id: output.uid, name: output.portName, kind: .bluetooth, isActive: true)
-        )
-      case .headphones, .headsetMic, .usbAudio:
+        if btAllowed {
+          routes.append(
+            AudioRoute(id: output.uid, name: output.portName, kind: .bluetooth, isActive: true)
+          )
+        }
+      case .headphones, .headsetMic, .usbAudio, .lineOut:
         routes.append(
           AudioRoute(id: output.uid, name: output.portName, kind: .wired, isActive: true)
         )
@@ -182,10 +360,15 @@ final class HybridAudioSession: HybridAudioSessionSpec {
 
     if let inputs = avSession.availableInputs {
       for input in inputs {
-        if (input.portType == .bluetoothHFP || input.portType == .bluetoothLE),
+        if btAllowed && (input.portType == .bluetoothHFP || input.portType == .bluetoothLE),
            !routes.contains(where: { $0.id == input.uid }) {
           routes.append(
             AudioRoute(id: input.uid, name: input.portName, kind: .bluetooth, isActive: false)
+          )
+        } else if (input.portType == .headsetMic || input.portType == .usbAudio),
+                  !routes.contains(where: { $0.id == input.uid }) {
+          routes.append(
+            AudioRoute(id: input.uid, name: input.portName, kind: .wired, isActive: false)
           )
         }
       }

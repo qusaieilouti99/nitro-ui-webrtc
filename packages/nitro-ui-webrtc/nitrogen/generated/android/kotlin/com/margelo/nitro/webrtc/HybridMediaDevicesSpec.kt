@@ -69,6 +69,8 @@ abstract class HybridMediaDevicesSpec: HybridObject() {
     fun requestPermissions(camera: Boolean, microphone: Boolean): Promise<MediaPermissions>
 
     fun getUserMedia(constraints: UserMediaConstraints): Promise<UserMediaResult>
+
+    fun getVideoTrack(trackId: String): HybridVideoTrackSpec?
   }
 
   protected companion object Bridge {
@@ -104,6 +106,13 @@ abstract class HybridMediaDevicesSpec: HybridObject() {
     @Keep
     private fun getUserMedia_cxx(constraints: UserMediaConstraints): Promise<UserMediaResult> {
       return HybridMediaDevices.getUserMedia(constraints)
+    }
+
+    @JvmStatic
+    @DoNotStrip
+    @Keep
+    private fun getVideoTrack_cxx(trackId: String): HybridVideoTrackSpec? {
+      return HybridMediaDevices.getVideoTrack(trackId)
     }
   }
 }

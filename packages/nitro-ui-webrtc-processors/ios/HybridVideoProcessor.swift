@@ -1,3 +1,4 @@
+internal import CoreFoundation
 internal import CoreImage
 internal import CoreVideo
 internal import Foundation
@@ -22,28 +23,26 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
     return CIContext(options: [.cacheIntermediates: false])
   }()
 
-  private static var poolLock = NSLock()
-  private static var pixelBufferPool: CVPixelBufferPool?
-  private static var poolWidth: Int = 0
-  private static var poolHeight: Int = 0
+  private static let maxPoolBufferCount = 6
+  private static let poolLock = NSLock()
+  private static var pixelBufferPools: [String: CVPixelBufferPool] = [:]
+
+  private static let filterLock = NSLock()
+  private static var cachedFilters: [VideoFilterType: CIFilter] = [:]
 
   public static func setFilter(
     trackId: String,
     filter: VideoFilterType,
     intensity: Double?
   ) throws {
-    lock.lock()
     if filter == .none {
-      activeFilters.removeValue(forKey: trackId)
-    } else {
-      activeFilters[trackId] = filter
-    }
-    lock.unlock()
-
-    if filter == .none {
-      registerProcessorBlock(trackId: trackId, block: nil)
+      try clearFilter(trackId: trackId)
       return
     }
+
+    lock.lock()
+    activeFilters[trackId] = filter
+    lock.unlock()
 
     let clampedIntensity = max(0.0, min(1.0, intensity ?? 0.85))
     let block: @convention(block) (RTCVideoFrame) -> RTCVideoFrame = { frame in
@@ -55,14 +54,47 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
   public static func clearFilter(trackId: String) throws {
     lock.lock()
     activeFilters.removeValue(forKey: trackId)
+    let allCleared = activeFilters.isEmpty
     lock.unlock()
+
     registerProcessorBlock(trackId: trackId, block: nil)
+    flushPools(removeAll: allCleared)
   }
 
   public static func getActiveFilter(trackId: String) throws -> VideoFilterType {
     lock.lock()
     defer { lock.unlock() }
     return activeFilters[trackId] ?? .none
+  }
+
+  private static func flushPools(removeAll: Bool) {
+    poolLock.lock()
+    for pool in pixelBufferPools.values {
+      CVPixelBufferPoolFlush(pool, .excessBuffers)
+    }
+    if removeAll {
+      pixelBufferPools.removeAll()
+    }
+    poolLock.unlock()
+  }
+
+  private static func cachedCIFilter(for filter: VideoFilterType) -> CIFilter? {
+    if let existing = cachedFilters[filter] {
+      return existing
+    }
+    let name: String
+    switch filter {
+    case .none: return nil
+    case .blur: name = "CIGaussianBlur"
+    case .noir: name = "CIPhotoEffectNoir"
+    case .sepia: name = "CISepiaTone"
+    case .pixelate: name = "CIPixellate"
+    case .vivid: name = "CIColorControls"
+    case .invert: name = "CIColorInvert"
+    }
+    guard let created = CIFilter(name: name) else { return nil }
+    cachedFilters[filter] = created
+    return created
   }
 
   private static func registerProcessorBlock(
@@ -83,6 +115,9 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
     intensity: Double,
     to frame: RTCVideoFrame
   ) -> RTCVideoFrame {
+    if filter == .none {
+      return frame
+    }
     guard let cvBuffer = frame.buffer as? RTCCVPixelBuffer else {
       return frame
     }
@@ -95,65 +130,49 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
     let extent = inputImage.extent
     let outputImage: CIImage
 
-    switch filter {
-    case .none:
-      return frame
+    filterLock.lock()
+    if let f = cachedCIFilter(for: filter) {
+      switch filter {
+      case .none:
+        outputImage = inputImage
 
-    case .blur:
-      let radius = max(2.0, intensity * 18.0)
-      if let f = CIFilter(name: "CIGaussianBlur") {
+      case .blur:
+        let radius = max(2.0, intensity * 18.0)
         f.setValue(inputImage.clampedToExtent(), forKey: kCIInputImageKey)
         f.setValue(radius, forKey: kCIInputRadiusKey)
         outputImage = (f.outputImage ?? inputImage).cropped(to: extent)
-      } else {
-        outputImage = inputImage
-      }
 
-    case .noir:
-      if let f = CIFilter(name: "CIPhotoEffectNoir") {
+      case .noir:
         f.setValue(inputImage, forKey: kCIInputImageKey)
         outputImage = f.outputImage ?? inputImage
-      } else {
-        outputImage = inputImage
-      }
 
-    case .sepia:
-      if let f = CIFilter(name: "CISepiaTone") {
+      case .sepia:
         f.setValue(inputImage, forKey: kCIInputImageKey)
         f.setValue(intensity, forKey: kCIInputIntensityKey)
         outputImage = f.outputImage ?? inputImage
-      } else {
-        outputImage = inputImage
-      }
 
-    case .pixelate:
-      let scale = max(4.0, intensity * 28.0)
-      if let f = CIFilter(name: "CIPixellate") {
+      case .pixelate:
+        let scale = max(4.0, intensity * 28.0)
         f.setValue(inputImage.clampedToExtent(), forKey: kCIInputImageKey)
         f.setValue(scale, forKey: kCIInputScaleKey)
         outputImage = (f.outputImage ?? inputImage).cropped(to: extent)
-      } else {
-        outputImage = inputImage
-      }
 
-    case .vivid:
-      if let f = CIFilter(name: "CIColorControls") {
+      case .vivid:
         f.setValue(inputImage, forKey: kCIInputImageKey)
         f.setValue(1.0 + intensity * 0.9, forKey: kCIInputSaturationKey)
         f.setValue(1.0 + intensity * 0.25, forKey: kCIInputContrastKey)
         outputImage = f.outputImage ?? inputImage
-      } else {
-        outputImage = inputImage
-      }
 
-    case .invert:
-      if let f = CIFilter(name: "CIColorInvert") {
+      case .invert:
         f.setValue(inputImage, forKey: kCIInputImageKey)
         outputImage = f.outputImage ?? inputImage
-      } else {
-        outputImage = inputImage
       }
+      // Release input CVPixelBuffer reference from the cached filter immediately.
+      f.setValue(nil, forKey: kCIInputImageKey)
+    } else {
+      outputImage = inputImage
     }
+    filterLock.unlock()
 
     guard let destBuffer = dequeueNV12PixelBuffer(width: width, height: height) else {
       return frame
@@ -169,16 +188,12 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
   }
 
   private static func dequeueNV12PixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+    let key = "\(width)x\(height)"
     poolLock.lock()
-    defer { poolLock.unlock() }
-
-    if pixelBufferPool == nil || poolWidth != width || poolHeight != height {
-      pixelBufferPool = nil
-      poolWidth = width
-      poolHeight = height
-
+    var pool = pixelBufferPools[key]
+    if pool == nil {
       let poolAttrs: [CFString: Any] = [
-        kCVPixelBufferPoolMinimumBufferCountKey: 4,
+        kCVPixelBufferPoolMinimumBufferCountKey: 3,
       ]
       let bufferAttrs: [CFString: Any] = [
         kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
@@ -187,20 +202,31 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
         kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
         kCVPixelBufferMetalCompatibilityKey: true,
       ]
-      var pool: CVPixelBufferPool?
+      var createdPool: CVPixelBufferPool?
       let status = CVPixelBufferPoolCreate(
         kCFAllocatorDefault,
         poolAttrs as CFDictionary,
         bufferAttrs as CFDictionary,
-        &pool
+        &createdPool
       )
-      guard status == kCVReturnSuccess else { return nil }
-      pixelBufferPool = pool
+      if status == kCVReturnSuccess, let createdPool {
+        pixelBufferPools[key] = createdPool
+        pool = createdPool
+      }
     }
+    poolLock.unlock()
 
-    guard let pool = pixelBufferPool else { return nil }
+    guard let pool else { return nil }
+    let auxAttrs: [CFString: Any] = [
+      kCVPixelBufferPoolAllocationThresholdKey: maxPoolBufferCount,
+    ]
     var pixelBuffer: CVPixelBuffer?
-    let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer)
+    let status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+      kCFAllocatorDefault,
+      pool,
+      auxAttrs as CFDictionary,
+      &pixelBuffer
+    )
     guard status == kCVReturnSuccess else { return nil }
     return pixelBuffer
   }

@@ -37,6 +37,9 @@
   "dependencies": {
     "nitro-core": "catalog:"
   },
+  "peerDependencies": {
+    "nitro-ui-webrtc": "^1.0.0"
+  },
   "devDependencies": {
     "nitrogen": "catalog:",
     "typescript": "catalog:"

@@ -10,7 +10,7 @@
 [![iOS Engine](https://img.shields.io/badge/iOS-Chromium%20M150%20E2EE-2563eb.svg)](./engine/README.md)
 [![Android Engine](https://img.shields.io/badge/Android-Chromium%20M150%20E2EE-16a34a.svg)](./engine/README.md)
 
-Precompiled Chromium M150 · Nitro v1 `HybridObject`s · Binary `ArrayBuffer` DataChannels (no Base64) · Shared C++20 E2EE · Pre-encode GPU filters · W3C `web-compat` subset
+Precompiled Chromium M150 · Nitro v1 `HybridObject`s · Binary `ArrayBuffer` DataChannels (no Base64) · Hardware-accelerated C++20 E2EE · Pre-encode GPU filters · End-to-end Screen Sharing · W3C `web-compat`
 
 </div>
 
@@ -57,7 +57,7 @@ Captured on a physical **iPhone 15** running our precompiled Chromium M150 E2EE 
 
 `nitro-ui-webrtc` is a modular WebRTC library built for **NitroUI + Nitro v1 + Static Hermes**.
 
-Because NitroUI runs React 19 and JavaScript synchronously on the **Main (UI) thread**, heavy media work (camera capture, video encoding/decoding, Metal and OpenGL ES 2.0 filters, native RTP frame encryption, ICE/DTLS/SCTP, and stats polling) runs off the UI thread on dedicated native queues and Chromium worker threads.
+Because NitroUI runs React 19 and JavaScript synchronously on the **Main (UI) thread**, heavy media work (camera capture, video encoding/decoding, Metal and OpenGL ES 2.0 filters, native RTP frame encryption, async DataChannel E2EE, ICE/DTLS/SCTP, and stats polling) runs off the UI thread on dedicated native queues and Chromium worker threads.
 
 No `stream.toURL()` string registries and no Base64 encoding on binary DataChannels.
 
@@ -67,23 +67,22 @@ No `stream.toURL()` string registries and no Base64 encoding on binary DataChann
 
 | Feature | iOS | Android |
 |---|---|---|
-| **Chromium Engine** | Upstream M150 (E2EE hooks, SwiftPM) | Upstream M150 (E2EE hooks, Gradle) |
-| **Calls, Simulcast & Codecs** | Ready | Ready |
-| **Native `<RTCVideoView />`** | Ready (`AVSampleBufferDisplayLayer`, PiP) | Ready (shared `EglBase`, Activity PiP) |
+| **Chromium Engine** | Upstream M150 (E2EE hooks, SwiftPM) | Upstream M150 (E2EE hooks, Gradle + R8 `consumer-rules.pro` + `-PnitroWebRtcMavenCoord`) |
+| **Calls, Simulcast & Codecs** | Ready (RTX/RED/ULPFEC + FMTP ranking) | Ready (RTX/RED/ULPFEC + FMTP ranking) |
+| **Native `<RTCVideoView />`** | Ready (off-main `AVSampleBufferDisplayLayer`, zero-copy `CALayer` rotation, PiP) | Ready (shared `EglBase`, zero-stall `TextureView` teardown, Activity PiP) |
 | **Binary DataChannels** | Ready (`ArrayBuffer`, no Base64) | Ready (`ArrayBuffer`, no Base64) |
-| **DataChannel E2EE** | Ready (C++20 AES-256-GCM + HKDF) | Ready (C++20 AES-256-GCM + HKDF) |
-| **Native RTP Media E2EE** | Ready (H.264 + Opus out of the box) | Ready (H.264 + Opus out of the box) |
-| **GPU Video Filters** | Ready (Metal CoreImage) | Ready (OpenGL ES 2.0 + I420 fallback) |
+| **DataChannel E2EE** | Ready (ARMv8 Crypto / constant-time C++20 AES-256-GCM + HKDF, replay protection, async API) | Ready (ARMv8 Crypto / constant-time C++20 AES-256-GCM + HKDF, replay protection, async API) |
+| **Native RTP Media E2EE** | Ready (`NitroFrameCryptorBridge` v2 `retain`/`release` + AAD/CSRCs; H.264 + Opus out of the box) | Ready (`NitroFrameCryptorBridge` v2 `retain`/`release` + AAD/CSRCs; H.264 + Opus out of the box) |
+| **GPU Video Filters** | Ready (shared `CIContext` Metal CoreImage) | Ready (OpenGL ES 2.0 + `glFenceSync` + I420 fallback) |
+| **Screen Sharing (End-to-End)** | Ready (ReplayKit in-app + Broadcast Extension App Group receiver → `MediaDevices.getVideoTrack`) | Ready (zero-boilerplate `activityResultRegistry`, Android 14+ single-use token, synchronized Foreground Service → `MediaDevices.getVideoTrack`) |
+| **W3C `web-compat` Shim** | Ready (shared `MediaStream`, wrapped `RTCRtpSender`/`Receiver`/`Transceiver`, `getCapabilities`, `getSettings`, W3C constraints) | Ready (same pure-TS layer) |
 | **Audio Routing & CallKit/Telecom** | Ready (`manualAudioSession`) | Partial (`manualAudioSession`; no audio focus) |
-| **W3C `web-compat` Shim** | Basic subset | Basic subset |
-| **Screen Capture** | In-app preview ready | Experimental preview |
-| **Audio DSP (`AudioProcessor`)** | No-op today | No-op today |
-| **Audio Levels (`useAudioLevel`)** | Placeholder stub | Placeholder stub |
+| **Audio Levels (`useAudioLevel`)** | Placeholder stub | Ready (real PCM16 RMS metering) |
+| **Audio DSP (`AudioProcessor`)** | Registry only (`isInPlaceAudioProcessingSupported === false` on stock ADM) | Registry only (`isInPlaceAudioProcessingSupported === false` on stock ADM) |
 
 **Key caveats to know upfront:**
 - **Native RTP media E2EE:** Works out of the box on both iOS and Android (H.264 + Opus verified live on physical iPhone 15 and Galaxy S24 Ultra; non-H.264 video codecs require `requireFrameEncryption: true` on both peers). Always check `isNativeMediaEncryptionSupported()` if you swap in a custom Chromium binary.
-- **Screen capture:** Currently previews in `<RTCVideoView />` via `activeTrackId`; attaching a captured screen track to `PeerConnection` from JS is not wired yet.
-- **Audio DSP & levels:** `AudioProcessor` has no audible effect on outbound audio today (core uses Chromium's default ADM), and `useAudioLevel` emits a constant placeholder value rather than real mic RMS.
+- **Audio DSP & iOS audio levels:** `AudioProcessor.isInPlaceAudioProcessingSupported` accurately reports `false` on stock Chromium ADM builds (in-place pre-Opus DSP requires a custom ADM `CustomProcessing` hook). On Android, `useAudioLevel` computes real PCM16 RMS metering from captured microphone buffers; iOS currently emits a placeholder stub on the default CoreAudio ADM.
 
 ---
 
@@ -93,9 +92,9 @@ No `stream.toURL()` string registries and no Base64 encoding on binary DataChann
 |---|---|---|
 | [`nitro-ui-webrtc`](./packages/nitro-ui-webrtc/README.md) | Core engine, React 19 hooks, `web-compat` (re-exports `RTCVideoView`) | Swift + Kotlin |
 | [`nitro-ui-webrtc-view`](./packages/nitro-ui-webrtc-view/README.md) | Hardware-accelerated `<RTCVideoView />`, PiP, PNG snapshots | Swift + Kotlin |
-| [`nitro-ui-webrtc-e2ee`](./packages/nitro-ui-webrtc-e2ee/README.md) | Shared C++20 AES-256-GCM + HKDF for DataChannels and RTP media | Shared C++20 |
-| [`nitro-ui-webrtc-processors`](./packages/nitro-ui-webrtc-processors/README.md) | Pre-encode GPU video filters (`blur`, `noir`, `sepia`, `pixelate`, `vivid`, `invert`) | Metal / OpenGL ES 2.0 |
-| [`nitro-ui-webrtc-screen`](./packages/nitro-ui-webrtc-screen/README.md) | Local screen capture preview (iOS ReplayKit, Android `MediaProjection`) | Swift + Kotlin |
+| [`nitro-ui-webrtc-e2ee`](./packages/nitro-ui-webrtc-e2ee/README.md) | Hardware-accelerated / constant-time C++20 AES-256-GCM + HKDF, replay protection, AAD binding, async DataChannel & RTP media E2EE | Shared C++20 |
+| [`nitro-ui-webrtc-processors`](./packages/nitro-ui-webrtc-processors/README.md) | Pre-encode GPU video filters (`blur`, `noir`, `sepia`, `pixelate`, `vivid`, `invert`) & `AudioProcessor` registry | Metal / OpenGL ES 2.0 |
+| [`nitro-ui-webrtc-screen`](./packages/nitro-ui-webrtc-screen/README.md) | End-to-end screen capture (iOS ReplayKit / Broadcast Extension App Group, Android `MediaProjection`) | Swift + Kotlin |
 
 Every companion package connects to core through native extension hooks so you can replace any of them with your own renderer, CoreML/MediaPipe filter, or Signal/MLS cryptor. See [`docs/PLUGINS.md`](./docs/PLUGINS.md).
 
@@ -115,6 +114,8 @@ bun add nitro-ui-webrtc-e2ee nitro-ui-webrtc-processors nitro-ui-webrtc-screen
 # Autolink SwiftPM, CMake C++20, and Android NitroActivityInitializer
 bun run nitro-ui prepare
 ```
+
+> **Android R8 & Offline / Enterprise Mirrors:** `nitro-ui-webrtc` ships `consumer-rules.pro` automatically for R8 release builds, uses Gradle `FileLock` cache locking with `--offline` support for the SHA-256-verified Chromium AAR, and supports `-PnitroWebRtcMavenCoord=<group:artifact:version>` to resolve `libwebrtc` from an internal Maven mirror instead of GitHub Releases.
 
 ### 2. Platform Permissions
 
@@ -176,6 +177,21 @@ if (perms.camera === 'granted' && perms.microphone === 'granted') {
 }
 ```
 
+### End-to-End Screen Sharing (`nitro-ui-webrtc-screen`)
+
+```ts
+import { MediaDevices } from 'nitro-ui-webrtc'
+import { ScreenCapture } from 'nitro-ui-webrtc-screen'
+
+const status = await ScreenCapture.startCapture({ width: 1280, height: 720, fps: 30 })
+if (status.activeTrackId) {
+  const screenTrack = MediaDevices.getVideoTrack(status.activeTrackId)
+  if (screenTrack) {
+    pc.addTrack(screenTrack, ['screen']) // or sender.replaceTrack(screenTrack)
+  }
+}
+```
+
 ### Binary DataChannels (No Base64)
 
 ```ts
@@ -192,7 +208,7 @@ dc.addOnBinaryMessageListener((buffer: ArrayBuffer) => {
 
 ### Shared C++20 E2EE (`nitro-ui-webrtc-e2ee`)
 
-Each direction uses its own key so two peers never reuse AES-GCM nonces, and native media attachments are retained until `detach()` is called before `pc.close()`:
+Each direction uses its own key so two peers never reuse AES-GCM nonces, uses hardware-accelerated ARMv8 Crypto (with constant-time portable fallback), replay protection, AAD binding, and supports async off-UI-thread DataChannel encryption (`encryptFrameAsync`/`decryptFrameAsync` / `sendTextAsync`):
 
 ```ts
 import {
@@ -214,10 +230,12 @@ const outbox = new EncryptedDataChannel(dc, new FrameCryptor('local', chatKeys),
 const inbox = new EncryptedDataChannel(dc, new FrameCryptor('remote', chatKeys), true)
 inbox.addOnMessageListener((ev) => console.log(ev.verified, ev.text))
 dc.addOnStateChangeListener((s) => {
-  if (s === 'open') outbox.sendText('Authenticated AES-256-GCM message')
+  if (s === 'open') {
+    outbox.sendTextAsync('Authenticated AES-256-GCM message').catch(console.error)
+  }
 })
 
-// Native RTP media encryption (iOS & Android M150 E2EE out of the box; retain attachments until cleanup)
+// Native RTP media encryption (NitroFrameCryptorBridge v2; retain attachments until cleanup)
 const mediaKeys = new KeyProvider({ ratchetSalt: 'room-media-v1', ratchetWindowSize: 16 })
 mediaKeys.setKey('local', outboundMediaKey32Bytes, 0)
 mediaKeys.setKey('remote', inboundMediaKey32Bytes, 0)
@@ -256,7 +274,11 @@ const transceiver = pc.addTransceiver(videoTrack, {
   sendEncodings: createSimulcastEncodings('hd'),
 })
 const caps = RtpTransceiver.getCapabilities('video')
-transceiver.setCodecPreferences(prioritizeCodecs(caps, ['video/AV1', 'video/H265', 'video/H264']))
+transceiver.setCodecPreferences(
+  prioritizeCodecs(caps, ['video/AV1', 'video/H265', 'video/H264'], {
+    preferredFmtpSubstrings: ['profile-level-id=42e01f'],
+  })
+)
 ```
 
 ---
@@ -270,7 +292,7 @@ Measured on physical devices during development:
 | **2-Phone Video + Audio + E2EE Chat** | iPhone 15 + Galaxy S24 Ultra | `720x1280` upright video, `5-10 ms` LAN RTT, 0 loss, GPU filters |
 | **Native RTP Media E2EE** | Physical iPhone 15 & Galaxy S24 Ultra | Smooth H.264 from Frame #1 (`1,457+` iOS / `1,525+` Android frames sealed & opened, 0 refused) |
 | **1 MB Binary DataChannel** | Samsung Galaxy S24 Ultra | `11.22 MB/s` (`89 ms` incl. ICE/DTLS), 100% checksum match |
-| **C++20 AES-256-GCM Suite** | Samsung Galaxy S24 Ultra (debug) | `2.8 MB/s` (100x4 KB), 1-bit tamper rejection, +2 ratchet recovery |
+| **C++20 AES-256-GCM Suite** | NIST SP 800-38D + RFC 5869 CI (ASan/UBSan) | ARMv8 Crypto hardware acceleration + constant-time fallback, 1-bit tamper & replay rejection, +2 ratchet recovery |
 | **Hardware Video Codecs** | Samsung Galaxy S24 Ultra (M150) | `AV1`, `H265`, `H264`, `VP9`, `VP8` + `RTX`, `RED`, `ULPFEC` |
 
 ---
@@ -299,7 +321,7 @@ bun run example:android
 ## Further Reading
 
 - [`ARCHITECTURE.md`](./ARCHITECTURE.md): Threading boundaries and native module layout
-- [`docs/PLUGINS.md`](./docs/PLUGINS.md): Building custom video processors, renderers, or C/Rust/C++ Frame Cryptors
+- [`docs/PLUGINS.md`](./docs/PLUGINS.md): Building custom video processors, renderers, or C/Rust/C++ Frame Cryptors (`NitroFrameCryptorBridge` v2)
 - [`engine/README.md`](./engine/README.md): Reproducible upstream Chromium M150+ binary builder and E2EE bridge patches
 - [`CONTRIBUTING.md`](./CONTRIBUTING.md) & [`CHANGELOG.md`](./CHANGELOG.md)
 

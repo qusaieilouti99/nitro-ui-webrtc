@@ -1,25 +1,38 @@
 package com.margelo.nitro.webrtc
 
+import android.os.SystemClock
 import com.margelo.nitro.core.Callback
 import com.margelo.nitro.core.callAndForget
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack as NativeAudioTrack
+import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class HybridAudioTrack(
   internal val nativeAudioTrack: NativeAudioTrack,
   private var audioSource: AudioSource? = null,
   private val isLocal: Boolean = false,
 ) : HybridAudioTrackSpec() {
+  private val cachedId: String = nativeAudioTrack.id()
+  @Volatile private var _enabled: Boolean = nativeAudioTrack.enabled()
+  @Volatile private var _readyState: TrackReadyState =
+    WebRTCConverters.toTrackReadyState(nativeAudioTrack.state())
+
   private val lock = Any()
   private var isStopped = false
+  private var hasDecrementedCounter = false
   private var _volume = 1.0
   private var nextListenerId = 1L
   private val endedListeners = LinkedHashMap<Long, Callback<() -> Unit>>()
   private val muteListeners = LinkedHashMap<Long, Callback<(Boolean) -> Unit>>()
   private val levelTasks = LinkedHashMap<Long, ScheduledFuture<*>>()
+
+  private val pushedAudioLevelBits = AtomicLong(0L)
+  private val pushedAudioLevelTimestampMs = AtomicLong(0L)
 
   init {
     WebRTCEngine.adjustAudioTracks(1)
@@ -29,7 +42,7 @@ class HybridAudioTrack(
     get() = 1024L
 
   override val id: String
-    get() = nativeAudioTrack.id()
+    get() = cachedId
 
   override val kind: MediaKind
     get() = MediaKind.AUDIO
@@ -38,19 +51,20 @@ class HybridAudioTrack(
     get() = if (isLocal) "Local Microphone" else "Remote Audio"
 
   override val muted: Boolean
-    get() = !nativeAudioTrack.enabled()
+    get() = !_enabled
 
   override val readyState: TrackReadyState
-    get() = synchronized(lock) {
-      if (isStopped) TrackReadyState.ENDED
-      else WebRTCConverters.toTrackReadyState(nativeAudioTrack.state())
-    }
+    get() = _readyState
 
   override var enabled: Boolean
-    get() = nativeAudioTrack.enabled()
+    get() = _enabled
     set(value) {
-      val previous = nativeAudioTrack.enabled()
-      nativeAudioTrack.setEnabled(value)
+      val previous = _enabled
+      _enabled = value
+      try {
+        nativeAudioTrack.setEnabled(value)
+      } catch (_: Throwable) {
+      }
       if (previous != value) {
         emitMuteChange(!value)
       }
@@ -61,17 +75,45 @@ class HybridAudioTrack(
     set(value) {
       val clamped = value.coerceIn(0.0, 10.0)
       synchronized(lock) { _volume = clamped }
-      nativeAudioTrack.setVolume(clamped)
+      try {
+        nativeAudioTrack.setVolume(clamped)
+      } catch (_: Throwable) {
+      }
     }
+
+  internal fun updateAudioLevel(level: Double) {
+    pushedAudioLevelBits.set(java.lang.Double.doubleToRawLongBits(level.coerceIn(0.0, 1.0)))
+    pushedAudioLevelTimestampMs.set(SystemClock.elapsedRealtime())
+  }
+
+  private fun sampleAudioLevel(): Double {
+    val active = _enabled && _readyState == TrackReadyState.LIVE
+    if (!active) return 0.0
+    val currentVolume = synchronized(lock) { _volume }
+    if (isLocal) {
+      return (WebRTCEngine.currentLocalAudioLevel() * currentVolume).coerceIn(0.0, 1.0)
+    }
+    val pushedTs = pushedAudioLevelTimestampMs.get()
+    if (pushedTs == 0L || (SystemClock.elapsedRealtime() - pushedTs) > REMOTE_AUDIO_STALE_MS) {
+      return 0.0
+    }
+    val raw = java.lang.Double.longBitsToDouble(pushedAudioLevelBits.get())
+    return (raw * currentVolume).coerceIn(0.0, 1.0)
+  }
 
   override fun stop() {
     val listenersToNotify: List<Callback<() -> Unit>>
     val tasksToCancel: List<ScheduledFuture<*>>
     val sourceToDispose: AudioSource?
+    val shouldDecrement: Boolean
 
     synchronized(lock) {
       if (isStopped) return
       isStopped = true
+      _readyState = TrackReadyState.ENDED
+      _enabled = false
+      shouldDecrement = !hasDecrementedCounter
+      hasDecrementedCounter = true
       sourceToDispose = audioSource
       audioSource = null
       listenersToNotify = endedListeners.values.toList()
@@ -82,8 +124,13 @@ class HybridAudioTrack(
     }
 
     tasksToCancel.forEach { it.cancel(false) }
-    nativeAudioTrack.setEnabled(false)
-    WebRTCEngine.adjustAudioTracks(-1)
+    try {
+      nativeAudioTrack.setEnabled(false)
+    } catch (_: Throwable) {
+    }
+    if (shouldDecrement) {
+      WebRTCEngine.adjustAudioTracks(-1)
+    }
 
     if (sourceToDispose != null) {
       WebRTCEngine.audioExecutor.execute {
@@ -97,15 +144,41 @@ class HybridAudioTrack(
     listenersToNotify.forEach { it.callAndForget() }
   }
 
-  override fun addOnEndedListener(listener: Callback<() -> Unit>): ListenerSubscription {
-    val listenerId: Long
-    synchronized(lock) {
-      if (isStopped) {
-        listener.callAndForget()
-        return ListenerSubscription(Callback.native {})
+  override fun dispose() {
+    val tasksToCancel: List<ScheduledFuture<*>>
+    val shouldDecrement: Boolean
+    if (isLocal) {
+      stop()
+    } else {
+      synchronized(lock) {
+        tasksToCancel = levelTasks.values.toList()
+        levelTasks.clear()
+        endedListeners.clear()
+        muteListeners.clear()
+        shouldDecrement = !hasDecrementedCounter
+        hasDecrementedCounter = true
       }
-      listenerId = nextListenerId++
-      endedListeners[listenerId] = listener
+      tasksToCancel.forEach { it.cancel(false) }
+      if (shouldDecrement) {
+        WebRTCEngine.adjustAudioTracks(-1)
+      }
+    }
+    super.dispose()
+  }
+
+  override fun addOnEndedListener(listener: Callback<() -> Unit>): ListenerSubscription {
+    val alreadyStopped: Boolean
+    var listenerId = 0L
+    synchronized(lock) {
+      alreadyStopped = isStopped
+      if (!alreadyStopped) {
+        listenerId = nextListenerId++
+        endedListeners[listenerId] = listener
+      }
+    }
+    if (alreadyStopped) {
+      listener.callAndForget()
+      return ListenerSubscription(Callback.native {})
     }
     return ListenerSubscription(Callback.native {
       synchronized(lock) {
@@ -132,10 +205,19 @@ class HybridAudioTrack(
     listener: Callback<(AudioLevelInfo) -> Unit>
   ): ListenerSubscription {
     val clampedMs = intervalMs.toLong().coerceIn(20L, 1000L)
-    val listenerId = synchronized(lock) { nextListenerId++ }
+    val listenerId = synchronized(lock) {
+      if (isStopped) return ListenerSubscription(Callback.native {})
+      nextListenerId++
+    }
+    val trackRef = WeakReference(this)
+    val futureRef = AtomicReference<ScheduledFuture<*>?>(null)
     val future = levelScheduler.scheduleAtFixedRate({
-      val active = nativeAudioTrack.enabled() && readyState == TrackReadyState.LIVE
-      val level = if (active) (synchronized(lock) { _volume } * 0.15).coerceIn(0.0, 1.0) else 0.0
+      val track = trackRef.get()
+      if (track == null) {
+        futureRef.get()?.cancel(false)
+        return@scheduleAtFixedRate
+      }
+      val level = track.sampleAudioLevel()
       listener.callAndForget(
         AudioLevelInfo(
           level = level,
@@ -144,9 +226,19 @@ class HybridAudioTrack(
         )
       )
     }, 0L, clampedMs, TimeUnit.MILLISECONDS)
+    futureRef.set(future)
 
-    synchronized(lock) {
-      levelTasks[listenerId] = future
+    val cancelImmediately = synchronized(lock) {
+      if (isStopped) {
+        true
+      } else {
+        levelTasks[listenerId] = future
+        false
+      }
+    }
+    if (cancelImmediately) {
+      future.cancel(false)
+      return ListenerSubscription(Callback.native {})
     }
 
     return ListenerSubscription(Callback.native {
@@ -161,6 +253,7 @@ class HybridAudioTrack(
   }
 
   companion object : HybridAudioTrackSpec.Companion {
+    private const val REMOTE_AUDIO_STALE_MS = 300L
     private val levelScheduler = Executors.newSingleThreadScheduledExecutor { r ->
       Thread(r, "NitroWebRTC-AudioLevel").apply { isDaemon = true }
     }

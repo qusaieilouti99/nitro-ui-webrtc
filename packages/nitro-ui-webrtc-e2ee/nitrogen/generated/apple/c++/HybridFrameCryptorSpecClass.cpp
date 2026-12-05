@@ -8,6 +8,7 @@
 #include <NitroWebRTCE2EE/HybridFrameCryptorSpec.hpp>
 #include <string>
 #include <NitroModules/ArrayBuffer.hpp>
+#include <NitroModules/Promise.hpp>
 #include <NitroWebRTCE2EE/FrameCryptorStats.hpp>
 #include <memory>
 #include <NitroWebRTCE2EE/HybridKeyProviderSpec.hpp>
@@ -35,6 +36,8 @@ namespace margelo::nitro::webrtce2ee {
       clazz.registerHybridProperty("keyIndex", &HybridFrameCryptorSpec::getKeyIndex, &HybridFrameCryptorSpec::setKeyIndex);
       clazz.registerHybridMethod("encryptFrame", &HybridFrameCryptorSpec::encryptFrame);
       clazz.registerHybridMethod("decryptFrame", &HybridFrameCryptorSpec::decryptFrame);
+      clazz.registerHybridMethod("encryptFrameAsync", &HybridFrameCryptorSpec::encryptFrameAsync);
+      clazz.registerHybridMethod("decryptFrameAsync", &HybridFrameCryptorSpec::decryptFrameAsync);
       clazz.registerHybridMethod("getNativeEncryptorHandle", &HybridFrameCryptorSpec::getNativeEncryptorHandle);
       clazz.registerHybridMethod("getNativeDecryptorHandle", &HybridFrameCryptorSpec::getNativeDecryptorHandle);
       clazz.registerHybridMethod("getStats", &HybridFrameCryptorSpec::getStats);

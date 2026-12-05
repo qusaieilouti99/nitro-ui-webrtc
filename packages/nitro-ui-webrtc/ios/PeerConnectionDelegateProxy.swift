@@ -14,7 +14,7 @@ final class PeerConnectionDelegateProxy: NSObject, RTCPeerConnectionDelegate {
   }
 
   func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
-    // Unified Plan uses `didStartReceivingOn transceiver:` instead of legacy Plan B stream callbacks.
+    // Unified Plan uses `didAdd rtpReceiver:streams:` and `didStartReceivingOn transceiver:`.
   }
 
   func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
@@ -43,6 +43,14 @@ final class PeerConnectionDelegateProxy: NSObject, RTCPeerConnectionDelegate {
 
   func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
     owner?.handleConnectionStateChange(newState)
+  }
+
+  func peerConnection(
+    _ peerConnection: RTCPeerConnection,
+    didAdd rtpReceiver: RTCRtpReceiver,
+    streams mediaStreams: [RTCMediaStream]
+  ) {
+    owner?.handleAddReceiver(rtpReceiver, streams: mediaStreams)
   }
 
   func peerConnection(

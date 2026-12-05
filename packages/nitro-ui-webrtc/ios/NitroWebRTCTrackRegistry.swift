@@ -2,21 +2,33 @@ internal import Foundation
 internal import WebRTC
 
 /// Process-wide ObjC-discoverable weak registry bridging live Chromium `RTCVideoTrack`
-/// instances and pluggable GPU video frame processors across NitroUI WebRTC packages
-/// without coupling Swift-C++ headers.
+/// instances, shared `RTCPeerConnectionFactory`, composable GPU video frame processor chains,
+/// and track lifecycle hooks across NitroUI WebRTC packages without coupling Swift-C++ headers.
 @objc(NitroWebRTCTrackRegistry)
 final class NitroWebRTCTrackRegistry: NSObject {
   typealias FrameProcessorBlock = @convention(block) (RTCVideoFrame) -> RTCVideoFrame
-
-  private static let lock = NSLock()
-  private static let tracks = NSMapTable<NSString, RTCVideoTrack>.strongToWeakObjects()
-  private static var registrationCounts: [String: Int] = [:]
-  private static var processors: [String: FrameProcessorBlock] = [:]
-  private static var audioProcessors: [String: AudioProcessorBlock] = [:]
-
   typealias AudioProcessorBlock = @convention(block) (
     UnsafeMutablePointer<Int16>, Int32, Int32, Int32
   ) -> Void
+  typealias StopHandlerBlock = @convention(block) () -> Void
+
+  private struct ProcessorEntry {
+    let id: String
+    let block: FrameProcessorBlock
+  }
+
+  private static let defaultProcessorId = "__default__"
+  private static let lock = NSLock()
+  private static let tracks = NSMapTable<NSString, RTCVideoTrack>.strongToWeakObjects()
+  private static var registrationCounts: [String: Int] = [:]
+  private static var processorChains: [String: [ProcessorEntry]] = [:]
+  private static var _hasProcessors = false
+  private static var audioProcessors: [String: AudioProcessorBlock] = [:]
+  private static var stopHandlers: [String: StopHandlerBlock] = [:]
+
+  static var hasProcessors: Bool {
+    return _hasProcessors
+  }
 
   static func register(_ track: RTCVideoTrack) {
     lock.lock()
@@ -32,11 +44,18 @@ final class NitroWebRTCTrackRegistry: NSObject {
     if remaining <= 0 {
       registrationCounts.removeValue(forKey: trackId)
       tracks.removeObject(forKey: trackId as NSString)
-      processors.removeValue(forKey: trackId)
+      processorChains.removeValue(forKey: trackId)
+      stopHandlers.removeValue(forKey: trackId)
+      _hasProcessors = !processorChains.isEmpty
     } else {
       registrationCounts[trackId] = remaining
     }
     lock.unlock()
+  }
+
+  @objc(sharedFactory)
+  static func sharedFactory() -> AnyObject {
+    return WebRTCEngine.shared.factory
   }
 
   @objc(registerTrack:)
@@ -58,25 +77,116 @@ final class NitroWebRTCTrackRegistry: NSObject {
     return tracks.object(forKey: trackId as NSString)
   }
 
-  @objc(setFrameProcessorForTrackId:block:)
-  static func setFrameProcessor(forTrackId trackId: String, block: AnyObject?) {
+  @objc(registerStopHandlerForTrackId:block:)
+  static func registerStopHandler(forTrackId trackId: String, block: AnyObject?) {
     lock.lock()
     if let block {
-      processors[trackId] = unsafeBitCast(block, to: FrameProcessorBlock.self)
+      stopHandlers[trackId] = unsafeBitCast(block, to: StopHandlerBlock.self)
     } else {
-      processors.removeValue(forKey: trackId)
+      stopHandlers.removeValue(forKey: trackId)
     }
     lock.unlock()
   }
 
-  static func processFrame(_ frame: RTCVideoFrame, trackId: String) -> RTCVideoFrame {
+  static func hasStopHandler(trackId: String) -> Bool {
     lock.lock()
-    let processor = processors[trackId] ?? processors["*"]
+    defer { lock.unlock() }
+    return stopHandlers[trackId] != nil
+  }
+
+  static func invokeStopHandler(trackId: String) {
+    lock.lock()
+    let handler = stopHandlers.removeValue(forKey: trackId)
     lock.unlock()
-    if let processor {
-      return processor(frame)
+    handler?()
+  }
+
+  @objc(setFrameProcessorForTrackId:block:)
+  static func setFrameProcessor(forTrackId trackId: String, block: AnyObject?) {
+    if let block {
+      let fn = unsafeBitCast(block, to: FrameProcessorBlock.self)
+      addFrameProcessor(trackId: trackId, processorId: defaultProcessorId, block: fn)
+    } else {
+      removeFrameProcessor(trackId: trackId, processorId: defaultProcessorId)
     }
-    return frame
+  }
+
+  @objc(addFrameProcessorForTrackId:processorId:block:)
+  static func addFrameProcessorObjC(
+    forTrackId trackId: String,
+    processorId: String,
+    block: AnyObject
+  ) {
+    let fn = unsafeBitCast(block, to: FrameProcessorBlock.self)
+    addFrameProcessor(trackId: trackId, processorId: processorId, block: fn)
+  }
+
+  @objc(removeFrameProcessorForTrackId:processorId:)
+  static func removeFrameProcessor(trackId: String, processorId: String) {
+    lock.lock()
+    if var chain = processorChains[trackId] {
+      chain.removeAll { $0.id == processorId }
+      if chain.isEmpty {
+        processorChains.removeValue(forKey: trackId)
+      } else {
+        processorChains[trackId] = chain
+      }
+      _hasProcessors = !processorChains.isEmpty
+    }
+    lock.unlock()
+  }
+
+  static func addFrameProcessor(
+    trackId: String,
+    processorId: String,
+    block: @escaping FrameProcessorBlock
+  ) {
+    lock.lock()
+    var chain = processorChains[trackId] ?? []
+    if let existingIndex = chain.firstIndex(where: { $0.id == processorId }) {
+      chain[existingIndex] = ProcessorEntry(id: processorId, block: block)
+    } else {
+      chain.append(ProcessorEntry(id: processorId, block: block))
+    }
+    processorChains[trackId] = chain
+    _hasProcessors = true
+    lock.unlock()
+  }
+
+  @objc(processFrame:trackId:)
+  static func processFrameObjC(_ frame: AnyObject, trackId: String) -> AnyObject {
+    guard let videoFrame = frame as? RTCVideoFrame else {
+      return frame
+    }
+    return processFrame(videoFrame, trackId: trackId)
+  }
+
+  static func processFrame(_ frame: RTCVideoFrame, trackId: String) -> RTCVideoFrame {
+    // Lock-free fast path when no frame processors are installed.
+    if !_hasProcessors {
+      return frame
+    }
+    lock.lock()
+    let specific = processorChains[trackId]
+    let wildcard = (trackId != "*") ? processorChains["*"] : nil
+    lock.unlock()
+
+    if specific == nil && wildcard == nil {
+      return frame
+    }
+
+    var current = frame
+    if let specific {
+      for entry in specific {
+        current = entry.block(current)
+      }
+    }
+    if let wildcard {
+      for entry in wildcard {
+        current = entry.block(current)
+      }
+    }
+    return current
   }
 
   @objc(setAudioProcessorForTrackId:block:)
@@ -98,19 +208,38 @@ final class NitroWebRTCTrackRegistry: NSObject {
     trackId: String
   ) {
     lock.lock()
-    let proc = audioProcessors[trackId] ?? audioProcessors["*"]
+    if audioProcessors.isEmpty {
+      lock.unlock()
+      return
+    }
+    if trackId == "*" {
+      let allProcs = Array(audioProcessors.values)
+      lock.unlock()
+      for proc in allProcs {
+        proc(samples, frameCount, sampleRate, channels)
+      }
+      return
+    }
+    let specific = audioProcessors[trackId]
+    let wildcard = audioProcessors["*"]
     lock.unlock()
-    proc?(samples, frameCount, sampleRate, channels)
+    specific?(samples, frameCount, sampleRate, channels)
+    wildcard?(samples, frameCount, sampleRate, channels)
   }
 
+  /// Accepts `NSNumber` so dynamic ObjC `performSelector:withObject:` calls match the ABI cleanly.
   @objc(adjustVideoViews:)
-  static func adjustVideoViews(_ delta: Int) {
+  static func adjustVideoViews(_ delta: NSNumber) {
+    WebRTCEngine.shared.adjustVideoViews(delta.intValue)
+  }
+
+  static func adjustVideoViewsInt(_ delta: Int) {
     WebRTCEngine.shared.adjustVideoViews(delta)
   }
 }
 
 /// Zero-overhead capturer delegate proxy that invokes any registered native video
-/// frame processor before handing frames to Chromium's `RTCVideoSource`.
+/// frame processor chain before handing frames to Chromium's `RTCVideoSource`.
 final class ProcessingCapturerDelegate: NSObject, RTCVideoCapturerDelegate {
   private let target: RTCVideoSource
   private let trackId: String

@@ -6,11 +6,11 @@
 ///
 
 #include <NitroWebRTCProcessors/private/JHybridAudioProcessorSpec.hpp>
+#include <NitroModules/JNIConverter+Primitives.hpp>
+#include <NitroModules/JSIConverter+JNIPrimitives.hpp>
 #include <NitroWebRTCProcessors/private/JAudioFilterType.hpp>
 #include <NitroModules/JNIConverter+String.hpp>
 #include <NitroModules/JSIConverter+JString.hpp>
-#include <NitroModules/JNIConverter+Primitives.hpp>
-#include <NitroModules/JSIConverter+JNIPrimitives.hpp>
 #include <NitroModules/JNIConverter+Optional.hpp>
 #include <NitroModules/JSIConverter+JOptional.hpp>
 
@@ -34,11 +34,18 @@ namespace margelo::nitro::webrtcprocessors {
     return __result;
   }
 
+  jboolean JHybridAudioProcessorSpec::getIsInPlaceAudioProcessingSupported() {
+    static const auto __method = JHybridAudioProcessorSpec::JavaPart::javaClassStatic()->getStaticMethod<jboolean()>("getIsInPlaceAudioProcessingSupported_cxx");
+    auto __result = __method(JHybridAudioProcessorSpec::JavaPart::javaClassStatic());
+    return __result;
+  }
+
   const std::shared_ptr<const HybridClass>& JHybridAudioProcessorSpec::Class::get() {
     static const auto hybridClass = HybridClass::create<Class>([](HybridClass& clazz) {
       clazz.registerStaticHybridMethod("setFilter", &JHybridAudioProcessorSpec::setFilter);
       clazz.registerStaticHybridMethod("clearFilter", &JHybridAudioProcessorSpec::clearFilter);
       clazz.registerStaticHybridMethod("getActiveFilter", &JHybridAudioProcessorSpec::getActiveFilter);
+      clazz.registerStaticHybridProperty("isInPlaceAudioProcessingSupported", &JHybridAudioProcessorSpec::getIsInPlaceAudioProcessingSupported);
     });
     return hybridClass;
   }

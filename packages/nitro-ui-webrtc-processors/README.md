@@ -6,11 +6,11 @@
 
 ## How Video Processing Works
 
-`VideoProcessor` attaches into `nitro-ui-webrtc`'s **local camera capture pipeline** before frames enter Chromium's `RTCVideoSource`:
+`VideoProcessor` attaches into `nitro-ui-webrtc`'s **local camera and screen capture pipeline** before frames enter Chromium's `RTCVideoSource`:
 
 ```text
-Camera -> VideoProcessor (Metal / OpenGL ES 2.0) -> RTCVideoSource -> Local <RTCVideoView>
-                                                                   -> Hardware Encoder -> Remote Peer
+Camera / Screen -> VideoProcessor (Metal / OpenGL ES 3.0) -> RTCVideoSource -> Local <RTCVideoView>
+                                                                             -> Hardware Encoder -> Remote Peer
 ```
 
 Because processing runs **pre-encode** and **off NitroUI's UI thread**:
@@ -19,8 +19,8 @@ Because processing runs **pre-encode** and **off NitroUI's UI thread**:
 - You can apply, change, or clear filters before or after `pc.addTrack(videoTrack)` with no SDP renegotiation.
 
 ### Native Video Engines
-- **iOS:** Metal `CIContext` + IOSurface-backed NV12 `CVPixelBufferPool`.
-- **Android:** OpenGL ES 2.0 unified `GlShader` with a 6-slot `AtomicBoolean`-tracked FBO pool (`TextureBufferImpl` release callbacks + `GLES20.glFinish()` sync to prevent flicker when encoder and renderer read concurrently), plus an automatic I420 software fallback for non-texture frames.
+- **iOS:** Metal `CIContext` with cached `CIFilter` instances and per-resolution capped (`kCVPixelBufferPoolAllocationThresholdKey: 6`) IOSurface-backed NV12 `CVPixelBufferPool`s, flushed cleanly on `clearFilter`.
+- **Android:** OpenGL ES 2.0/3.0 unified `GlShader` with cached uniform locations, per-track GL resource release on `clearFilter`, and a 6-slot `AtomicBoolean`-tracked FBO pool synchronized via per-slot `GLES30.glFenceSync` + `glFlush()` (zero-stall GPU pipelining with passthrough on backpressure instead of CPU `toI420()` fallback). Genuine CPU `I420Buffer` frames use pooled scratch buffers and a cache-friendly row-major separable box blur.
 - **Built-in filters:** `'none' | 'blur' | 'noir' | 'sepia' | 'pixelate' | 'vivid' | 'invert'` (intensity `0.0` to `1.0`).
 
 ---
@@ -36,7 +36,7 @@ bun run nitro-ui prepare
 
 ## Usage
 
-Apply a filter to any live local `VideoTrack` (or pass `'*'` to apply to all local camera tracks):
+Apply a filter to any live local `VideoTrack` (or pass `'*'` to apply to all local tracks):
 
 ```tsx
 import { useEffect } from 'react'
@@ -72,7 +72,7 @@ export function FilteredPreview({
 }
 ```
 
-Or globally for every local camera track:
+Or globally for every local video track:
 
 ```ts
 applyVideoFilter('*', 'noir', 0.85)
@@ -81,14 +81,23 @@ clearVideoFilter('*')
 
 ---
 
-## `AudioProcessor` (No-Op Today)
+## `AudioProcessor` & Runtime Capability Detection
 
-`AudioProcessor` exposes a registry API (`'none' | 'noise-gate' | 'high-pass' | 'voice-clarity' | 'gain-boost' | 'robot'`), **but it has no audible effect on outbound call audio today on either platform**:
-- `nitro-ui-webrtc` currently instantiates Chromium's default audio device module with no ADM injection API.
+`AudioProcessor` provides lock-free, per-channel PCM16 DSP filters (`'none' | 'noise-gate' | 'high-pass' | 'voice-clarity' | 'gain-boost' | 'robot'`) and exposes `AudioProcessor.isInPlaceAudioProcessingSupported` for honest runtime feature detection:
+
+```ts
+import { AudioProcessor } from 'nitro-ui-webrtc-processors'
+
+if (AudioProcessor.isInPlaceAudioProcessingSupported) {
+  AudioProcessor.setFilter('*', 'voice-clarity', 0.75)
+}
+```
+
+**Important:** In default upstream Chromium builds, `AudioProcessor.isInPlaceAudioProcessingSupported` is `false` because:
 - On **Android**, `JavaAudioDeviceModule`'s sample callback only receives a copy for monitoring/recording rather than mutating outbound audio before Opus encoding.
-- On **iOS**, `processAudioSamples` is never invoked by the default CoreAudio ADM.
+- On **iOS**, default CoreAudio ADM does not invoke `processAudioSamples` in-place.
 
-Do not rely on `AudioProcessor` for live voice processing yet.
+In-place pre-Opus audio DSP activates only when linking a Chromium engine built with the `NitroAudioProcessingBridge` (`CustomProcessing`) hook.
 
 ---
 
@@ -97,10 +106,10 @@ Do not rely on `AudioProcessor` for live voice processing yet.
 | Export | Summary |
 |---|---|
 | `applyVideoFilter(trackOrId, filter, intensity?)` | Applies a pre-encode GPU filter to a local `VideoTrack`, a track ID string, or `'*'`. |
-| `clearVideoFilter(trackOrId)` | Removes any active video filter from that track (or `'*'`). |
+| `clearVideoFilter(trackOrId)` | Removes any active video filter from that track (or `'*'`) and releases its GPU resources. |
 | `getActiveVideoFilter(trackOrId)` | Returns the active `VideoFilterType` for that track. |
 | `VideoProcessor` | Underlying Nitro v1 singleton (`setFilter`, `clearFilter`, `getActiveFilter`). |
-| `AudioProcessor` | Registry API only (`setFilter`, `clearFilter`, `getActiveFilter`); no audible effect today. |
+| `AudioProcessor` | PCM16 DSP registry (`isInPlaceAudioProcessingSupported`, `setFilter`, `clearFilter`, `getActiveFilter`). |
 
 Want to plug in CoreML background segmentation or MediaPipe? See [`docs/PLUGINS.md`](../../docs/PLUGINS.md).
 

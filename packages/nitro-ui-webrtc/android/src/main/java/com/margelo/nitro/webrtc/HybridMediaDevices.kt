@@ -177,6 +177,8 @@ class HybridMediaDevices : HybridMediaDevicesSpec() {
           val capturer = enumerator.createCapturer(deviceName, null)
             ?: throw IllegalStateException("HARDWARE_UNAVAILABLE: Failed to open camera $deviceName.")
 
+          val (hasFlash, maxZoomRatio) = HybridVideoTrack.queryCamera2Capabilities(ctx, deviceName)
+
           val helper = SurfaceTextureHelper.create(
             "NitroWebRTC-Capture",
             WebRTCEngine.eglBase.eglBaseContext
@@ -213,12 +215,25 @@ class HybridMediaDevices : HybridMediaDevicesSpec() {
             currentFacing = resolvedFacing,
             currentWidth = targetWidth,
             currentHeight = targetHeight,
-            currentFps = targetFps
+            currentFps = targetFps,
+            isLocalSource = true,
+            initialHasTorch = hasFlash,
+            initialMaxZoom = maxZoomRatio
           )
         }
 
         UserMediaResult(audioTrack = audioTrack, videoTrack = videoTrack)
       }
+    }
+
+    override fun getVideoTrack(trackId: String): HybridVideoTrackSpec? {
+      val nativeTrack = WebRTCEngine.findVideoTrack(trackId) ?: return null
+      val stopHandler = WebRTCEngine.findTrackStopHandler(trackId)
+      return HybridVideoTrack(
+        nativeVideoTrack = nativeTrack,
+        isLocalSource = stopHandler != null,
+        onStopCallback = stopHandler
+      )
     }
 
     private fun readCurrentPermissions(): MediaPermissions {

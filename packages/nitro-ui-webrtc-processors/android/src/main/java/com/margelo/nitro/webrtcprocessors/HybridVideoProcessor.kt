@@ -1,5 +1,6 @@
 package com.margelo.nitro.webrtcprocessors
 
+import android.os.Handler
 import androidx.annotation.Keep
 import com.facebook.proguard.annotations.DoNotStrip
 import com.margelo.nitro.webrtc.WebRTCEngine
@@ -15,52 +16,106 @@ import kotlin.math.roundToInt
 @DoNotStrip
 @Keep
 class HybridVideoProcessor : HybridVideoProcessorSpec() {
+  private class CpuScratchBuffers {
+    private var rowBuf = ByteArray(0)
+    private var blurTmp = ByteArray(0)
+    private var colSums = IntArray(0)
+
+    fun obtainRowBuf(size: Int): ByteArray {
+      if (rowBuf.size < size) {
+        rowBuf = ByteArray(size)
+      }
+      return rowBuf
+    }
+
+    fun obtainBlurTmp(size: Int): ByteArray {
+      if (blurTmp.size < size) {
+        blurTmp = ByteArray(size)
+      }
+      return blurTmp
+    }
+
+    fun obtainColSums(size: Int): IntArray {
+      if (colSums.size < size) {
+        colSums = IntArray(size)
+      }
+      return colSums
+    }
+  }
+
   companion object : HybridVideoProcessorSpec.Companion {
     private val activeFilters = ConcurrentHashMap<String, VideoFilterType>()
-    private val glRenderer = ThreadLocal.withInitial { GlVideoFilterRenderer() }
+
+    // Tracked per-track, per-SurfaceTextureHelper GL handler so every renderer is released
+    // on its owning EGL thread when clearFilter(trackId) is called (preventing ~50MB VRAM leaks).
+    private val trackRenderers =
+      ConcurrentHashMap<String, ConcurrentHashMap<Handler, GlVideoFilterRenderer>>()
+
+    private val cpuScratch = ThreadLocal.withInitial { CpuScratchBuffers() }
 
     override fun setFilter(trackId: String, filter: VideoFilterType, intensity: Double?) {
       if (filter == VideoFilterType.NONE) {
-        activeFilters.remove(trackId)
-        WebRTCEngine.setFrameProcessor(trackId, null)
+        clearFilter(trackId)
         return
       }
       activeFilters[trackId] = filter
       val clamped = (intensity ?: 0.85).coerceIn(0.0, 1.0)
       WebRTCEngine.setFrameProcessor(trackId) { frame ->
-        applyFilter(filter, clamped, frame)
+        applyFilter(trackId, filter, clamped, frame)
       }
     }
 
     override fun clearFilter(trackId: String) {
       activeFilters.remove(trackId)
       WebRTCEngine.setFrameProcessor(trackId, null)
+      releaseTrackRenderers(trackId)
     }
 
     override fun getActiveFilter(trackId: String): VideoFilterType {
       return activeFilters[trackId] ?: VideoFilterType.NONE
     }
 
+    private fun releaseTrackRenderers(trackId: String) {
+      val renderersForTrack = trackRenderers.remove(trackId) ?: return
+      for ((handler, renderer) in renderersForTrack) {
+        try {
+          if (handler.looper.thread.isAlive) {
+            handler.post { renderer.release() }
+          }
+        } catch (_: Throwable) {
+        }
+      }
+      renderersForTrack.clear()
+    }
+
+    private fun obtainGlRenderer(trackId: String, handler: Handler): GlVideoFilterRenderer {
+      val perHandler = trackRenderers.computeIfAbsent(trackId) { ConcurrentHashMap() }
+      return perHandler.computeIfAbsent(handler) { GlVideoFilterRenderer() }
+    }
+
     private fun applyFilter(
+      trackId: String,
       filter: VideoFilterType,
       intensity: Double,
       frame: VideoFrame
     ): VideoFrame {
-      // Fast zero-CPU-copy OpenGL ES 2.0 GPU shader path for hardware camera TextureBuffers.
+      // Fast zero-CPU-copy OpenGL ES 2.0/3.0 GPU shader path for hardware camera TextureBuffers.
       val buffer = frame.buffer
       if (buffer is TextureBufferImpl) {
         val gpuFrame = try {
-          glRenderer.get()?.processTextureFrame(frame, buffer, filter, intensity)
+          val renderer = obtainGlRenderer(trackId, buffer.toI420Handler)
+          renderer.processTextureFrame(frame, buffer, filter, intensity)
         } catch (_: Throwable) {
           null
         }
-        if (gpuFrame != null) {
-          return gpuFrame
-        }
+        // If all 6 FBO slots are busy under backpressure, pass the original GPU frame through
+        // unmodified rather than falling back to buffer.toI420() (glReadPixels + GC thrashing).
+        return gpuFrame ?: frame
       }
 
-      // Software fallback for non-texture I420 frames.
-      val srcI420 = frame.buffer.toI420() ?: return frame
+      // Software path for genuine CPU I420 frames.
+      val srcI420 = buffer.toI420() ?: return frame
+      val scratch = cpuScratch.get() ?: CpuScratchBuffers()
       try {
         val width = srcI420.width
         val height = srcI420.height
@@ -85,45 +140,48 @@ class HybridVideoProcessor : HybridVideoProcessorSpec() {
 
         when (filter) {
           VideoFilterType.NONE -> {
-            copyPlane(srcY, srcStrideY, dstY, dstStrideY, width, height)
-            copyPlane(srcU, srcStrideU, dstU, dstStrideU, cw, ch)
-            copyPlane(srcV, srcStrideV, dstV, dstStrideV, cw, ch)
+            copyPlane(srcY, srcStrideY, dstY, dstStrideY, width, height, scratch)
+            copyPlane(srcU, srcStrideU, dstU, dstStrideU, cw, ch, scratch)
+            copyPlane(srcV, srcStrideV, dstV, dstStrideV, cw, ch, scratch)
           }
 
           VideoFilterType.NOIR -> {
-            // Boost contrast on Y and zero chroma (128) for dramatic noir B&W.
             val contrast = 1.0 + intensity * 0.45
+            val rowOut = scratch.obtainRowBuf(width)
             for (y in 0 until height) {
               val sRow = y * srcStrideY
-              val dRow = y * dstStrideY
               for (x in 0 until width) {
                 val v = srcY.get(sRow + x).toInt() and 0xFF
-                val out = (((v - 128) * contrast) + 128.0).roundToInt().coerceIn(0, 255)
-                dstY.put(dRow + x, out.toByte())
+                rowOut[x] = (((v - 128) * contrast) + 128.0).roundToInt().coerceIn(0, 255).toByte()
               }
+              dstY.position(y * dstStrideY)
+              dstY.put(rowOut, 0, width)
             }
-            fillPlane(dstU, dstStrideU, cw, ch, 128.toByte())
-            fillPlane(dstV, dstStrideV, cw, ch, 128.toByte())
+            dstY.rewind()
+            fillPlane(dstU, dstStrideU, cw, ch, 128.toByte(), scratch)
+            fillPlane(dstV, dstStrideV, cw, ch, 128.toByte(), scratch)
           }
 
           VideoFilterType.SEPIA -> {
-            copyPlane(srcY, srcStrideY, dstY, dstStrideY, width, height)
-            // Warm sepia chroma target: U ~ 106, V ~ 148
+            copyPlane(srcY, srcStrideY, dstY, dstStrideY, width, height, scratch)
             val uVal = (128.0 - 22.0 * intensity).roundToInt().coerceIn(0, 255).toByte()
             val vVal = (128.0 + 22.0 * intensity).roundToInt().coerceIn(0, 255).toByte()
-            fillPlane(dstU, dstStrideU, cw, ch, uVal)
-            fillPlane(dstV, dstStrideV, cw, ch, vVal)
+            fillPlane(dstU, dstStrideU, cw, ch, uVal, scratch)
+            fillPlane(dstV, dstStrideV, cw, ch, vVal, scratch)
           }
 
           VideoFilterType.INVERT -> {
+            val rowOut = scratch.obtainRowBuf(width)
             for (y in 0 until height) {
               val sRow = y * srcStrideY
-              val dRow = y * dstStrideY
               for (x in 0 until width) {
                 val v = srcY.get(sRow + x).toInt() and 0xFF
-                dstY.put(dRow + x, (255 - v).toByte())
+                rowOut[x] = (255 - v).toByte()
               }
+              dstY.position(y * dstStrideY)
+              dstY.put(rowOut, 0, width)
             }
+            dstY.rewind()
             for (y in 0 until ch) {
               val sRowU = y * srcStrideU
               val dRowU = y * dstStrideU
@@ -141,15 +199,17 @@ class HybridVideoProcessor : HybridVideoProcessorSpec() {
           VideoFilterType.VIVID -> {
             val contrast = 1.0 + intensity * 0.25
             val sat = 1.0 + intensity * 0.9
+            val rowOut = scratch.obtainRowBuf(width)
             for (y in 0 until height) {
               val sRow = y * srcStrideY
-              val dRow = y * dstStrideY
               for (x in 0 until width) {
                 val v = srcY.get(sRow + x).toInt() and 0xFF
-                val out = (((v - 128) * contrast) + 128.0).roundToInt().coerceIn(0, 255)
-                dstY.put(dRow + x, out.toByte())
+                rowOut[x] = (((v - 128) * contrast) + 128.0).roundToInt().coerceIn(0, 255).toByte()
               }
+              dstY.position(y * dstStrideY)
+              dstY.put(rowOut, 0, width)
             }
+            dstY.rewind()
             for (y in 0 until ch) {
               val sRowU = y * srcStrideU
               val dRowU = y * dstStrideU
@@ -175,12 +235,11 @@ class HybridVideoProcessor : HybridVideoProcessorSpec() {
           }
 
           VideoFilterType.BLUR -> {
-            // Fast separable box blur in O(W*H) using running sums for real-time 30fps performance.
             val radius = max(3, (intensity * 14.0).roundToInt())
             val cRadius = max(2, radius / 2)
-            boxBlurPlane(srcY, srcStrideY, dstY, dstStrideY, width, height, radius)
-            boxBlurPlane(srcU, srcStrideU, dstU, dstStrideU, cw, ch, cRadius)
-            boxBlurPlane(srcV, srcStrideV, dstV, dstStrideV, cw, ch, cRadius)
+            boxBlurPlane(srcY, srcStrideY, dstY, dstStrideY, width, height, radius, scratch)
+            boxBlurPlane(srcU, srcStrideU, dstU, dstStrideU, cw, ch, cRadius, scratch)
+            boxBlurPlane(srcV, srcStrideV, dstV, dstStrideV, cw, ch, cRadius, scratch)
           }
         }
 
@@ -196,9 +255,10 @@ class HybridVideoProcessor : HybridVideoProcessorSpec() {
       dst: ByteBuffer,
       dstStride: Int,
       width: Int,
-      height: Int
+      height: Int,
+      scratch: CpuScratchBuffers
     ) {
-      val rowBuf = ByteArray(width)
+      val rowBuf = scratch.obtainRowBuf(width)
       for (y in 0 until height) {
         src.position(y * srcStride)
         src.get(rowBuf, 0, width)
@@ -214,9 +274,11 @@ class HybridVideoProcessor : HybridVideoProcessorSpec() {
       dstStride: Int,
       width: Int,
       height: Int,
-      value: Byte
+      value: Byte,
+      scratch: CpuScratchBuffers
     ) {
-      val row = ByteArray(width) { value }
+      val row = scratch.obtainRowBuf(width)
+      row.fill(value, 0, width)
       for (y in 0 until height) {
         dst.position(y * dstStride)
         dst.put(row, 0, width)
@@ -261,9 +323,10 @@ class HybridVideoProcessor : HybridVideoProcessorSpec() {
       dstStride: Int,
       width: Int,
       height: Int,
-      radius: Int
+      radius: Int,
+      scratch: CpuScratchBuffers
     ) {
-      val tmp = ByteArray(width * height)
+      val tmp = scratch.obtainBlurTmp(width * height)
       val window = radius * 2 + 1
 
       // Horizontal pass
@@ -283,20 +346,30 @@ class HybridVideoProcessor : HybridVideoProcessorSpec() {
         }
       }
 
-      // Vertical pass
+      // Vertical pass (row-major iteration for L1/L2 cache locality)
+      val colSums = scratch.obtainColSums(width)
       for (x in 0 until width) {
         var sum = 0
         for (k in -radius..radius) {
           val y = k.coerceIn(0, height - 1)
           sum += tmp[y * width + x].toInt() and 0xFF
         }
-        for (y in 0 until height) {
-          dst.put(y * dstStride + x, (sum / window).toByte())
-          val outY = (y - radius).coerceIn(0, height - 1)
-          val inY = (y + radius + 1).coerceIn(0, height - 1)
-          sum += (tmp[inY * width + x].toInt() and 0xFF) - (tmp[outY * width + x].toInt() and 0xFF)
-        }
+        colSums[x] = sum
       }
+
+      val rowOut = scratch.obtainRowBuf(width)
+      for (y in 0 until height) {
+        val outRow = (y - radius).coerceIn(0, height - 1) * width
+        val inRow = (y + radius + 1).coerceIn(0, height - 1) * width
+        for (x in 0 until width) {
+          val sum = colSums[x]
+          rowOut[x] = (sum / window).toByte()
+          colSums[x] = sum + (tmp[inRow + x].toInt() and 0xFF) - (tmp[outRow + x].toInt() and 0xFF)
+        }
+        dst.position(y * dstStride)
+        dst.put(rowOut, 0, width)
+      }
+      dst.rewind()
     }
   }
 }

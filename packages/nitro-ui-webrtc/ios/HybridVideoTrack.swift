@@ -7,6 +7,7 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
   let nativeVideoTrack: RTCVideoTrack
   let isLocal: Bool
 
+  private let cachedId: String
   private let lock = NSLock()
   private var capturer: RTCCameraVideoCapturer?
   private var capturerDelegateProxy: ProcessingCapturerDelegate?
@@ -15,7 +16,9 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
   private var currentHeight: Int = 720
   private var currentFps: Int = 30
   private var currentFacing: CameraFacing = .front
+  private var onStopCallback: (() -> Void)?
   private var isStopped = false
+  private var hasUnregistered = false
 
   private var nextListenerId: UInt64 = 1
   private var endedListeners: [UInt64: any Callback<(), Void>] = [:]
@@ -29,28 +32,50 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
     facing: CameraFacing = .front,
     width: Int = 1280,
     height: Int = 720,
-    fps: Int = 30
+    fps: Int = 30,
+    isLocal: Bool? = nil,
+    onStop: (() -> Void)? = nil
   ) throws {
     self.nativeVideoTrack = nativeTrack
+    self.cachedId = nativeTrack.trackId
     self.capturer = capturer
     self.capturerDelegateProxy = capturerDelegateProxy
     self.currentDevice = device
-    self.isLocal = capturer != nil
+    self.isLocal = isLocal ?? (capturer != nil)
     self.currentFacing = facing
     self.currentWidth = width
     self.currentHeight = height
     self.currentFps = fps
+    self.onStopCallback = onStop
     try super.init()
     NitroWebRTCTrackRegistry.register(nativeTrack)
     WebRTCEngine.shared.adjustVideoTracks(1)
   }
 
   deinit {
-    NitroWebRTCTrackRegistry.unregister(trackId: nativeVideoTrack.trackId)
-    if !isStopped {
-      capturer?.stopCapture()
+    let shouldUnregister: Bool
+    let capturerToStop: RTCCameraVideoCapturer?
+    let stopHandler: (() -> Void)?
+
+    lock.lock()
+    shouldUnregister = !hasUnregistered
+    hasUnregistered = true
+    capturerToStop = isStopped ? nil : capturer
+    stopHandler = isStopped ? nil : onStopCallback
+    isStopped = true
+    capturer = nil
+    capturerDelegateProxy = nil
+    onStopCallback = nil
+    lock.unlock()
+
+    if let capturerToStop {
+      capturerToStop.stopCapture()
     }
-    WebRTCEngine.shared.adjustVideoTracks(-1)
+    stopHandler?()
+    if shouldUnregister {
+      NitroWebRTCTrackRegistry.unregister(trackId: cachedId)
+      WebRTCEngine.shared.adjustVideoTracks(-1)
+    }
   }
 
   var memorySize: Int {
@@ -58,7 +83,7 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
   }
 
   var id: String {
-    return nativeVideoTrack.trackId
+    return cachedId
   }
 
   var kind: MediaKind {
@@ -71,7 +96,10 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
     if let device = currentDevice {
       return device.localizedName
     }
-    return isLocal ? "Local Camera" : "Remote Video"
+    if capturer != nil {
+      return "Local Camera"
+    }
+    return isLocal ? "Local Video" : "Remote Video"
   }
 
   var muted: Bool {
@@ -102,6 +130,8 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
   func stop() throws {
     let listenersToNotify: [any Callback<(), Void>]
     let capturerToStop: RTCCameraVideoCapturer?
+    let stopHandler: (() -> Void)?
+    let shouldUnregister: Bool
 
     lock.lock()
     if isStopped {
@@ -109,15 +139,24 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
       return
     }
     isStopped = true
+    shouldUnregister = !hasUnregistered
+    hasUnregistered = true
     capturerToStop = capturer
+    stopHandler = onStopCallback
     capturer = nil
     capturerDelegateProxy = nil
+    onStopCallback = nil
     listenersToNotify = Array(endedListeners.values)
     endedListeners.removeAll()
     muteListeners.removeAll()
     lock.unlock()
 
     nativeVideoTrack.isEnabled = false
+    if shouldUnregister {
+      NitroWebRTCTrackRegistry.unregister(trackId: cachedId)
+      WebRTCEngine.shared.adjustVideoTracks(-1)
+    }
+    stopHandler?()
     if let capturerToStop {
       WebRTCEngine.shared.captureQueue.async {
         capturerToStop.stopCapture()
@@ -167,6 +206,7 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
   func getSettings() throws -> VideoTrackSettings {
     lock.lock()
     let device = currentDevice
+    let hasCapturer = capturer != nil
     let width = currentWidth
     let height = currentHeight
     let fps = currentFps
@@ -183,7 +223,7 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
       width: Double(width),
       height: Double(height),
       fps: Double(fps),
-      facing: isLocal ? facing : nil,
+      facing: hasCapturer ? facing : nil,
       deviceId: device?.uniqueID,
       zoom: zoom,
       minZoom: minZoom,
@@ -194,15 +234,19 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
   }
 
   func switchCamera() throws -> any Promise<Void> {
-    guard isLocal else {
-      return Promise_void.rejected(with: RuntimeError("Cannot switchCamera() on a remote VideoTrack."))
-    }
     lock.lock()
+    let hasCapturer = capturer != nil
     let targetFacing: CameraFacing = (currentFacing == .front) ? .back : .front
     let targetWidth = currentWidth
     let targetHeight = currentHeight
     let targetFps = currentFps
     lock.unlock()
+
+    guard hasCapturer else {
+      return Promise_void.rejected(
+        with: RuntimeError("Cannot switchCamera() on a non-camera, remote, or stopped VideoTrack.")
+      )
+    }
 
     return try applyConstraints(
       constraints: VideoConstraints(
@@ -265,7 +309,9 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
       self.lock.unlock()
 
       guard let activeCapturer else {
-        promise.reject(error: RuntimeError("Cannot applyConstraints() on a remote or stopped VideoTrack."))
+        promise.reject(
+          error: RuntimeError("Cannot applyConstraints() on a non-camera, remote, or stopped VideoTrack.")
+        )
         return
       }
 

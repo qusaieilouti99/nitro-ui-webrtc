@@ -26,6 +26,7 @@ public protocol HybridMediaDevicesSpec_protocol: HybridMediaDevicesSpec_base, Hy
   static func checkPermissions() throws -> any Promise<MediaPermissions>
   static func requestPermissions(camera: Bool, microphone: Bool) throws -> any Promise<MediaPermissions>
   static func getUserMedia(constraints: UserMediaConstraints) throws -> any Promise<UserMediaResult>
+  static func getVideoTrack(trackId: String) throws -> (any HybridVideoTrackSpec)?
 }
 
 public extension HybridMediaDevicesSpec_protocol {

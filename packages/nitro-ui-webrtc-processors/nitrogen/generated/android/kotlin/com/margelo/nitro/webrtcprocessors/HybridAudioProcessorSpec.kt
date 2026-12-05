@@ -58,7 +58,7 @@ abstract class HybridAudioProcessorSpec: HybridObject() {
 
   interface Companion {
     // Static Properties
-
+    val isInPlaceAudioProcessingSupported: Boolean
 
     // Static Methods
     fun setFilter(trackId: String, filter: AudioFilterType, intensity: Double?): Unit
@@ -94,6 +94,14 @@ abstract class HybridAudioProcessorSpec: HybridObject() {
     @Keep
     private fun getActiveFilter_cxx(trackId: String): AudioFilterType {
       return HybridAudioProcessor.getActiveFilter(trackId)
+    }
+
+    // Static properties
+    @JvmStatic
+    @DoNotStrip
+    @Keep
+    private fun getIsInPlaceAudioProcessingSupported_cxx(): Boolean {
+      return HybridAudioProcessor.isInPlaceAudioProcessingSupported
     }
   }
 }

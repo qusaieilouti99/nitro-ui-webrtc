@@ -3,8 +3,8 @@
 **Chromium M150 WebRTC core for [NitroUI](https://nitro-ui.com), built on Nitro v1.**
 
 `nitro-ui-webrtc` runs capture, encoding/decoding, signaling, ICE/DTLS/SCTP, and stats polling off NitroUI's synchronous main UI thread.
-- **iOS:** Links our prebuilt upstream Chromium **M150** `WebRTC.xcframework` (`150.7871.1`) via SwiftPM with `NitroFrameCryptorBridge` E2EE hooks.
-- **Android:** Downloads and SHA-256-verifies our prebuilt upstream Chromium **M150** `libwebrtc.aar` (`webrtc-M150-e2ee`) with `NitroFrameCryptorBridge` E2EE hooks into Gradle's cache automatically.
+- **iOS:** Links our prebuilt upstream Chromium **M150** `WebRTC.xcframework` (`150.7871.1`) via SwiftPM with `NitroFrameCryptorBridge` v2 E2EE hooks.
+- **Android:** Downloads and SHA-256-verifies our prebuilt upstream Chromium **M150** `libwebrtc.aar` (`webrtc-M150-e2ee`) into Gradle's cache under a `FileLock` with `--offline` support, ships `consumer-rules.pro` for R8 release builds, and supports `-PnitroWebRtcMavenCoord=<group:artifact:version>` for internal Maven mirrors.
 
 For convenience, `nitro-ui-webrtc` depends on [`nitro-ui-webrtc-view`](../nitro-ui-webrtc-view/README.md) and re-exports `RTCVideoView`. You do not need to mount any views to run audio-only or DataChannel sessions.
 
@@ -134,8 +134,13 @@ export function CallScreen({
           sendEncodings: createSimulcastEncodings('hd'),
         })
         const caps = RtpTransceiver.getCapabilities('video')
+        // Keeps video/rtx, video/red, video/ulpfec paired right after preferred video codecs.
         // Note: if you also use native RTP media E2EE without requireFrameEncryption, prefer video/H264.
-        tx.setCodecPreferences(prioritizeCodecs(caps, ['video/H264', 'video/AV1']))
+        tx.setCodecPreferences(
+          prioritizeCodecs(caps, ['video/H264', 'video/AV1'], {
+            preferredFmtpSubstrings: ['profile-level-id=42e01f'],
+          })
+        )
       }
       if (media.audioTrack) {
         pc.addTrack(media.audioTrack, ['local-stream'])
@@ -189,23 +194,44 @@ export function CallScreen({
 
 ---
 
+## W3C Compatibility Layer (`nitro-ui-webrtc/web-compat`)
+
+For browser/Node WebRTC SDKs (OpenAI Realtime, Gemini Live, `mediasoup-client`, LiveKit JS, Cloudflare Calls), call `registerWebRTCGlobals()` once at startup:
+
+```ts
+import { registerWebRTCGlobals } from 'nitro-ui-webrtc/web-compat'
+
+registerWebRTCGlobals()
+// Registers RTCPeerConnection, RTCSessionDescription, RTCIceCandidate, RTCDataChannel,
+// RTCRtpSender, RTCRtpReceiver, RTCRtpTransceiver, MediaStream, MediaStreamTrack,
+// and navigator.mediaDevices on globalThis.
+```
+
+Highlights:
+- **Shared `MediaStream` per `streamId`:** Remote audio and video tracks sharing the same SDP `a=msid` automatically populate a single `MediaStream` instance (`onaddtrack`/`onremovetrack` + `clone()`).
+- **Wrapped `RTCRtpSender` / `RTCRtpReceiver` / `RTCRtpTransceiver`:** Wraps `track` as W3C `MediaStreamTrack`, maps `maxBitrate` <-> `maxBitrateBps`, populates `transactionId`/`codecs`/`headerExtensions`/`rtcp`, accepts `streams` in `addTransceiver`, and exposes static `getCapabilities(kind)`.
+- **`MediaStreamTrack` & `navigator.mediaDevices`:** Supports `getSettings()`, `getConstraints()`, `getCapabilities()`, `applyConstraints()`, `clone()`, `contentHint`, `getSupportedConstraints()`, and full `{ ideal, exact, min, max }` constraint normalization.
+- **W3C signaling details:** Handles `addIceCandidate(undefined)`, `addIceCandidate(null)`, and `{ candidate: '' }` end-of-candidates cleanly, exposes `currentLocalDescription`/`pendingLocalDescription`/`currentRemoteDescription`/`pendingRemoteDescription`/`canTrickleIceCandidates`/`setConfiguration()`, and ensures `RTCDataChannel.close()` emits `onclose`/`'close'`.
+
+---
+
 ## API Reference
 
 | Export | Summary |
 |---|---|
 | `PeerConnection` | Unified Plan connection: tracks, transceivers, DataChannels, offer/answer, ICE, stats, and listeners. |
-| `MediaDevices` | `checkPermissions`, `requestPermissions`, `enumerateDevices`, `getUserMedia`. |
+| `MediaDevices` | `checkPermissions`, `requestPermissions`, `enumerateDevices`, `getUserMedia`, `getVideoTrack(trackId)`. |
 | `VideoTrack` | `id`, `enabled`, `readyState`, `isLocal`, `getSettings`, `switchCamera`, `setZoom`, `setTorch`, `applyConstraints`, `stop`. |
-| `AudioTrack` | `id`, `enabled`, `readyState`, `volume`, `stop`, `addOnAudioLevelListener` *(placeholder stub today)*. |
+| `AudioTrack` | `id`, `enabled`, `readyState`, `volume`, `stop`, `addOnAudioLevelListener` *(real PCM16 RMS on Android; stub on iOS)*. |
 | `DataChannel` | Binary `ArrayBuffer` (no Base64) and text SCTP transport with pre-listener buffering. |
 | `RtpSender` | `id`, `track`, `supportsNativeFrameEncryption`, `replaceTrack`, `getParameters`, `setParameters`, `getStats`, `setNativeFrameEncryptor`. |
 | `RtpReceiver` | `id`, `track`, `supportsNativeFrameDecryption`, `getStats`, `setNativeFrameDecryptor`. |
 | `RtpTransceiver` | `direction`, `sender`, `receiver`, `setCodecPreferences`, `RtpTransceiver.getCapabilities(kind)`, `stop`. |
 | `AudioSession` | `configure`, `setActive`, `getAvailableRoutes`, `selectRoute`, `addOnRouteChangeListener`. *(Android ignores `allowBluetooth` and does not request audio focus.)* |
-| `createSimulcastEncodings`, `prioritizeCodecs` | Presets: `'low-bandwidth'`, `'hd'`, `'fhd'`, `'svc-l3t3'`; codec ordering preserving `RTX`/`RED`/`FEC`. |
+| `createSimulcastEncodings`, `prioritizeCodecs` | Presets: `'low-bandwidth'`, `'hd'`, `'fhd'`, `'svc-l3t3'`; codec ordering keeping `RTX`/`RED`/`ULPFEC` paired after preferred video codecs + optional `preferredFmtpSubstrings`. |
 | `WebRTCDebug` | `WebRTCDebug.getStats()` returns active native instance counts. |
-| React 19 hooks (`nitro-ui-webrtc/hooks`) | `useUserMedia`, `usePeerConnectionState`, `useConnectionStats`, `useAudioRoute`, `useAudioLevel` *(stub)*. |
-| W3C shim (`nitro-ui-webrtc/web-compat`) | Basic W3C subset (`registerWebRTCGlobals()`, `RTCPeerConnection`, `MediaStream`, `RTCDataChannel`, `mediaDevices`). Does not auto-request permissions. |
+| React 19 hooks (`nitro-ui-webrtc/hooks`) | `useUserMedia` (race-safe request IDs + permission check), `usePeerConnectionState` (receiver seeding + ended-track cleanup), `useConnectionStats` (in-flight guard, nominated-pair RTT, bitrate deltas), `useAudioRoute`, `useAudioLevel` *(real RMS on Android)*. |
+| W3C shim (`nitro-ui-webrtc/web-compat`) | `registerWebRTCGlobals()`, `RTCPeerConnection`, `RTCRtpSender`/`Receiver`/`Transceiver`, `MediaStream`, `MediaStreamTrack`, `RTCDataChannel`, `mediaDevices`. Does not auto-request permissions. |
 
 ---
 
@@ -230,9 +256,9 @@ On iOS, `manualAudioSession: true` sets `RTCAudioSession.useManualAudio = true` 
 ## Companion Plugins
 
 - [`nitro-ui-webrtc-view`](../nitro-ui-webrtc-view/README.md): Hardware-accelerated `<RTCVideoView />`
-- [`nitro-ui-webrtc-e2ee`](../nitro-ui-webrtc-e2ee/README.md): Shared C++20 AES-256-GCM + HKDF encryption for DataChannels and RTP media
-- [`nitro-ui-webrtc-processors`](../nitro-ui-webrtc-processors/README.md): Pre-encode Metal & OpenGL ES 2.0 GPU video filters
-- [`nitro-ui-webrtc-screen`](../nitro-ui-webrtc-screen/README.md): Native iOS ReplayKit & Android `MediaProjection` screen capture preview
+- [`nitro-ui-webrtc-e2ee`](../nitro-ui-webrtc-e2ee/README.md): Hardware-accelerated / constant-time C++20 AES-256-GCM + HKDF encryption for DataChannels and RTP media
+- [`nitro-ui-webrtc-processors`](../nitro-ui-webrtc-processors/README.md): Pre-encode Metal & OpenGL ES 2.0 GPU video filters + `AudioProcessor`
+- [`nitro-ui-webrtc-screen`](../nitro-ui-webrtc-screen/README.md): End-to-end iOS ReplayKit (in-app + Broadcast Extension App Group) & Android `MediaProjection` screen sharing
 - [Plugin Authoring Guide](../../docs/PLUGINS.md): Build your own replaceable native plugins
 
 ## License

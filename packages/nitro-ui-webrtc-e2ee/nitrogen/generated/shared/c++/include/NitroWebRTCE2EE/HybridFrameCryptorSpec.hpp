@@ -11,6 +11,7 @@
 #include <NitroModules/HybridClass.hpp>
 #include <string>
 #include <NitroModules/ArrayBuffer.hpp>
+#include <NitroModules/Promise.hpp>
 #include <NitroWebRTCE2EE/FrameCryptorStats.hpp>
 #include <memory>
 // Forward declaration of `HybridKeyProviderSpec` to properly resolve imports.
@@ -59,6 +60,8 @@ namespace margelo::nitro::webrtce2ee {
       // Methods
       virtual ArrayBuffer encryptFrame(const ArrayBuffer& plaintext, double frameCounter) = 0;
       virtual ArrayBuffer decryptFrame(const ArrayBuffer& ciphertext) = 0;
+      virtual Promise<ArrayBuffer> encryptFrameAsync(const ArrayBuffer& plaintext, double frameCounter) = 0;
+      virtual Promise<ArrayBuffer> decryptFrameAsync(const ArrayBuffer& ciphertext) = 0;
       virtual int64_t getNativeEncryptorHandle() = 0;
       virtual int64_t getNativeDecryptorHandle() = 0;
       virtual FrameCryptorStats getStats() = 0;

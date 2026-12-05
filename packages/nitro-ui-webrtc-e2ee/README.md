@@ -4,11 +4,15 @@
 
 Compiled from a single zero-dependency C++20 codebase for both iOS and Android via Nitro v1 C++ `HybridObject`s:
 
-- **AES-256-GCM** authenticated encryption (16-byte authentication tag, 1-bit tamper rejection)
-- **HKDF-SHA256** key derivation and forward-secret automatic key ratcheting
-- **SFrame-inspired packet framing** (key ID + frame counter header), plus H.264 Annex-B framing for native video RTP streams
+- **Hardware-accelerated + constant-time AES-256-GCM** authenticated encryption (16-byte tag, 1-bit tamper rejection):
+  - **ARMv8 Cryptography Extensions** (`vaeseq_u8` / `vaesmcq_u8` / `vmull_p64`) on Apple `arm64` (compile-time) and Android `arm64-v8a` (runtime-detected via `getauxval(AT_HWCAP)`).
+  - **100% constant-time portable fallback** using zero-lookup bitsliced AES-256 and branchless GF(2^128) GHASH on x86_64 / ARMv7 / CPUs without crypto extensions.
+  - Pre-expanded AES-256 round keys and GHASH subkey `H = AES_K(0^128)` cached once per key epoch (zero per-frame key expansion), with `memset_s` / `explicit_bzero` key zeroization on destruction.
+- **HKDF-SHA256** key derivation (RFC 5869 verified) and forward-secret automatic key ratcheting with a 2-epoch grace window for in-flight packets, monotonic generation tracking, and ratchet-flood DoS rate limiting.
+- **SFrame-inspired packet framing** (key ID + 52-bit CSPRNG-prefixed monotonic frame counter), 128-bit sliding-window replay protection per `(keyId, mediaType, epoch)`, and authenticated H.264 Annex-B framing for native video RTP streams.
+- **Off-UI-thread async APIs** (`encryptFrameAsync`, `decryptFrameAsync`, `EncryptedDataChannel.sendTextAsync`) so large DataChannel payloads never block NitroUI's Main/UI thread.
 
-> **Security & interoperability scope:** The C++20 AES-256-GCM and SHA-256 primitives in this package are hand-written and have not undergone a third-party security audit, and key derivation uses custom HKDF labels (not wire-interoperable with RFC 9605 or other SFrame libraries). If you need audited primitives or Signal/MLS wire interoperability, swap in your own native cryptor via [`docs/PLUGINS.md`](../../docs/PLUGINS.md) without recompiling Chromium.
+> **Security & interoperability scope:** The C++20 AES-256-GCM and HKDF-SHA256 primitives are verified against official NIST SP 800-38D (TC13–16) and RFC 5869 (TC1–3) test vectors, but have not undergone a formal third-party audit, and key derivation uses custom HKDF labels (not wire-interoperable with RFC 9605 or other SFrame libraries). If you need audited primitives or Signal/MLS wire interoperability, swap in your own native cryptor via [`docs/PLUGINS.md`](../../docs/PLUGINS.md) without recompiling Chromium.
 
 ---
 
@@ -16,37 +20,30 @@ Compiled from a single zero-dependency C++20 codebase for both iOS and Android v
 
 | Mode | iOS (default) | Android (default) |
 |---|---|---|
-| **DataChannel E2EE** (`EncryptedDataChannel`) | Ready | Ready |
-| **Raw Buffer E2EE** (`encryptFrame` / `decryptFrame`) | Ready | Ready |
-| **Native RTP Media E2EE** (`attachFrameCryptor` / `attachFrameDecryptor`) | Ready (H.264 + Opus) | Ready (H.264 + Opus) |
+| **DataChannel E2EE** (`EncryptedDataChannel`) | Ready (sync + async) | Ready (sync + async) |
+| **Raw Buffer E2EE** (`encryptFrame` / `decryptFrame` + `Async`) | Ready | Ready |
+| **Native RTP Media E2EE** (`attachFrameCryptor` / `attachFrameDecryptor`) | Ready (H.264 + Opus + generic) | Ready (H.264 + Opus + generic) |
 
-- Native RTP media E2EE runs on Chromium's C++ media worker thread; `EncryptedDataChannel` and direct `encryptFrame` / `decryptFrame` calls run synchronously in C++20.
+- Native RTP media E2EE runs on Chromium's C++ media worker thread via `NitroFrameCryptorBridge` v2 (with native `retain`/`release` reference counting and backward compatibility with v1 Chromium binaries).
 - Always check `isNativeMediaEncryptionSupported(sender)` / `isNativeMediaEncryptionSupported(receiver)` before attaching. On builds without `NitroFrameCryptorBridge`, `attachFrameCryptor` throws a descriptive error instead of crashing.
 
 ---
 
-## Installation
+## Key Separation & Nonce Safety
 
-```bash
-bun add nitro-ui-webrtc nitro-ui-webrtc-e2ee
-bun run nitro-ui prepare
-```
-
----
-
-## Key Separation Rule (Critical for AES-GCM Safety)
-
-`SFrameCrypto` computes the 12-byte AES-GCM nonce as `baseSalt XOR frameCounter` without mixing in a participant ID, and each `EncryptedDataChannel` / `FrameCryptor` starts its counter at `1`.
-
-**Never reuse the same derived key across two independent senders or directions.** Always assign:
-- A distinct 32-byte key per direction (`caller -> callee` vs `callee -> caller`), so Peer A's `'local'` key equals Peer B's `'remote'` key, and Peer A's `'remote'` key equals Peer B's `'local'` key.
-- A distinct `ratchetSalt` per purpose (for example `'room-chat-v1'` for DataChannels and `'room-media-v1'` for RTP media).
+- Each `FrameCryptor` initializes its monotonic frame counter with a **20-bit CSPRNG session prefix** (`arc4random_buf` on Apple / `getrandom` on Linux/Android) in bits 32..51, leaving 2^32 sequential frames per session strictly below `2^53`. Even across reconnects, app restarts, or shared-key rooms, senders avoid colliding at counter `1, 2, 3…`.
+- For strongest cryptographic isolation, still assign:
+  - Keys of at least **16 bytes** (32 bytes recommended; `KeyProvider.setKey` enforces `>= 16` bytes and integer `keyIndex` in `[0, 255]`, clamping `ratchetWindowSize` to `[0, 64]`).
+  - A distinct 32-byte key per direction (`caller -> callee` vs `callee -> caller`) when `sharedKeyMode: false`.
+  - A distinct `ratchetSalt` per purpose (for example `'room-chat-v1'` for DataChannels and `'room-media-v1'` for RTP media).
 
 ---
 
 ## 1. End-to-End Encrypted DataChannel (iOS & Android)
 
 Use one `EncryptedDataChannel` wrapper for sending (outbound key) and a second wrapper on the same `DataChannel` for receiving (inbound key). You do **not** need `requireFrameEncryption: true` for DataChannels.
+
+**Plaintext downgrade protection:** Whenever `inbox.enabled === true`, any incoming unencrypted text message is rejected with `{ wireEncrypted: false, verified: false, error: 'Received unencrypted plaintext message while E2EE is ON' }`. Plaintext messages are only marked `verified: true` when `inbox.enabled === false`.
 
 ```ts
 import { PeerConnection, type DataChannel } from 'nitro-ui-webrtc'
@@ -72,20 +69,21 @@ function wireSecureChat(
   const msgSub = inbox.addOnMessageListener((event) => {
     if (event.wireEncrypted && event.verified) {
       console.log('Verified AES-256-GCM:', event.text, 'Wire hex:', event.wireHexPreview)
-    } else if (!event.wireEncrypted) {
-      console.log('Plaintext:', event.text)
+    } else if (!event.wireEncrypted && event.verified) {
+      console.log('Plaintext (E2EE OFF):', event.text)
     } else {
-      console.warn('Rejected (tampered or wrong key):', event.error)
+      console.warn('Rejected (tampered, wrong key, or plaintext downgrade):', event.error)
     }
   })
 
-  const stateSub = rawChannel.addOnStateChangeListener((state) => {
+  const stateSub = rawChannel.addOnStateChangeListener(async (state) => {
     if (state === 'open') {
-      outbox.sendText('Hello over AES-256-GCM')
+      // Off-UI-thread async encryption (or sync outbox.sendText(...) for tiny messages)
+      await outbox.sendTextAsync('Hello over AES-256-GCM 🔐')
 
       // Forward-secret key rotation: receiver auto-ratchets up to ratchetWindowSize steps
       keys.ratchetKey('local', 0)
-      outbox.sendText('Sent under ratcheted key epoch 1')
+      await outbox.sendTextAsync('Sent under ratcheted key epoch 1')
     }
   })
 
@@ -105,7 +103,7 @@ function wireSecureChat(
 
 Attach `FrameCryptor` instances to each outbound `RtpSender` and inbound `RtpReceiver`.
 
-**Lifetime rule:** Keep every returned `MediaCryptorAttachment` handle (or the `sender`/`receiver`) strongly referenced for the life of the call, and call `attachment.detach()` on all of them **before** calling `pc.close()`. Because Chromium's native media thread holds a raw bridge pointer, letting both the sender and handle be garbage-collected while media is still flowing risks a dangling pointer.
+**Lifetime safety:** `attachFrameCryptor` and `attachFrameDecryptor` strongly retain `FrameCryptor` until `detach()` is called (even if ephemeral `RtpSender`/`RtpReceiver` JS wrappers are garbage-collected), and `NitroFrameCryptorBridge` v2 additionally performs native `retain`/`release` reference counting inside Chromium. Always call `attachment.detach()` during cleanup (it is idempotent and safe even if called after `pc.close()`).
 
 ```ts
 import { MediaDevices, PeerConnection } from 'nitro-ui-webrtc'
@@ -159,7 +157,6 @@ async function startEncryptedMedia(
     },
     cleanup() {
       trackSub.remove()
-      // Always detach before closing PeerConnection
       for (const attachment of attachments) {
         attachment.detach()
       }
@@ -179,17 +176,23 @@ Setting `outboundCryptor.enabled = false` passes outbound frames through unencry
 
 Chromium's H.264 packetizer (`RtpPacketizerH264`) and decoder tracker (`H264SpsPpsTracker`) expect Annex-B NAL start codes (`00 00 00 01`) and drop keyframes until `SPS`/`PPS` parameter sets have been seen.
 
-- **H.264 video (default on iOS):** When encrypting an Annex-B frame, `HybridFrameCryptor` leaves leading non-VCL parameter/metadata NALs (`SPS = 7`, `PPS = 8`, `SEI = 6`, `AUD = 9`, which contain zero image pixels) in the clear so Chromium initializes on Frame #1, encrypts and authenticates the full original frame with AES-256-GCM, applies ITU-T RBSP emulation prevention (`00 00 03`), and wraps the ciphertext in an Annex-B NAL (`00 00 00 01 <0x65|0x41> 0xEE`). On decrypt, the exact original H.264 bitstream is restored.
-- **Opus audio:** Encrypted directly as SFrame-formatted AES-256-GCM packets.
-- **AV1 / VP8 / VP9 video:** `HybridFrameCryptor` writes raw SFrame payloads. If you negotiate non-H.264 video codecs with native media E2EE, pass `requireFrameEncryption: true` to `new PeerConnection(...)` on **both** peers so Chromium switches to generic frame packetization (note: `requireFrameEncryption: true` blocks media until an encryptor/decryptor is attached on every sender/receiver).
+- **H.264 video (default on iOS):** When encrypting a verified H.264 Annex-B frame (explicitly distinguishing H.264 from H.265/HEVC), `HybridFrameCryptor` leaves only leading `SPS (7)` and `PPS (8)` NALs in the clear (never `SEI (6)` or `AUD (9)`), **binds `mediaType` and the exact cleartext SPS/PPS prefix into AES-256-GCM AAD**, encrypts the full original frame, applies ITU-T RBSP emulation prevention (`00 00 03`), and wraps the ciphertext in an Annex-B NAL (`00 00 00 01 <0x65|0x41> 0xEE`) whose IDR/non-IDR header matches the frame's actual VCL NAL unit. Any injected/modified prefix or audio↔video substitution fails GCM authentication.
+- **Opus audio:** Encrypted directly as SFrame-formatted AES-256-GCM packets with `mediaType` bound in GCM AAD.
+- **H.265 / AV1 / VP8 / VP9 video:** `HybridFrameCryptor` writes raw SFrame payloads without H.264 Annex-B wrapping. If you negotiate non-H.264 video codecs with native media E2EE, pass `requireFrameEncryption: true` to `new PeerConnection(...)` on **both** peers so Chromium switches to generic frame packetization.
 
 ---
 
 ## 3. Low-Level Buffer API
 
 ```ts
+// Synchronous (small buffers)
 const ciphertext = cryptor.encryptFrame(plaintextArrayBuffer, 1)
-const plaintext = cryptor.decryptFrame(ciphertext) // Throws on 1-bit tamper or wrong key
+const plaintext = cryptor.decryptFrame(ciphertext) // Throws on 1-bit tamper, replay, or wrong key
+
+// Asynchronous off-UI-thread (large buffers)
+const asyncCiphertext = await cryptor.encryptFrameAsync(plaintextArrayBuffer, 2)
+const asyncPlaintext = await cryptor.decryptFrameAsync(asyncCiphertext)
+
 const stats = cryptor.getStats() // { encryptedFrames, decryptedFrames, decryptionFailures, keyRatchets }
 ```
 
@@ -199,11 +202,11 @@ const stats = cryptor.getStats() // { encryptedFrames, decryptedFrames, decrypti
 
 | Export | Summary |
 |---|---|
-| `KeyProvider` | Manages per-participant (`sharedKeyMode: false`) or shared 32-byte keys with HKDF-SHA256 derivation (`ratchetSalt` required) and `ratchetKey` / `ratchetSharedKey`. |
-| `FrameCryptor` | Shared C++20 encryptor/decryptor (`enabled`, `keyIndex`, `encryptFrame`, `decryptFrame`, `getStats`, `resetStats`, native handles). |
-| `EncryptedDataChannel` | Wraps a `DataChannel` for AES-256-GCM text messaging with `enabled` toggle and wire hex preview. Use separate outbound/inbound wrappers. |
-| `attachFrameCryptor` | Verifies support, attaches `FrameCryptor` to `RtpSender`, returns `{ detach() }`. Keep the handle alive until `detach()`. |
-| `attachFrameDecryptor` | Verifies support, attaches `FrameCryptor` to `RtpReceiver`, returns `{ detach() }`. Keep the handle alive until `detach()`. |
+| `KeyProvider` | Manages per-participant (`sharedKeyMode: false`) or shared keys (`>= 16` bytes) with HKDF-SHA256 derivation, pre-expanded AES-256 schedules, 2-epoch grace window, and `ratchetKey` / `ratchetSharedKey`. |
+| `FrameCryptor` | Shared C++20 encryptor/decryptor (`enabled`, `keyIndex`, `encryptFrame`, `decryptFrame`, `encryptFrameAsync`, `decryptFrameAsync`, `getStats`, `resetStats`, native v2 bridge handles). |
+| `EncryptedDataChannel` | Wraps a `DataChannel` for AES-256-GCM UTF-8 text messaging (`sendText`, `sendTextAsync`) with plaintext-downgrade protection and wire hex preview. |
+| `attachFrameCryptor` | Verifies support, strongly retains and attaches `FrameCryptor` to `RtpSender`, returns idempotent `{ detach() }`. |
+| `attachFrameDecryptor` | Verifies support, strongly retains and attaches `FrameCryptor` to `RtpReceiver`, returns idempotent `{ detach() }`. |
 | `isNativeMediaEncryptionSupported` | Returns `true` if the linked Chromium binary exposes `NitroFrameCryptorBridge` on that sender or receiver. |
 
 ## License

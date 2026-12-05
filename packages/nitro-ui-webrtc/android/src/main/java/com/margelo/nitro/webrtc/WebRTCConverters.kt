@@ -1,5 +1,6 @@
 package com.margelo.nitro.webrtc
 
+import org.webrtc.AudioTrack as NativeAudioTrack
 import org.webrtc.CryptoOptions
 import org.webrtc.DataChannel as NativeDataChannel
 import org.webrtc.IceCandidate as NativeIceCandidate
@@ -10,10 +11,20 @@ import org.webrtc.RTCStatsReport as NativeRTCStatsReport
 import org.webrtc.RtpParameters
 import org.webrtc.RtpTransceiver as NativeRtpTransceiver
 import org.webrtc.SessionDescription as NativeSessionDescription
-import org.webrtc.AudioTrack as NativeAudioTrack
 import org.webrtc.VideoTrack as NativeVideoTrack
+import java.lang.reflect.Field
 
 internal object WebRTCConverters {
+  private val scalabilityModeField: Field? by lazy {
+    try {
+      RtpParameters.Encoding::class.java.getField("scalabilityMode")
+    } catch (_: NoSuchFieldException) {
+      null
+    }
+  }
+
+  private val temporalLayerRegex = Regex("T(\\d+)")
+
   fun toNativeConfiguration(config: RTCConfiguration): NativePeerConnection.RTCConfiguration {
     val servers = config.iceServers?.map { server ->
       val builder = NativePeerConnection.IceServer.builder(server.urls.toList())
@@ -62,6 +73,9 @@ internal object WebRTCConverters {
 
       if (config.requireFrameEncryption == true) {
         cryptoOptions = CryptoOptions.builder()
+          .setEnableGcmCryptoSuites(true)
+          .setEnableAes128Sha1_32CryptoCipher(false)
+          .setEnableEncryptedRtpHeaderExtensions(false)
           .setRequireFrameEncryption(true)
           .createCryptoOptions()
       }
@@ -204,22 +218,30 @@ internal object WebRTCConverters {
   }
 
   fun getScalabilityMode(enc: RtpParameters.Encoding): String? {
-    return try {
-      enc.javaClass.getField("scalabilityMode").get(enc) as? String
-    } catch (_: NoSuchFieldException) {
-      enc.numTemporalLayers?.let { "L1T$it" }
+    val field = scalabilityModeField
+    if (field != null) {
+      return try {
+        field.get(enc) as? String
+      } catch (_: Throwable) {
+        enc.numTemporalLayers?.let { "L1T$it" }
+      }
     }
+    return enc.numTemporalLayers?.let { "L1T$it" }
   }
 
   fun setScalabilityMode(enc: RtpParameters.Encoding, mode: String) {
-    try {
-      enc.javaClass.getField("scalabilityMode").set(enc, mode)
-    } catch (_: NoSuchFieldException) {
-      // Upstream Android RtpParameters.Encoding exposes numTemporalLayers instead of scalabilityMode.
-      val temporal = Regex("T(\\d+)").find(mode)?.groupValues?.getOrNull(1)?.toIntOrNull()
-      if (temporal != null) {
-        enc.numTemporalLayers = temporal
+    val field = scalabilityModeField
+    if (field != null) {
+      try {
+        field.set(enc, mode)
+        return
+      } catch (_: Throwable) {
       }
+    }
+    // Upstream Android RtpParameters.Encoding exposes numTemporalLayers when scalabilityMode is absent.
+    val temporal = temporalLayerRegex.find(mode)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    if (temporal != null) {
+      enc.numTemporalLayers = temporal
     }
   }
 

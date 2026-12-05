@@ -9,16 +9,23 @@ final class HybridDataChannel: HybridDataChannelSpec {
   let nativeChannel: RTCDataChannel
   private var delegateProxy: DataChannelDelegateProxy?
 
+  private let cachedId: Double
+  private let cachedLabel: String
+  private let cachedSubprotocol: String
+  private let cachedOrdered: Bool
+
   private let lock = NSLock()
   private var isClosed = false
   private var _readyState: DataChannelState
+  private var _bufferedAmount: UInt64
   private var _bufferedAmountLowThreshold: UInt64 = 0
-  private var _previousBufferedAmount: UInt64 = 0
+  private var _previousBufferedAmount: UInt64
   private var _hasEverAttachedTextListener = false
   private var _hasEverAttachedBinaryListener = false
   private var _pendingTextMessages: [String] = []
   private var _pendingBinaryMessages: [ArrayBuffer] = []
-  private var _pendingBytes = 0
+  private var _pendingTextBytes = 0
+  private var _pendingBinaryBytes = 0
 
   private var nextListenerId: UInt64 = 1
   private var textListeners: [UInt64: any Callback<(String), Void>] = [:]
@@ -28,6 +35,13 @@ final class HybridDataChannel: HybridDataChannelSpec {
 
   init(nativeChannel: RTCDataChannel) throws {
     self.nativeChannel = nativeChannel
+    self.cachedId = Double(nativeChannel.channelId)
+    self.cachedLabel = nativeChannel.label
+    self.cachedSubprotocol = nativeChannel.`protocol`
+    self.cachedOrdered = nativeChannel.isOrdered
+    let initialBuffered = nativeChannel.bufferedAmount
+    self._bufferedAmount = initialBuffered
+    self._previousBufferedAmount = initialBuffered
     self._readyState = WebRTCConverters.toDataChannelState(nativeChannel.readyState)
     try super.init()
     let proxy = DataChannelDelegateProxy(owner: self)
@@ -49,23 +63,26 @@ final class HybridDataChannel: HybridDataChannelSpec {
   }
 
   var memorySize: Int {
-    return 1024 + _pendingBytes
+    lock.lock()
+    let pending = _pendingTextBytes + _pendingBinaryBytes
+    lock.unlock()
+    return 1024 + pending
   }
 
   var id: Double {
-    return Double(nativeChannel.channelId)
+    return cachedId
   }
 
   var label: String {
-    return nativeChannel.label
+    return cachedLabel
   }
 
   var subprotocol: String {
-    return nativeChannel.`protocol`
+    return cachedSubprotocol
   }
 
   var ordered: Bool {
-    return nativeChannel.isOrdered
+    return cachedOrdered
   }
 
   var readyState: DataChannelState {
@@ -75,7 +92,9 @@ final class HybridDataChannel: HybridDataChannelSpec {
   }
 
   var bufferedAmount: Double {
-    return Double(nativeChannel.bufferedAmount)
+    lock.lock()
+    defer { lock.unlock() }
+    return Double(_bufferedAmount)
   }
 
   var bufferedAmountLowThreshold: Double {
@@ -96,14 +115,30 @@ final class HybridDataChannel: HybridDataChannelSpec {
       throw RuntimeError("Failed to encode DataChannel text as UTF-8.")
     }
     let buffer = RTCDataBuffer(data: data, isBinary: false)
-    return nativeChannel.sendData(buffer)
+    let sent = nativeChannel.sendData(buffer)
+    if sent {
+      let current = nativeChannel.bufferedAmount
+      lock.lock()
+      _bufferedAmount = current
+      _previousBufferedAmount = current
+      lock.unlock()
+    }
+    return sent
   }
 
   func sendBinary(data: ArrayBuffer) throws -> Bool {
-    // Zero-Base64 direct binary handoff from Nitro ArrayBuffer -> Chromium SCTP buffer.
-    let rawData = data.toData(copyIfNeeded: true)
+    // Zero-copy view handoff — RTCDataBuffer synchronously copies into Chromium SCTP storage.
+    let rawData = data.toData(copyIfNeeded: false)
     let buffer = RTCDataBuffer(data: rawData, isBinary: true)
-    return nativeChannel.sendData(buffer)
+    let sent = nativeChannel.sendData(buffer)
+    if sent {
+      let current = nativeChannel.bufferedAmount
+      lock.lock()
+      _bufferedAmount = current
+      _previousBufferedAmount = current
+      lock.unlock()
+    }
+    return sent
   }
 
   func addOnTextMessageListener(listener: any Callback<(String), Void>) throws -> ListenerSubscription {
@@ -115,6 +150,7 @@ final class HybridDataChannel: HybridDataChannelSpec {
     _hasEverAttachedTextListener = true
     buffered = _pendingTextMessages
     _pendingTextMessages.removeAll()
+    _pendingTextBytes = 0
     lock.unlock()
 
     for text in buffered {
@@ -138,7 +174,7 @@ final class HybridDataChannel: HybridDataChannelSpec {
     _hasEverAttachedBinaryListener = true
     buffered = _pendingBinaryMessages
     _pendingBinaryMessages.removeAll()
-    _pendingBytes = 0
+    _pendingBinaryBytes = 0
     lock.unlock()
 
     for data in buffered {
@@ -189,9 +225,11 @@ final class HybridDataChannel: HybridDataChannelSpec {
     shouldDecrement = !isClosed
     isClosed = true
     _readyState = .closed
+    _bufferedAmount = 0
     _pendingTextMessages.removeAll()
     _pendingBinaryMessages.removeAll()
-    _pendingBytes = 0
+    _pendingTextBytes = 0
+    _pendingBinaryBytes = 0
     textListeners.removeAll()
     binaryListeners.removeAll()
     stateListeners.removeAll()
@@ -208,6 +246,10 @@ final class HybridDataChannel: HybridDataChannelSpec {
   func handleStateChange(_ state: RTCDataChannelState) {
     let mapped = WebRTCConverters.toDataChannelState(state)
     lock.lock()
+    if isClosed {
+      lock.unlock()
+      return
+    }
     _readyState = mapped
     let listeners = Array(stateListeners.values)
     lock.unlock()
@@ -218,39 +260,115 @@ final class HybridDataChannel: HybridDataChannelSpec {
   }
 
   func handleMessage(_ buffer: RTCDataBuffer) {
+    let byteCount = buffer.data.count
     if buffer.isBinary {
+      let activeListeners: [any Callback<(ArrayBuffer), Void>]
+      let shouldBuffer: Bool
+      lock.lock()
+      if isClosed {
+        lock.unlock()
+        return
+      }
+      if binaryListeners.isEmpty {
+        if _hasEverAttachedBinaryListener {
+          lock.unlock()
+          return
+        }
+        if _pendingBinaryMessages.count >= Self.maxBufferedMessages ||
+          (_pendingTextBytes + _pendingBinaryBytes + byteCount) > Self.maxBufferedBytes {
+          lock.unlock()
+          return
+        }
+        activeListeners = []
+        shouldBuffer = true
+      } else {
+        activeListeners = Array(binaryListeners.values)
+        shouldBuffer = false
+      }
+      lock.unlock()
+
       guard let arrayBuffer = try? ArrayBuffer.copy(data: buffer.data) else {
         return
       }
-      lock.lock()
-      let listeners = Array(binaryListeners.values)
-      if listeners.isEmpty && !_hasEverAttachedBinaryListener {
-        let byteCount = buffer.data.count
-        if _pendingBinaryMessages.count < Self.maxBufferedMessages &&
-          (_pendingBytes + byteCount) <= Self.maxBufferedBytes {
-          _pendingBinaryMessages.append(arrayBuffer)
-          _pendingBytes += byteCount
+
+      if shouldBuffer {
+        lock.lock()
+        if isClosed {
+          lock.unlock()
+          return
         }
+        if binaryListeners.isEmpty && !_hasEverAttachedBinaryListener {
+          if _pendingBinaryMessages.count < Self.maxBufferedMessages &&
+            (_pendingTextBytes + _pendingBinaryBytes + byteCount) <= Self.maxBufferedBytes {
+            _pendingBinaryMessages.append(arrayBuffer)
+            _pendingBinaryBytes += byteCount
+          }
+          lock.unlock()
+          return
+        }
+        let lateListeners = Array(binaryListeners.values)
         lock.unlock()
+        for listener in lateListeners {
+          listener.callAndForget(arrayBuffer)
+        }
         return
       }
-      lock.unlock()
-      for listener in listeners {
+
+      for listener in activeListeners {
         listener.callAndForget(arrayBuffer)
       }
     } else {
-      let text = String(data: buffer.data, encoding: .utf8) ?? ""
+      let activeListeners: [any Callback<(String), Void>]
+      let shouldBuffer: Bool
       lock.lock()
-      let listeners = Array(textListeners.values)
-      if listeners.isEmpty && !_hasEverAttachedTextListener {
-        if _pendingTextMessages.count < Self.maxBufferedMessages {
-          _pendingTextMessages.append(text)
-        }
+      if isClosed {
         lock.unlock()
         return
       }
+      if textListeners.isEmpty {
+        if _hasEverAttachedTextListener {
+          lock.unlock()
+          return
+        }
+        if _pendingTextMessages.count >= Self.maxBufferedMessages ||
+          (_pendingTextBytes + _pendingBinaryBytes + byteCount) > Self.maxBufferedBytes {
+          lock.unlock()
+          return
+        }
+        activeListeners = []
+        shouldBuffer = true
+      } else {
+        activeListeners = Array(textListeners.values)
+        shouldBuffer = false
+      }
       lock.unlock()
-      for listener in listeners {
+
+      let text = String(data: buffer.data, encoding: .utf8) ?? ""
+
+      if shouldBuffer {
+        lock.lock()
+        if isClosed {
+          lock.unlock()
+          return
+        }
+        if textListeners.isEmpty && !_hasEverAttachedTextListener {
+          if _pendingTextMessages.count < Self.maxBufferedMessages &&
+            (_pendingTextBytes + _pendingBinaryBytes + byteCount) <= Self.maxBufferedBytes {
+            _pendingTextMessages.append(text)
+            _pendingTextBytes += byteCount
+          }
+          lock.unlock()
+          return
+        }
+        let lateListeners = Array(textListeners.values)
+        lock.unlock()
+        for listener in lateListeners {
+          listener.callAndForget(text)
+        }
+        return
+      }
+
+      for listener in activeListeners {
         listener.callAndForget(text)
       }
     }
@@ -259,6 +377,11 @@ final class HybridDataChannel: HybridDataChannelSpec {
   func handleBufferedAmountChange(_ amount: UInt64) {
     let listeners: [any Callback<(), Void>]
     lock.lock()
+    if isClosed {
+      lock.unlock()
+      return
+    }
+    _bufferedAmount = amount
     let crossedDown = _previousBufferedAmount > _bufferedAmountLowThreshold &&
       amount <= _bufferedAmountLowThreshold
     _previousBufferedAmount = amount

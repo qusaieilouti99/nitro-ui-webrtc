@@ -7,6 +7,7 @@
 internal import NitroModules
 internal import CxxStdlib
 internal import NitroWebRTCAppleCxx
+internal import NitroModulesAppleCxx
 
 /**
  * A class implementation that bridges HybridMediaDevicesSpec over to C++.
@@ -165,6 +166,18 @@ public final class HybridMediaDevicesSpec_cxx {
     do {
       let value = try HybridMediaDevices.getUserMedia(constraints: constraints)
       __outResult.initializeMemory(as: margelo.nitro.webrtc.swift_bridge.Promise___NitroWebRTC__UserMediaResult.self, repeating: value.toCpp(), count: 1)
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
+
+  public class func getVideoTrack(trackId: String, __onResult: UnsafeRawPointer) -> bridge.Result_void {
+    do {
+      let value = try HybridMediaDevices.getVideoTrack(trackId: trackId)
+      withUnsafePointer(to: value.map { $0.getCxxWrapper() }) { pointer in
+        margelo.nitro.SwiftResultConsumer.consume(__onResult, UnsafeRawPointer(pointer))
+      }
       return bridge.Result_void.withValue()
     } catch {
       return bridge.Result_void.withError(error.toCpp())

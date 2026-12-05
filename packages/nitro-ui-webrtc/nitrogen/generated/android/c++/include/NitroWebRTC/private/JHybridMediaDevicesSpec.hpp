@@ -19,9 +19,16 @@
 #include <NitroModules/JSIConverter+JTypedPromise.hpp>
 #include <NitroWebRTC/private/JMediaPermissions.hpp>
 #include <NitroWebRTC/private/JUserMediaResult.hpp>
+#include <NitroWebRTC/private/JHybridVideoTrackSpecJavaPart.hpp>
+#include <NitroModules/JNIConverter+HybridObject.hpp>
+#include <NitroModules/JSIConverter+JHybridObject.hpp>
+#include <NitroModules/JNIConverter+Optional.hpp>
+#include <NitroModules/JSIConverter+JOptional.hpp>
 #include <NitroModules/JNIConverter+Primitives.hpp>
 #include <NitroModules/JSIConverter+JNIPrimitives.hpp>
 #include <NitroWebRTC/private/JUserMediaConstraints.hpp>
+#include <NitroModules/JNIConverter+String.hpp>
+#include <NitroModules/JSIConverter+JString.hpp>
 #include <NitroWebRTC/private/JHybridMediaDevicesSpec.hpp>
 
 namespace margelo::nitro::webrtc {
@@ -80,6 +87,7 @@ namespace margelo::nitro::webrtc {
     static jni::local_ref<JTypedPromise<jni::local_ref<JMediaPermissions>>> checkPermissions();
     static jni::local_ref<JTypedPromise<jni::local_ref<JMediaPermissions>>> requestPermissions(jboolean camera, jboolean microphone);
     static jni::local_ref<JTypedPromise<jni::local_ref<JUserMediaResult>>> getUserMedia(const jni::local_ref<JUserMediaConstraints>& constraints);
+    static jni::local_ref<JOptional<JHybridVideoTrackSpecJavaPart>> getVideoTrack(const jni::local_ref<jni::JString>& trackId);
 
   protected:
     const std::shared_ptr<const HybridClass>& getHybridClass() override {

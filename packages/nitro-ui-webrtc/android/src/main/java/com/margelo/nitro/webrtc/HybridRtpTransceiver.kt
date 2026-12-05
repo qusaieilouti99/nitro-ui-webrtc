@@ -4,11 +4,15 @@ import org.webrtc.MediaStreamTrack as NativeMediaStreamTrack
 import org.webrtc.PeerConnection as NativePeerConnection
 import org.webrtc.RtpCapabilities
 import org.webrtc.RtpTransceiver as NativeRtpTransceiver
+import java.lang.ref.WeakReference
 
 class HybridRtpTransceiver(
   internal val nativeTransceiver: NativeRtpTransceiver,
-  private val peerConnection: NativePeerConnection?,
+  peerConnection: NativePeerConnection?,
 ) : HybridRtpTransceiverSpec() {
+  private val peerConnectionRef: WeakReference<NativePeerConnection>? =
+    peerConnection?.let { WeakReference(it) }
+
   override val mid: String?
     get() = nativeTransceiver.mid?.takeIf { it.isNotEmpty() }
 
@@ -25,10 +29,10 @@ class HybridRtpTransceiver(
     get() = nativeTransceiver.currentDirection?.let { WebRTCConverters.toTransceiverDirection(it) }
 
   override val sender: HybridRtpSenderSpec
-    get() = HybridRtpSender(nativeTransceiver.sender, peerConnection)
+    get() = HybridRtpSender(nativeTransceiver.sender, peerConnectionRef?.get())
 
   override val receiver: HybridRtpReceiverSpec
-    get() = HybridRtpReceiver(nativeTransceiver.receiver, peerConnection)
+    get() = HybridRtpReceiver(nativeTransceiver.receiver, peerConnectionRef?.get())
 
   override fun setCodecPreferences(codecs: Array<RtpCodecCapability>) {
     val available = WebRTCEngine.factory.getRtpSenderCapabilities(nativeTransceiver.mediaType).codecs

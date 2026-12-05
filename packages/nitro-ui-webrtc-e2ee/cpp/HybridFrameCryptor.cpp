@@ -1,86 +1,235 @@
 #include <NitroWebRTCE2EE/HybridFrameCryptor.hpp>
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstring>
+#include <limits>
+#include <mutex>
+#include <random>
 #include <stdexcept>
+#include <unordered_map>
 #include <vector>
+
+#if defined(__APPLE__) || defined(__ANDROID__)
+#include <stdlib.h>
+#elif defined(__linux__)
+#include <sys/random.h>
+#endif
 
 namespace margelo::nitro::webrtce2ee {
 
 namespace {
 
 constexpr int kMediaTypeVideo = 1;
+constexpr int kMediaTypeData = 2;
 constexpr uint8_t kEncryptedNalMarker = 0xEE;
+constexpr uint64_t kMaxSafeCounter = (1ULL << 53) - 1ULL;
+constexpr size_t kReplayWindowBits = 128;
+constexpr size_t kMaxReplayWindows = 64;
+constexpr uint32_t kRatchetFailureBurstLimit = 4;
+constexpr int64_t kRatchetCooldownMs = 1000;
 
-bool isAnnexB(const uint8_t* data, size_t size) {
-  if (size >= 4 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x00 && data[3] == 0x01) {
+int64_t steadyNowMs() noexcept {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+// Generates a non-zero 20-bit cryptographically random session prefix (bits 32..51),
+// leaving 2^32 (~4.29 billion) sequential frames per session while keeping the full
+// 52-bit counter strictly within JS safe integer range (< 2^53).
+uint64_t generateInitialSessionCounter() noexcept {
+  uint32_t randVal = 0;
+  bool ok = false;
+#if defined(__APPLE__) || defined(__ANDROID__)
+  ::arc4random_buf(&randVal, sizeof(randVal));
+  ok = true;
+#elif defined(__linux__)
+  const ssize_t n = ::getrandom(&randVal, sizeof(randVal), 0);
+  ok = (n == static_cast<ssize_t>(sizeof(randVal)));
+#endif
+  if (!ok) {
+    try {
+      std::random_device rd;
+      randVal = rd();
+    } catch (...) {
+      randVal = static_cast<uint32_t>(steadyNowMs() ^ reinterpret_cast<uintptr_t>(&randVal));
+    }
+  }
+  uint64_t prefix = static_cast<uint64_t>(randVal & 0xFFFFFu);
+  if (prefix == 0) {
+    prefix = 1;
+  }
+  return prefix << 32;
+}
+
+bool readStartCode(const uint8_t* data, size_t size, size_t pos, size_t& outLen) noexcept {
+  if (pos + 4 <= size && data[pos] == 0x00 && data[pos + 1] == 0x00 &&
+      data[pos + 2] == 0x00 && data[pos + 3] == 0x01) {
+    outLen = 4;
     return true;
   }
-  if (size >= 3 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x01) {
+  if (pos + 3 <= size && data[pos] == 0x00 && data[pos + 1] == 0x00 && data[pos + 2] == 0x01) {
+    outLen = 3;
     return true;
   }
   return false;
 }
 
-// Extracts leading H.264 non-VCL parameter-set NAL units (SPS=7, PPS=8, SEI=6, AUD=9) so
-// Chromium's H264SpsPpsTracker caches codec parameters on Frame #1 before decrypting.
-// Contains zero pixel data; the entire original frame is still authenticated & encrypted in SFrame.
-size_t leadingParameterSetsLength(const uint8_t* data, size_t size) {
+bool isAnnexB(const uint8_t* data, size_t size) noexcept {
+  size_t scLen = 0;
+  return readStartCode(data, size, 0, scLen);
+}
+
+size_t findNextStartCode(const uint8_t* data, size_t size, size_t from) noexcept {
+  for (size_t i = from; i + 3 <= size; ++i) {
+    if (data[i] == 0x00 && data[i + 1] == 0x00) {
+      if (data[i + 2] == 0x01 || (i + 3 < size && data[i + 2] == 0x00 && data[i + 3] == 0x01)) {
+        return i;
+      }
+    }
+  }
+  return size;
+}
+
+bool looksLikeHevcNal(const uint8_t* data, size_t size, size_t nalPos) noexcept {
+  if (nalPos + 2 > size) return false;
+  const uint8_t b0 = data[nalPos];
+  const uint8_t b1 = data[nalPos + 1];
+  if ((b0 & 0x80) != 0) return false;
+  const uint8_t hevcType = static_cast<uint8_t>((b0 >> 1) & 0x3F);
+  // HEVC VPS (32 -> 0x40), SPS (33 -> 0x42), PPS (34 -> 0x44) with layer_id=0, tid>=1 (b1 in 0x01..0x07).
+  if ((hevcType == 32 || hevcType == 33 || hevcType == 34) && (b0 & 0x01) == 0 &&
+      (b1 & 0xF8) == 0 && (b1 & 0x07) >= 1) {
+    return true;
+  }
+  return false;
+}
+
+// Distinguishes genuine H.264 Annex-B frames from H.265/HEVC or non-Annex-B codecs (VP8/VP9/AV1).
+bool isH264AnnexB(const uint8_t* data, size_t size) noexcept {
+  size_t scLen = 0;
+  if (!readStartCode(data, size, 0, scLen)) {
+    return false;
+  }
+  size_t pos = 0;
+  bool sawAnyValidH264Nal = false;
+  while (pos < size) {
+    if (!readStartCode(data, size, pos, scLen)) {
+      break;
+    }
+    const size_t nalPos = pos + scLen;
+    if (nalPos >= size) {
+      return false;
+    }
+    const uint8_t nal0 = data[nalPos];
+    if ((nal0 & 0x80) != 0) {
+      return false; // forbidden_zero_bit must be 0 in H.264
+    }
+    if (looksLikeHevcNal(data, size, nalPos)) {
+      return false;
+    }
+    const uint8_t nalType = nal0 & 0x1F;
+    // WebRTC H.264 frames use NAL types 1 (non-IDR), 5 (IDR), 6 (SEI), 7 (SPS), 8 (PPS), 9 (AUD).
+    if (nalType != 1 && nalType != 5 && nalType != 6 && nalType != 7 && nalType != 8 && nalType != 9) {
+      return false;
+    }
+    if ((nalType == 7 || nalType == 8) && (nal0 & 0x60) == 0) {
+      return false; // H.264 SPS/PPS always have nal_ref_idc != 0
+    }
+    sawAnyValidH264Nal = true;
+    if (nalType == 1 || nalType == 5) {
+      return true;
+    }
+    pos = findNextStartCode(data, size, nalPos + 1);
+  }
+  return sawAnyValidH264Nal;
+}
+
+// Extracts ONLY leading H.264 SPS (NAL 7) and PPS (NAL 8) parameter sets so Chromium's
+// H264SpsPpsTracker initializes on Frame #1. SEI (NAL 6) and AUD (NAL 9) are NEVER left
+// in the clear.
+size_t leadingH264SpsPpsLength(const uint8_t* data, size_t size) noexcept {
   size_t pos = 0;
   size_t paramEnd = 0;
-  while (pos + 4 < size) {
-    size_t startCodeLen = 0;
-    if (data[pos] == 0x00 && data[pos + 1] == 0x00 && data[pos + 2] == 0x00 && data[pos + 3] == 0x01) {
-      startCodeLen = 4;
-    } else if (data[pos] == 0x00 && data[pos + 1] == 0x00 && data[pos + 2] == 0x01) {
-      startCodeLen = 3;
-    } else {
+  while (pos < size) {
+    size_t scLen = 0;
+    if (!readStartCode(data, size, pos, scLen)) {
       break;
     }
-    const size_t nalPos = pos + startCodeLen;
+    const size_t nalPos = pos + scLen;
     if (nalPos >= size) break;
-    const uint8_t nalType = data[nalPos] & 0x1F;
-    if (nalType != 6 && nalType != 7 && nalType != 8 && nalType != 9) {
+    const uint8_t nal0 = data[nalPos];
+    if ((nal0 & 0x80) != 0) break;
+    const uint8_t nalType = nal0 & 0x1F;
+    if ((nalType != 7 && nalType != 8) || (nal0 & 0x60) == 0) {
       break;
     }
-    // Advance to next start code
-    size_t next = nalPos + 1;
-    while (next + 3 < size) {
-      if (data[next] == 0x00 && data[next + 1] == 0x00 &&
-          (data[next + 2] == 0x01 || (data[next + 2] == 0x00 && data[next + 3] == 0x01))) {
-        break;
-      }
-      ++next;
-    }
-    if (next + 3 >= size) {
-      // Frame only has parameter sets
-      paramEnd = size;
-      break;
-    }
+    const size_t next = findNextStartCode(data, size, nalPos + 1);
     paramEnd = next;
     pos = next;
   }
   return paramEnd;
 }
 
-// Finds our encrypted Annex-B NAL marker `[00 00 (00) 01 <65|41> 0xEE]` anywhere after
-// optional leading SPS/PPS NAL units, returning the byte offset of the RBSP payload (or 0 if absent).
-size_t findEncryptedNalPayloadOffset(const uint8_t* data, size_t size) {
-  for (size_t i = 0; i + 5 < size; ++i) {
-    if (data[i] == 0x00 && data[i + 1] == 0x00) {
-      if (data[i + 2] == 0x00 && data[i + 3] == 0x01 && i + 6 <= size) {
-        const uint8_t nalType = data[i + 4] & 0x1F;
-        if ((nalType == 1 || nalType == 5) && data[i + 5] == kEncryptedNalMarker) {
-          return i + 6;
-        }
-      } else if (data[i + 2] == 0x01 && i + 5 <= size) {
-        const uint8_t nalType = data[i + 3] & 0x1F;
-        if ((nalType == 1 || nalType == 5) && data[i + 4] == kEncryptedNalMarker) {
-          return i + 5;
-        }
-      }
+// Scans Annex-B NAL units to determine whether this H.264 frame contains an IDR slice (NAL 5).
+bool frameHasH264Idr(const uint8_t* data, size_t size) noexcept {
+  size_t pos = 0;
+  while (pos < size) {
+    size_t scLen = 0;
+    if (!readStartCode(data, size, pos, scLen)) {
+      break;
     }
+    const size_t nalPos = pos + scLen;
+    if (nalPos >= size) break;
+    const uint8_t nal0 = data[nalPos];
+    if ((nal0 & 0x80) == 0 && (nal0 & 0x1F) == 5) {
+      return true;
+    }
+    pos = findNextStartCode(data, size, nalPos + 1);
   }
-  return 0;
+  return false;
+}
+
+struct EncryptedNalLocation {
+  bool found = false;
+  size_t prefixLen = 0;
+  size_t payloadOffset = 0;
+};
+
+// NAL-boundary-aware search for our encrypted H.264 NAL `[00 00 (00) 01 <65|41> 0xEE]`
+// preceded only by optional leading SPS/PPS (NAL 7/8) parameter sets.
+EncryptedNalLocation findEncryptedH264Nal(const uint8_t* data, size_t size) noexcept {
+  if (!isAnnexB(data, size)) {
+    return {};
+  }
+  size_t pos = 0;
+  while (pos < size) {
+    size_t scLen = 0;
+    if (!readStartCode(data, size, pos, scLen)) {
+      break;
+    }
+    const size_t nalPos = pos + scLen;
+    if (nalPos >= size) {
+      break;
+    }
+    const uint8_t nal0 = data[nalPos];
+    if ((nal0 & 0x80) != 0) {
+      break;
+    }
+    const uint8_t nalType = nal0 & 0x1F;
+    if ((nalType == 1 || nalType == 5) && nalPos + 1 < size &&
+        data[nalPos + 1] == kEncryptedNalMarker) {
+      return EncryptedNalLocation{true, pos, nalPos + 2};
+    }
+    if ((nalType != 7 && nalType != 8) || (nal0 & 0x60) == 0) {
+      break;
+    }
+    pos = findNextStartCode(data, size, nalPos + 1);
+  }
+  return {};
 }
 
 // ITU-T H.264 Annex-B RBSP emulation prevention: guarantees no 00 00 00 or 00 00 01 start code
@@ -99,7 +248,6 @@ std::vector<uint8_t> rbspEscape(const uint8_t* data, size_t size) {
     zeros = (b == 0x00) ? (zeros + 1) : 0;
   }
   if (zeros >= 2) {
-    // Trailing emulation prevention byte so trailing 00 00 never forms a start code.
     out.push_back(0x03);
   }
   return out;
@@ -121,6 +269,503 @@ std::vector<uint8_t> rbspUnescape(const uint8_t* data, size_t size) {
   return out;
 }
 
+// Binds mediaType, any cleartext H.264 SPS/PPS prefix, and optional Chromium additional_data
+// into AES-256-GCM AAD so prefix injection or audio<->video cross-media substitution fails auth.
+std::vector<uint8_t> buildMediaExtraAad(
+    int mediaType,
+    std::span<const uint8_t> cleartextPrefix,
+    std::span<const uint8_t> chromiumAad) {
+  std::vector<uint8_t> extra;
+  extra.reserve(3 + cleartextPrefix.size() + chromiumAad.size());
+  extra.push_back(0x4E); // 'N'
+  extra.push_back(0x57); // 'W'
+  extra.push_back(static_cast<uint8_t>(mediaType & 0xFF));
+  if (!cleartextPrefix.empty()) {
+    extra.insert(extra.end(), cleartextPrefix.begin(), cleartextPrefix.end());
+  }
+  if (!chromiumAad.empty()) {
+    extra.insert(extra.end(), chromiumAad.begin(), chromiumAad.end());
+  }
+  return extra;
+}
+
+struct ReplayKey {
+  uint64_t generation;
+  uint32_t keyId;
+  uint8_t mediaType;
+
+  bool operator==(const ReplayKey& o) const noexcept = default;
+};
+
+struct ReplayKeyHash {
+  size_t operator()(const ReplayKey& k) const noexcept {
+    size_t h = std::hash<uint64_t>{}(k.generation);
+    h ^= std::hash<uint32_t>{}(k.keyId) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    h ^= static_cast<size_t>(k.mediaType) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    return h;
+  }
+};
+
+struct ReplayWindow {
+  bool initialized = false;
+  uint64_t maxCounter = 0;
+  uint64_t bitmapLo = 0; // bit d = (maxCounter - d) seen, for 0 <= d < 64
+  uint64_t bitmapHi = 0; // bit (d-64) = (maxCounter - d) seen, for 64 <= d < 128
+
+  bool isReplay(uint64_t counter) const noexcept {
+    if (!initialized) {
+      return false;
+    }
+    if (counter > maxCounter) {
+      return false;
+    }
+    const uint64_t diff = maxCounter - counter;
+    if (diff >= kReplayWindowBits) {
+      return true;
+    }
+    if (diff < 64) {
+      return ((bitmapLo >> diff) & 1ULL) != 0;
+    }
+    return ((bitmapHi >> (diff - 64)) & 1ULL) != 0;
+  }
+
+  // Returns false if `counter` was already seen or too old; otherwise marks it seen and returns true.
+  bool accept(uint64_t counter) noexcept {
+    if (!initialized) {
+      initialized = true;
+      maxCounter = counter;
+      bitmapLo = 1ULL;
+      bitmapHi = 0ULL;
+      return true;
+    }
+    if (counter > maxCounter) {
+      const uint64_t shift = counter - maxCounter;
+      if (shift >= kReplayWindowBits) {
+        bitmapLo = 1ULL;
+        bitmapHi = 0ULL;
+      } else if (shift >= 64) {
+        bitmapHi = bitmapLo << (shift - 64);
+        bitmapLo = 1ULL;
+      } else {
+        bitmapHi = (bitmapHi << shift) | (bitmapLo >> (64 - shift));
+        bitmapLo = (bitmapLo << shift) | 1ULL;
+      }
+      maxCounter = counter;
+      return true;
+    }
+    const uint64_t diff = maxCounter - counter;
+    if (diff >= kReplayWindowBits) {
+      return false;
+    }
+    if (diff < 64) {
+      const uint64_t bit = 1ULL << diff;
+      if ((bitmapLo & bit) != 0) return false;
+      bitmapLo |= bit;
+      return true;
+    }
+    const uint64_t bit = 1ULL << (diff - 64);
+    if ((bitmapHi & bit) != 0) return false;
+    bitmapHi |= bit;
+    return true;
+  }
+};
+
+uint32_t validateKeyIndex(double keyIndex) {
+  if (!std::isfinite(keyIndex) || keyIndex < 0.0 || keyIndex > 255.0 ||
+      std::floor(keyIndex) != keyIndex) {
+    throw std::invalid_argument("keyIndex must be an integer between 0 and 255.");
+  }
+  return static_cast<uint32_t>(keyIndex);
+}
+
+uint64_t validateRequestedCounter(double frameCounter) {
+  if (!std::isfinite(frameCounter) || frameCounter < 0.0 ||
+      frameCounter >= static_cast<double>(1ULL << 53)) {
+    throw std::invalid_argument("frameCounter must be a finite number in [0, 2^53).");
+  }
+  return static_cast<uint64_t>(frameCounter);
+}
+
+} // namespace
+
+// Heap-allocated ref-counted core shared by HybridFrameCryptor AND Chromium's native
+// NitroBridgeFrame{En,De}cryptor. Holding `bridge` inside `CryptorCore` guarantees that
+// both `bridge` and `context` remain valid even if the JS FrameCryptor wrapper is GC'd
+// while Chromium's media worker is still active.
+struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCore> {
+  const std::string participantId;
+  std::shared_ptr<HybridKeyProvider> keyProvider;
+  std::atomic<bool> enabled{true};
+  std::atomic<uint32_t> keyIndex{0};
+  std::atomic<uint64_t> lastIssuedCounter{generateInitialSessionCounter()};
+  std::atomic<uint64_t> encryptedFrames{0};
+  std::atomic<uint64_t> decryptedFrames{0};
+  std::atomic<uint64_t> decryptionFailures{0};
+  std::atomic<uint64_t> keyRatchets{0};
+
+  // Replay protection state
+  std::mutex replayMutex;
+  std::unordered_map<ReplayKey, ReplayWindow, ReplayKeyHash> replayWindows;
+
+  // Ratchet DoS protection state
+  std::atomic<uint32_t> consecutiveRatchetFailures{0};
+  std::atomic<int64_t> ratchetCooldownUntilMs{0};
+
+  // Native bridge external reference count (v2 retain/release)
+  std::mutex pinMutex;
+  std::shared_ptr<CryptorCore> selfPin;
+  size_t externalRefs{0};
+  NitroFrameCryptorBridge bridge{};
+
+  CryptorCore(std::string pid, std::shared_ptr<HybridKeyProvider> kp)
+      : participantId(std::move(pid)), keyProvider(std::move(kp)) {}
+
+  void retainExternal() {
+    std::lock_guard<std::mutex> lock(pinMutex);
+    if (externalRefs == 0) {
+      selfPin = shared_from_this();
+    }
+    ++externalRefs;
+  }
+
+  void releaseExternal() {
+    std::shared_ptr<CryptorCore> dropped;
+    {
+      std::lock_guard<std::mutex> lock(pinMutex);
+      if (externalRefs == 0) return;
+      --externalRefs;
+      if (externalRefs == 0) {
+        dropped = std::move(selfPin);
+      }
+    }
+    // `dropped` destructs outside `pinMutex`.
+  }
+
+  // Atomically allocates the next strictly monotonic counter (>= minRequested, < 2^53).
+  // Returns false on exhaustion (never wraps!).
+  bool allocateNextCounter(uint64_t minRequested, uint64_t& outCounter) noexcept {
+    uint64_t current = lastIssuedCounter.load(std::memory_order_relaxed);
+    while (true) {
+      if (current >= kMaxSafeCounter || minRequested > kMaxSafeCounter) {
+        return false;
+      }
+      const uint64_t next = (minRequested > current) ? minRequested : (current + 1);
+      if (next > kMaxSafeCounter) {
+        return false;
+      }
+      if (lastIssuedCounter.compare_exchange_weak(
+              current, next, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+        outCounter = next;
+        return true;
+      }
+    }
+  }
+
+  bool isReplayCandidate(uint64_t generation, uint32_t kid, uint8_t mediaType, uint64_t counter) {
+    std::lock_guard<std::mutex> lock(replayMutex);
+    auto it = replayWindows.find(ReplayKey{generation, kid, mediaType});
+    if (it == replayWindows.end()) {
+      return false;
+    }
+    return it->second.isReplay(counter);
+  }
+
+  bool acceptReplayCounter(uint64_t generation, uint32_t kid, uint8_t mediaType, uint64_t counter) {
+    std::lock_guard<std::mutex> lock(replayMutex);
+    const ReplayKey key{generation, kid, mediaType};
+    auto it = replayWindows.find(key);
+    if (it == replayWindows.end()) {
+      if (replayWindows.size() >= kMaxReplayWindows) {
+        // Evict the entry with the lowest generation to bound memory.
+        auto oldest = replayWindows.begin();
+        for (auto cur = replayWindows.begin(); cur != replayWindows.end(); ++cur) {
+          if (cur->first.generation < oldest->first.generation) {
+            oldest = cur;
+          }
+        }
+        replayWindows.erase(oldest);
+      }
+      it = replayWindows.emplace(key, ReplayWindow{}).first;
+    }
+    return it->second.accept(counter);
+  }
+
+  void clearReplayAndCooldown() {
+    {
+      std::lock_guard<std::mutex> lock(replayMutex);
+      replayWindows.clear();
+    }
+    consecutiveRatchetFailures.store(0, std::memory_order_relaxed);
+    ratchetCooldownUntilMs.store(0, std::memory_order_relaxed);
+  }
+
+  // Shared decrypt helper with epoch grace window, replay protection, and ratchet DoS guard.
+  bool decryptPacket(
+      uint8_t mediaType,
+      const crypto::SFrameHeader& header,
+      std::span<const uint8_t> packet,
+      std::span<const uint8_t> extraAad,
+      std::vector<uint8_t>& outPlaintext,
+      bool& outMissingKey) {
+    outMissingKey = false;
+    auto snapshot = keyProvider->getKeyEpochSnapshot(participantId, header.keyId);
+    if (!snapshot.current) {
+      outMissingKey = true;
+      return false;
+    }
+
+    auto tryMaterial = [&](const std::shared_ptr<const crypto::DerivedKeyMaterial>& mat) -> bool {
+      if (!mat) return false;
+      if (isReplayCandidate(mat->generation, header.keyId, mediaType, header.frameCounter)) {
+        return false;
+      }
+      if (!crypto::sframeDecrypt(*mat, header, packet, outPlaintext, extraAad)) {
+        return false;
+      }
+      if (!acceptReplayCounter(mat->generation, header.keyId, mediaType, header.frameCounter)) {
+        crypto::secureZero(outPlaintext.data(), outPlaintext.size());
+        outPlaintext.clear();
+        return false;
+      }
+      consecutiveRatchetFailures.store(0, std::memory_order_relaxed);
+      ratchetCooldownUntilMs.store(0, std::memory_order_relaxed);
+      return true;
+    };
+
+    // 1. Fast path: current epoch.
+    if (tryMaterial(snapshot.current)) {
+      return true;
+    }
+
+    // 2. Grace window: up to 2 previous epochs (in-flight video after audio ratcheted).
+    for (const auto& prev : snapshot.previous) {
+      if (tryMaterial(prev)) {
+        return true;
+      }
+    }
+
+    // 3. Forward-ratchet search (rate-limited against garbage-packet DoS).
+    const size_t maxSteps = keyProvider->ratchetWindowSize();
+    if (maxSteps == 0) {
+      return false;
+    }
+
+    const int64_t nowMs = steadyNowMs();
+    if (nowMs < ratchetCooldownUntilMs.load(std::memory_order_relaxed)) {
+      return false;
+    }
+
+    const uint64_t baseGen = snapshot.current->generation;
+    auto candidate = std::make_shared<crypto::DerivedKeyMaterial>(*snapshot.current);
+    for (size_t step = 1; step <= maxSteps; ++step) {
+      auto nextRaw = crypto::ratchetRawKey(candidate->rawKey, keyProvider->ratchetSalt());
+      auto nextMat = std::make_shared<crypto::DerivedKeyMaterial>(
+          crypto::deriveSFrameMaterial(nextRaw, keyProvider->ratchetSalt(), baseGen + step));
+      crypto::secureZero(nextRaw.data(), nextRaw.size());
+      candidate = std::move(nextMat);
+
+      if (crypto::sframeDecrypt(*candidate, header, packet, outPlaintext, extraAad)) {
+        if (!acceptReplayCounter(candidate->generation, header.keyId, mediaType, header.frameCounter)) {
+          crypto::secureZero(outPlaintext.data(), outPlaintext.size());
+          outPlaintext.clear();
+          return false;
+        }
+        if (keyProvider->commitRatchetedKey(participantId, header.keyId, baseGen, candidate)) {
+          keyRatchets.fetch_add(step, std::memory_order_relaxed);
+        }
+        consecutiveRatchetFailures.store(0, std::memory_order_relaxed);
+        ratchetCooldownUntilMs.store(0, std::memory_order_relaxed);
+        return true;
+      }
+    }
+
+    const uint32_t failures = consecutiveRatchetFailures.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (failures >= kRatchetFailureBurstLimit) {
+      ratchetCooldownUntilMs.store(nowMs + kRatchetCooldownMs, std::memory_order_relaxed);
+    }
+    return false;
+  }
+
+  int encryptRaw(
+      int mediaType,
+      const uint8_t* inData,
+      size_t inSize,
+      uint8_t* outData,
+      size_t outCapacity,
+      size_t* outWritten,
+      const uint8_t* aad,
+      size_t aadSize) {
+    if ((!inData && inSize > 0) || !outData || !outWritten) return -1;
+    if (!enabled.load(std::memory_order_relaxed)) {
+      if (inSize > outCapacity) return -2;
+      if (inSize > 0) std::memcpy(outData, inData, inSize);
+      *outWritten = inSize;
+      return 0;
+    }
+
+    const uint32_t idx = keyIndex.load(std::memory_order_relaxed);
+    auto material = keyProvider->getDerivedKey(participantId, idx);
+    if (!material) return -3;
+
+    uint64_t ctr = 0;
+    if (!allocateNextCounter(0, ctr)) {
+      return -7; // Counter space exhausted; never reuse nonce.
+    }
+
+    const std::span<const uint8_t> chromiumAad(aad, aad ? aadSize : 0);
+    const bool wrapH264 = (mediaType == kMediaTypeVideo) && isH264AnnexB(inData, inSize);
+    const size_t paramLen = wrapH264 ? leadingH264SpsPpsLength(inData, inSize) : 0;
+    const std::span<const uint8_t> cleartextPrefix(inData, paramLen);
+    const auto extraAad = buildMediaExtraAad(mediaType, cleartextPrefix, chromiumAad);
+
+    auto packet = crypto::sframeEncrypt(
+        *material,
+        idx,
+        ctr,
+        std::span<const uint8_t>(inData, inSize),
+        extraAad);
+
+    if (wrapH264) {
+      const uint8_t nalHeader = frameHasH264Idr(inData, inSize) ? 0x65 : 0x41;
+      auto escaped = rbspEscape(packet.data(), packet.size());
+      const size_t total = paramLen + 6 + escaped.size();
+      if (total > outCapacity) return -4;
+      if (paramLen > 0) {
+        std::memcpy(outData, inData, paramLen);
+      }
+      outData[paramLen + 0] = 0x00;
+      outData[paramLen + 1] = 0x00;
+      outData[paramLen + 2] = 0x00;
+      outData[paramLen + 3] = 0x01;
+      outData[paramLen + 4] = nalHeader;
+      outData[paramLen + 5] = kEncryptedNalMarker;
+      std::memcpy(outData + paramLen + 6, escaped.data(), escaped.size());
+      *outWritten = total;
+    } else {
+      if (packet.size() > outCapacity) return -4;
+      std::memcpy(outData, packet.data(), packet.size());
+      *outWritten = packet.size();
+    }
+
+    encryptedFrames.fetch_add(1, std::memory_order_relaxed);
+    return 0;
+  }
+
+  int decryptRaw(
+      int mediaType,
+      const uint8_t* inData,
+      size_t inSize,
+      uint8_t* outData,
+      size_t outCapacity,
+      size_t* outWritten,
+      const uint8_t* aad,
+      size_t aadSize) {
+    if ((!inData && inSize > 0) || !outData || !outWritten) return -1;
+    if (!enabled.load(std::memory_order_relaxed)) {
+      if (inSize > outCapacity) return -2;
+      if (inSize > 0) std::memcpy(outData, inData, inSize);
+      *outWritten = inSize;
+      return 0;
+    }
+
+    std::vector<uint8_t> unescaped;
+    std::span<const uint8_t> packet(inData, inSize);
+    std::span<const uint8_t> cleartextPrefix{};
+
+    if (mediaType == kMediaTypeVideo) {
+      const auto loc = findEncryptedH264Nal(inData, inSize);
+      if (loc.found && loc.payloadOffset < inSize) {
+        cleartextPrefix = std::span<const uint8_t>(inData, loc.prefixLen);
+        unescaped = rbspUnescape(inData + loc.payloadOffset, inSize - loc.payloadOffset);
+        packet = std::span<const uint8_t>(unescaped.data(), unescaped.size());
+      }
+    }
+
+    crypto::SFrameHeader header{};
+    if (!crypto::parseSFrameHeader(packet, header)) {
+      decryptionFailures.fetch_add(1, std::memory_order_relaxed);
+      return -3;
+    }
+
+    const std::span<const uint8_t> chromiumAad(aad, aad ? aadSize : 0);
+    const auto extraAad = buildMediaExtraAad(mediaType, cleartextPrefix, chromiumAad);
+
+    std::vector<uint8_t> outPlaintext;
+    bool missingKey = false;
+    if (!decryptPacket(
+            static_cast<uint8_t>(mediaType & 0xFF),
+            header,
+            packet,
+            extraAad,
+            outPlaintext,
+            missingKey)) {
+      decryptionFailures.fetch_add(1, std::memory_order_relaxed);
+      return missingKey ? -4 : -6;
+    }
+
+    if (outPlaintext.size() > outCapacity) {
+      return -5;
+    }
+    if (!outPlaintext.empty()) {
+      std::memcpy(outData, outPlaintext.data(), outPlaintext.size());
+    }
+    *outWritten = outPlaintext.size();
+    decryptedFrames.fetch_add(1, std::memory_order_relaxed);
+    return 0;
+  }
+
+  std::vector<uint8_t> encryptBuffer(std::span<const uint8_t> plaintext, uint64_t requestedCounter) {
+    if (!enabled.load(std::memory_order_relaxed)) {
+      return std::vector<uint8_t>(plaintext.begin(), plaintext.end());
+    }
+    const uint32_t idx = keyIndex.load(std::memory_order_relaxed);
+    auto material = keyProvider->getDerivedKey(participantId, idx);
+    if (!material) {
+      throw std::runtime_error("No E2EE key set for participant '" + participantId + "'.");
+    }
+    uint64_t ctr = 0;
+    if (!allocateNextCounter(requestedCounter, ctr)) {
+      throw std::overflow_error("FrameCryptor nonce counter exhausted; rotate key or recreate cryptor.");
+    }
+    auto packet = crypto::sframeEncrypt(*material, idx, ctr, plaintext);
+    encryptedFrames.fetch_add(1, std::memory_order_relaxed);
+    return packet;
+  }
+
+  std::vector<uint8_t> decryptBuffer(std::span<const uint8_t> packet) {
+    if (!enabled.load(std::memory_order_relaxed)) {
+      return std::vector<uint8_t>(packet.begin(), packet.end());
+    }
+    crypto::SFrameHeader header{};
+    if (!crypto::parseSFrameHeader(packet, header)) {
+      decryptionFailures.fetch_add(1, std::memory_order_relaxed);
+      throw std::runtime_error("Invalid SFrame header.");
+    }
+
+    std::vector<uint8_t> outPlaintext;
+    bool missingKey = false;
+    if (!decryptPacket(
+            static_cast<uint8_t>(kMediaTypeData),
+            header,
+            packet,
+            {},
+            outPlaintext,
+            missingKey)) {
+      decryptionFailures.fetch_add(1, std::memory_order_relaxed);
+      if (missingKey) {
+        throw std::runtime_error("No E2EE key available for SFrame keyId.");
+      }
+      throw std::runtime_error(
+          "SFrame AES-256-GCM authentication failed (tampered frame, replay, or wrong key).");
+    }
+
+    decryptedFrames.fetch_add(1, std::memory_order_relaxed);
+    return outPlaintext;
+  }
+};
+
+namespace {
+
 int bridgeEncryptThunk(
     void* context,
     int mediaType,
@@ -130,9 +775,9 @@ int bridgeEncryptThunk(
     uint8_t* outData,
     size_t outCapacity,
     size_t* outWritten) {
-  auto* self = static_cast<HybridFrameCryptor*>(context);
-  if (!self) return -1;
-  return self->encryptRawPacket(mediaType, inData, inSize, outData, outCapacity, outWritten);
+  auto* core = static_cast<HybridFrameCryptor::CryptorCore*>(context);
+  if (!core) return -1;
+  return core->encryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, nullptr, 0);
 }
 
 int bridgeDecryptThunk(
@@ -144,14 +789,63 @@ int bridgeDecryptThunk(
     uint8_t* outData,
     size_t outCapacity,
     size_t* outWritten) {
-  auto* self = static_cast<HybridFrameCryptor*>(context);
-  if (!self) return -1;
-  return self->decryptRawPacket(mediaType, inData, inSize, outData, outCapacity, outWritten);
+  auto* core = static_cast<HybridFrameCryptor::CryptorCore*>(context);
+  if (!core) return -1;
+  return core->decryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, nullptr, 0);
+}
+
+int bridgeEncryptV2Thunk(
+    void* context,
+    int mediaType,
+    uint32_t /*ssrc*/,
+    const uint8_t* aad,
+    size_t aadSize,
+    const uint8_t* inData,
+    size_t inSize,
+    uint8_t* outData,
+    size_t outCapacity,
+    size_t* outWritten) {
+  auto* core = static_cast<HybridFrameCryptor::CryptorCore*>(context);
+  if (!core) return -1;
+  return core->encryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, aad, aadSize);
+}
+
+int bridgeDecryptV2Thunk(
+    void* context,
+    int mediaType,
+    uint32_t /*ssrc*/,
+    const uint32_t* /*csrcs*/,
+    size_t /*csrcCount*/,
+    const uint8_t* aad,
+    size_t aadSize,
+    const uint8_t* inData,
+    size_t inSize,
+    uint8_t* outData,
+    size_t outCapacity,
+    size_t* outWritten) {
+  auto* core = static_cast<HybridFrameCryptor::CryptorCore*>(context);
+  if (!core) return -1;
+  return core->decryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, aad, aadSize);
+}
+
+void bridgeRetainThunk(void* context) {
+  auto* core = static_cast<HybridFrameCryptor::CryptorCore*>(context);
+  if (core) core->retainExternal();
+}
+
+void bridgeReleaseThunk(void* context) {
+  auto* core = static_cast<HybridFrameCryptor::CryptorCore*>(context);
+  if (core) core->releaseExternal();
 }
 
 size_t bridgeMaxCiphertextThunk(void* /*context*/, size_t plaintextSize) {
-  // Worst-case SFrame header (17B) + GCM tag (16B) + Annex-B NAL wrapper (6B) + RBSP expansion (up to 1.5x).
-  return plaintextSize * 2 + 128;
+  // Worst-case: cleartext SPS/PPS prefix (<= plaintextSize) + Annex-B NAL wrapper (6B) +
+  // SFrame header (13B) + GCM tag (16B) + RBSP expansion (up to 1.5x) <= 3 * plaintextSize + 128.
+  constexpr size_t kOverhead = 128;
+  if (plaintextSize > (std::numeric_limits<size_t>::max() - kOverhead) / 3) {
+    return std::numeric_limits<size_t>::max();
+  }
+  return plaintextSize * 3 + kOverhead;
 }
 
 size_t bridgeMaxPlaintextThunk(void* /*context*/, size_t ciphertextSize) {
@@ -162,42 +856,43 @@ size_t bridgeMaxPlaintextThunk(void* /*context*/, size_t ciphertextSize) {
 
 HybridFrameCryptor::HybridFrameCryptor(
     const std::string& participantId,
-    const std::shared_ptr<HybridKeyProviderSpec>& keyProvider)
-    : _participantId(participantId),
-      _keyProvider(std::dynamic_pointer_cast<HybridKeyProvider>(keyProvider)) {
-  if (!_keyProvider) {
+    const std::shared_ptr<HybridKeyProviderSpec>& keyProvider) {
+  auto kp = std::dynamic_pointer_cast<HybridKeyProvider>(keyProvider);
+  if (!kp) {
     throw std::invalid_argument("FrameCryptor requires a valid KeyProvider instance.");
   }
-  _bridge.magic = NITRO_FRAME_CRYPTOR_BRIDGE_MAGIC;
-  _bridge.version = NITRO_FRAME_CRYPTOR_BRIDGE_VERSION;
-  _bridge.context = this;
-  _bridge.encrypt = &bridgeEncryptThunk;
-  _bridge.decrypt = &bridgeDecryptThunk;
-  _bridge.maxCiphertextByteSize = &bridgeMaxCiphertextThunk;
-  _bridge.maxPlaintextByteSize = &bridgeMaxPlaintextThunk;
+  _core = std::make_shared<CryptorCore>(participantId, std::move(kp));
+  _core->bridge.magic = NITRO_FRAME_CRYPTOR_BRIDGE_MAGIC;
+  _core->bridge.version = NITRO_FRAME_CRYPTOR_BRIDGE_VERSION;
+  _core->bridge.context = _core.get();
+  _core->bridge.encrypt = &bridgeEncryptThunk;
+  _core->bridge.decrypt = &bridgeDecryptThunk;
+  _core->bridge.maxCiphertextByteSize = &bridgeMaxCiphertextThunk;
+  _core->bridge.maxPlaintextByteSize = &bridgeMaxPlaintextThunk;
+  _core->bridge.retain = &bridgeRetainThunk;
+  _core->bridge.release = &bridgeReleaseThunk;
+  _core->bridge.encryptV2 = &bridgeEncryptV2Thunk;
+  _core->bridge.decryptV2 = &bridgeDecryptV2Thunk;
 }
 
 std::string HybridFrameCryptor::getParticipantId() {
-  return _participantId;
+  return _core->participantId;
 }
 
 bool HybridFrameCryptor::getEnabled() {
-  return _enabled.load();
+  return _core->enabled.load(std::memory_order_relaxed);
 }
 
 void HybridFrameCryptor::setEnabled(bool enabled) {
-  _enabled.store(enabled);
+  _core->enabled.store(enabled, std::memory_order_relaxed);
 }
 
 double HybridFrameCryptor::getKeyIndex() {
-  return static_cast<double>(_keyIndex.load());
+  return static_cast<double>(_core->keyIndex.load(std::memory_order_relaxed));
 }
 
 void HybridFrameCryptor::setKeyIndex(double keyIndex) {
-  if (keyIndex < 0 || keyIndex > 255) {
-    throw std::invalid_argument("keyIndex must be between 0 and 255.");
-  }
-  _keyIndex.store(static_cast<uint32_t>(keyIndex));
+  _core->keyIndex.store(validateKeyIndex(keyIndex), std::memory_order_relaxed);
 }
 
 int HybridFrameCryptor::encryptRawPacket(
@@ -206,53 +901,10 @@ int HybridFrameCryptor::encryptRawPacket(
     size_t inSize,
     uint8_t* outData,
     size_t outCapacity,
-    size_t* outWritten) {
-  if (!inData || !outData || !outWritten) return -1;
-  if (!_enabled.load()) {
-    if (inSize > outCapacity) return -2;
-    std::memcpy(outData, inData, inSize);
-    *outWritten = inSize;
-    return 0;
-  }
-  const uint32_t idx = _keyIndex.load();
-  auto material = _keyProvider->getDerivedKey(_participantId, idx);
-  if (!material) return -3;
-
-  const uint64_t ctr = _mediaFrameCounter.fetch_add(1);
-  auto packet = crypto::sframeEncrypt(
-      *material,
-      idx,
-      ctr,
-      std::span<const uint8_t>(inData, inSize));
-
-  if (mediaType == kMediaTypeVideo && isAnnexB(inData, inSize)) {
-    // Preserve leading non-VCL parameter sets (SPS=7, PPS=8, zero pixel data) so Chromium's
-    // H264SpsPpsTracker caches codec parameters on Frame #1, followed by our RBSP-escaped
-    // SFrame AES-256-GCM ciphertext wrapped inside a valid H.264 NAL unit.
-    const size_t paramLen = leadingParameterSetsLength(inData, inSize);
-    const uint8_t nalHeader = paramLen > 0 ? 0x65 : 0x41;
-    auto escaped = rbspEscape(packet.data(), packet.size());
-    const size_t total = paramLen + 6 + escaped.size();
-    if (total > outCapacity) return -4;
-    if (paramLen > 0) {
-      std::memcpy(outData, inData, paramLen);
-    }
-    outData[paramLen + 0] = 0x00;
-    outData[paramLen + 1] = 0x00;
-    outData[paramLen + 2] = 0x00;
-    outData[paramLen + 3] = 0x01;
-    outData[paramLen + 4] = nalHeader;
-    outData[paramLen + 5] = kEncryptedNalMarker;
-    std::memcpy(outData + paramLen + 6, escaped.data(), escaped.size());
-    *outWritten = total;
-  } else {
-    if (packet.size() > outCapacity) return -4;
-    std::memcpy(outData, packet.data(), packet.size());
-    *outWritten = packet.size();
-  }
-
-  _encryptedFrames.fetch_add(1);
-  return 0;
+    size_t* outWritten,
+    const uint8_t* aad,
+    size_t aadSize) {
+  return _core->encryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, aad, aadSize);
 }
 
 int HybridFrameCryptor::decryptRawPacket(
@@ -261,162 +913,107 @@ int HybridFrameCryptor::decryptRawPacket(
     size_t inSize,
     uint8_t* outData,
     size_t outCapacity,
-    size_t* outWritten) {
-  if (!inData || !outData || !outWritten) return -1;
-  if (!_enabled.load()) {
-    if (inSize > outCapacity) return -2;
-    std::memcpy(outData, inData, inSize);
-    *outWritten = inSize;
-    return 0;
-  }
-
-  std::vector<uint8_t> unescaped;
-  std::span<const uint8_t> packet(inData, inSize);
-
-  if (mediaType == kMediaTypeVideo) {
-    const size_t payloadOffset = findEncryptedNalPayloadOffset(inData, inSize);
-    if (payloadOffset > 0 && payloadOffset < inSize) {
-      unescaped = rbspUnescape(inData + payloadOffset, inSize - payloadOffset);
-      packet = std::span<const uint8_t>(unescaped.data(), unescaped.size());
-    }
-  }
-
-  crypto::SFrameHeader header{};
-  if (!crypto::parseSFrameHeader(packet, header)) {
-    _decryptionFailures.fetch_add(1);
-    return -3;
-  }
-
-  auto material = _keyProvider->getDerivedKey(_participantId, header.keyId);
-  if (!material) {
-    _decryptionFailures.fetch_add(1);
-    return -4;
-  }
-
-  std::vector<uint8_t> outPlaintext;
-  if (crypto::sframeDecrypt(*material, header, packet, outPlaintext)) {
-    if (outPlaintext.size() > outCapacity) return -5;
-    std::memcpy(outData, outPlaintext.data(), outPlaintext.size());
-    *outWritten = outPlaintext.size();
-    _decryptedFrames.fetch_add(1);
-    return 0;
-  }
-
-  const size_t maxSteps = _keyProvider->ratchetWindowSize();
-  auto candidate = *material;
-  for (size_t step = 1; step <= maxSteps; ++step) {
-    auto nextRaw = crypto::ratchetRawKey(candidate.rawKey, _keyProvider->ratchetSalt());
-    candidate = crypto::deriveSFrameMaterial(nextRaw, _keyProvider->ratchetSalt());
-    if (crypto::sframeDecrypt(candidate, header, packet, outPlaintext)) {
-      _keyProvider->commitRatchetedKey(_participantId, header.keyId, candidate);
-      _keyRatchets.fetch_add(step);
-      if (outPlaintext.size() > outCapacity) return -5;
-      std::memcpy(outData, outPlaintext.data(), outPlaintext.size());
-      *outWritten = outPlaintext.size();
-      _decryptedFrames.fetch_add(1);
-      return 0;
-    }
-  }
-
-  _decryptionFailures.fetch_add(1);
-  return -6;
+    size_t* outWritten,
+    const uint8_t* aad,
+    size_t aadSize) {
+  return _core->decryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, aad, aadSize);
 }
 
 ArrayBuffer HybridFrameCryptor::encryptFrame(const ArrayBuffer& plaintext, double frameCounter) {
   const uint8_t* ptr = plaintext.data();
   const size_t size = plaintext.size();
-  if (!_enabled.load()) {
-    return ArrayBuffer::copy(ptr, size);
+  if (size > 0 && ptr == nullptr) {
+    throw std::invalid_argument("Plaintext ArrayBuffer backing memory is no longer valid.");
   }
-  const uint32_t idx = _keyIndex.load();
-  auto material = _keyProvider->getDerivedKey(_participantId, idx);
-  if (!material) {
-    throw std::runtime_error("No E2EE key set for participant '" + _participantId + "'.");
-  }
-  // Never reuse an AES-256-GCM nonce on the same FrameCryptor instance even if a caller
-  // mixes manual encryptFrame() calls with native RTP encryptRawPacket() calls.
-  uint64_t requested = static_cast<uint64_t>(frameCounter < 0 ? 0 : frameCounter);
-  uint64_t ctr = _mediaFrameCounter.load();
-  while (true) {
-    uint64_t next = (requested > ctr ? requested : ctr + 1);
-    if (_mediaFrameCounter.compare_exchange_weak(ctr, next)) {
-      ctr = next;
-      break;
-    }
-  }
-  auto packet = crypto::sframeEncrypt(
-      *material,
-      idx,
-      ctr,
-      std::span<const uint8_t>(ptr, size));
-  _encryptedFrames.fetch_add(1);
+  const uint64_t requested = validateRequestedCounter(frameCounter);
+  auto packet = _core->encryptBuffer(std::span<const uint8_t>(ptr, size), requested);
   return ArrayBuffer::move(std::move(packet));
 }
 
 ArrayBuffer HybridFrameCryptor::decryptFrame(const ArrayBuffer& ciphertext) {
   const uint8_t* ptr = ciphertext.data();
   const size_t size = ciphertext.size();
-  if (!_enabled.load()) {
-    return ArrayBuffer::copy(ptr, size);
+  if (size > 0 && ptr == nullptr) {
+    throw std::invalid_argument("Ciphertext ArrayBuffer backing memory is no longer valid.");
   }
-  const std::span<const uint8_t> packet(ptr, size);
-  crypto::SFrameHeader header{};
-  if (!crypto::parseSFrameHeader(packet, header)) {
-    _decryptionFailures.fetch_add(1);
-    throw std::runtime_error("Invalid SFrame header.");
+  auto plain = _core->decryptBuffer(std::span<const uint8_t>(ptr, size));
+  return ArrayBuffer::move(std::move(plain));
+}
+
+Promise<ArrayBuffer> HybridFrameCryptor::encryptFrameAsync(
+    const ArrayBuffer& plaintext,
+    double frameCounter) {
+  // Synchronously copy borrowed JSArrayBuffer bytes on the JS thread before dispatching.
+  const uint8_t* ptr = plaintext.data();
+  const size_t size = plaintext.size();
+  if (size > 0 && ptr == nullptr) {
+    return Promise<ArrayBuffer>::rejected(
+        std::make_exception_ptr(
+            std::invalid_argument("Plaintext ArrayBuffer backing memory is no longer valid.")));
+  }
+  uint64_t requested = 0;
+  try {
+    requested = validateRequestedCounter(frameCounter);
+  } catch (...) {
+    return Promise<ArrayBuffer>::rejected(std::current_exception());
   }
 
-  auto material = _keyProvider->getDerivedKey(_participantId, header.keyId);
-  if (!material) {
-    _decryptionFailures.fetch_add(1);
-    throw std::runtime_error("No E2EE key available for SFrame keyId.");
-  }
-
-  std::vector<uint8_t> outPlaintext;
-  if (crypto::sframeDecrypt(*material, header, packet, outPlaintext)) {
-    _decryptedFrames.fetch_add(1);
-    return ArrayBuffer::move(std::move(outPlaintext));
-  }
-
-  // Forward-ratchet window fallback: handles seamless key rotation across peers.
-  const size_t maxSteps = _keyProvider->ratchetWindowSize();
-  auto candidate = *material;
-  for (size_t step = 1; step <= maxSteps; ++step) {
-    auto nextRaw = crypto::ratchetRawKey(candidate.rawKey, _keyProvider->ratchetSalt());
-    candidate = crypto::deriveSFrameMaterial(nextRaw, _keyProvider->ratchetSalt());
-    if (crypto::sframeDecrypt(candidate, header, packet, outPlaintext)) {
-      _keyProvider->commitRatchetedKey(_participantId, header.keyId, candidate);
-      _keyRatchets.fetch_add(step);
-      _decryptedFrames.fetch_add(1);
-      return ArrayBuffer::move(std::move(outPlaintext));
+  auto inputCopy = std::make_shared<std::vector<uint8_t>>(ptr, ptr + size);
+  auto core = _core;
+  return Promise<ArrayBuffer>::async([core = std::move(core),
+                                      inputCopy = std::move(inputCopy),
+                                      requested]() -> ArrayBuffer {
+    auto packet = core->encryptBuffer(
+        std::span<const uint8_t>(inputCopy->data(), inputCopy->size()), requested);
+    if (!inputCopy->empty()) {
+      crypto::secureZero(inputCopy->data(), inputCopy->size());
     }
+    return ArrayBuffer::move(std::move(packet));
+  });
+}
+
+Promise<ArrayBuffer> HybridFrameCryptor::decryptFrameAsync(const ArrayBuffer& ciphertext) {
+  // Synchronously copy borrowed JSArrayBuffer bytes on the JS thread before dispatching.
+  const uint8_t* ptr = ciphertext.data();
+  const size_t size = ciphertext.size();
+  if (size > 0 && ptr == nullptr) {
+    return Promise<ArrayBuffer>::rejected(
+        std::make_exception_ptr(
+            std::invalid_argument("Ciphertext ArrayBuffer backing memory is no longer valid.")));
   }
 
-  _decryptionFailures.fetch_add(1);
-  throw std::runtime_error("SFrame AES-256-GCM authentication failed (tampered frame or wrong key).");
+  auto inputCopy = std::make_shared<std::vector<uint8_t>>(ptr, ptr + size);
+  auto core = _core;
+  return Promise<ArrayBuffer>::async([core = std::move(core),
+                                      inputCopy = std::move(inputCopy)]() -> ArrayBuffer {
+    auto plain = core->decryptBuffer(
+        std::span<const uint8_t>(inputCopy->data(), inputCopy->size()));
+    return ArrayBuffer::move(std::move(plain));
+  });
 }
 
 int64_t HybridFrameCryptor::getNativeEncryptorHandle() {
-  return reinterpret_cast<int64_t>(&_bridge);
+  return reinterpret_cast<int64_t>(&_core->bridge);
 }
 
 int64_t HybridFrameCryptor::getNativeDecryptorHandle() {
-  return reinterpret_cast<int64_t>(&_bridge);
+  return reinterpret_cast<int64_t>(&_core->bridge);
 }
 
 FrameCryptorStats HybridFrameCryptor::getStats() {
   return FrameCryptorStats(
-      static_cast<double>(_encryptedFrames.load()),
-      static_cast<double>(_decryptedFrames.load()),
-      static_cast<double>(_decryptionFailures.load()),
-      static_cast<double>(_keyRatchets.load()));
+      static_cast<double>(_core->encryptedFrames.load(std::memory_order_relaxed)),
+      static_cast<double>(_core->decryptedFrames.load(std::memory_order_relaxed)),
+      static_cast<double>(_core->decryptionFailures.load(std::memory_order_relaxed)),
+      static_cast<double>(_core->keyRatchets.load(std::memory_order_relaxed)));
 }
 
 void HybridFrameCryptor::resetStats() {
-  _encryptedFrames.store(0);
-  _decryptedFrames.store(0);
-  _decryptionFailures.store(0);
-  _keyRatchets.store(0);
+  _core->encryptedFrames.store(0, std::memory_order_relaxed);
+  _core->decryptedFrames.store(0, std::memory_order_relaxed);
+  _core->decryptionFailures.store(0, std::memory_order_relaxed);
+  _core->keyRatchets.store(0, std::memory_order_relaxed);
+  _core->clearReplayAndCooldown();
 }
 
 } // namespace margelo::nitro::webrtce2ee

@@ -13,9 +13,16 @@
 #include <NitroModules/JSIConverter+JTypedPromise.hpp>
 #include <NitroWebRTC/private/JMediaPermissions.hpp>
 #include <NitroWebRTC/private/JUserMediaResult.hpp>
+#include <NitroWebRTC/private/JHybridVideoTrackSpec.hpp>
+#include <NitroModules/JNIConverter+HybridObject.hpp>
+#include <NitroModules/JSIConverter+JHybridObject.hpp>
+#include <NitroModules/JNIConverter+Optional.hpp>
+#include <NitroModules/JSIConverter+JOptional.hpp>
 #include <NitroModules/JNIConverter+Primitives.hpp>
 #include <NitroModules/JSIConverter+JNIPrimitives.hpp>
 #include <NitroWebRTC/private/JUserMediaConstraints.hpp>
+#include <NitroModules/JNIConverter+String.hpp>
+#include <NitroModules/JSIConverter+JString.hpp>
 
 namespace margelo::nitro::webrtc {
 
@@ -45,12 +52,19 @@ namespace margelo::nitro::webrtc {
     return __result;
   }
 
+  jni::local_ref<JOptional<JHybridVideoTrackSpecJavaPart>> JHybridMediaDevicesSpec::getVideoTrack(const jni::local_ref<jni::JString>& trackId) {
+    static const auto __method = JHybridMediaDevicesSpec::JavaPart::javaClassStatic()->getStaticMethod<jni::local_ref<JOptional<JHybridVideoTrackSpecJavaPart>>(jni::alias_ref<jni::JString> /* trackId */)>("getVideoTrack_cxx");
+    auto __result = __method(JHybridMediaDevicesSpec::JavaPart::javaClassStatic(), trackId);
+    return __result;
+  }
+
   const std::shared_ptr<const HybridClass>& JHybridMediaDevicesSpec::Class::get() {
     static const auto hybridClass = HybridClass::create<Class>([](HybridClass& clazz) {
       clazz.registerStaticHybridMethod("enumerateDevices", &JHybridMediaDevicesSpec::enumerateDevices);
       clazz.registerStaticHybridMethod("checkPermissions", &JHybridMediaDevicesSpec::checkPermissions);
       clazz.registerStaticHybridMethod("requestPermissions", &JHybridMediaDevicesSpec::requestPermissions);
       clazz.registerStaticHybridMethod("getUserMedia", &JHybridMediaDevicesSpec::getUserMedia);
+      clazz.registerStaticHybridMethod("getVideoTrack", &JHybridMediaDevicesSpec::getVideoTrack);
     });
     return hybridClass;
   }

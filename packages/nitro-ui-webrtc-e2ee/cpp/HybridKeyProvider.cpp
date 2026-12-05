@@ -1,21 +1,40 @@
 #include <NitroWebRTCE2EE/HybridKeyProvider.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace margelo::nitro::webrtce2ee {
 
 namespace {
+
 uint32_t validateKeyIndex(double keyIndex) {
-  if (keyIndex < 0 || keyIndex > 255) {
-    throw std::invalid_argument("keyIndex must be between 0 and 255.");
+  if (!std::isfinite(keyIndex) || keyIndex < 0.0 || keyIndex > 255.0 ||
+      std::floor(keyIndex) != keyIndex) {
+    throw std::invalid_argument("keyIndex must be an integer between 0 and 255.");
   }
   return static_cast<uint32_t>(keyIndex);
 }
+
+size_t validateRatchetWindowSize(const std::optional<double>& window) {
+  if (!window.has_value()) {
+    return 8;
+  }
+  const double v = *window;
+  if (!std::isfinite(v) || v < 0.0) {
+    throw std::invalid_argument("ratchetWindowSize must be a non-negative finite number.");
+  }
+  if (v >= static_cast<double>(HybridKeyProvider::kMaxRatchetWindowSize)) {
+    return HybridKeyProvider::kMaxRatchetWindowSize;
+  }
+  return static_cast<size_t>(std::floor(v));
+}
+
 } // namespace
 
 HybridKeyProvider::HybridKeyProvider(const KeyProviderOptions& options)
     : _ratchetSalt(options.ratchetSalt),
-      _ratchetWindowSize(options.ratchetWindowSize ? static_cast<size_t>(*options.ratchetWindowSize) : 8),
+      _ratchetWindowSize(validateRatchetWindowSize(options.ratchetWindowSize)),
       _sharedKeyMode(options.sharedKeyMode.value_or(false)) {}
 
 std::string HybridKeyProvider::resolveParticipantKey(const std::string& participantId) const {
@@ -33,12 +52,18 @@ void HybridKeyProvider::setKey(
   const uint32_t idx = validateKeyIndex(keyIndex);
   const size_t size = key.size();
   const uint8_t* ptr = key.data();
-  if (size == 0 || ptr == nullptr) {
-    throw std::invalid_argument("E2EE key material must be non-empty.");
+  if (ptr == nullptr || size < kMinKeyBytes) {
+    throw std::invalid_argument("E2EE key material must be at least 16 bytes.");
   }
-  auto derived = crypto::deriveSFrameMaterial(std::span<const uint8_t>(ptr, size), _ratchetSalt);
+
+  const auto keyOwner = resolveParticipantKey(participantId);
   std::lock_guard<std::mutex> lock(_mutex);
-  _rings[resolveParticipantKey(participantId)][idx] = std::move(derived);
+  auto& slot = _rings[keyOwner][idx];
+  const uint64_t nextGen = slot.current ? (slot.current->generation + 1) : 1;
+  auto derived = std::make_shared<crypto::DerivedKeyMaterial>(
+      crypto::deriveSFrameMaterial(std::span<const uint8_t>(ptr, size), _ratchetSalt, nextGen));
+  slot.current = std::move(derived);
+  slot.previous.clear();
 }
 
 ArrayBuffer HybridKeyProvider::ratchetSharedKey(double keyIndex) {
@@ -54,12 +79,21 @@ ArrayBuffer HybridKeyProvider::ratchetKey(const std::string& participantId, doub
     throw std::runtime_error("No E2EE key ring found for participant.");
   }
   auto keyIt = ringIt->second.find(idx);
-  if (keyIt == ringIt->second.end()) {
+  if (keyIt == ringIt->second.end() || !keyIt->second.current) {
     throw std::runtime_error("No E2EE key found at requested keyIndex.");
   }
-  auto nextRaw = crypto::ratchetRawKey(keyIt->second.rawKey, _ratchetSalt);
-  auto nextDerived = crypto::deriveSFrameMaterial(nextRaw, _ratchetSalt);
-  keyIt->second = nextDerived;
+
+  auto& slot = keyIt->second;
+  auto nextRaw = crypto::ratchetRawKey(slot.current->rawKey, _ratchetSalt);
+  const uint64_t nextGen = slot.current->generation + 1;
+  auto nextDerived = std::make_shared<crypto::DerivedKeyMaterial>(
+      crypto::deriveSFrameMaterial(nextRaw, _ratchetSalt, nextGen));
+
+  slot.previous.insert(slot.previous.begin(), slot.current);
+  if (slot.previous.size() > kMaxPreviousEpochs) {
+    slot.previous.resize(kMaxPreviousEpochs);
+  }
+  slot.current = std::move(nextDerived);
   return ArrayBuffer::move(std::move(nextRaw));
 }
 
@@ -71,8 +105,8 @@ std::optional<ArrayBuffer> HybridKeyProvider::exportKey(
   auto ringIt = _rings.find(resolveParticipantKey(participantId));
   if (ringIt == _rings.end()) return std::nullopt;
   auto keyIt = ringIt->second.find(idx);
-  if (keyIt == ringIt->second.end()) return std::nullopt;
-  return ArrayBuffer::copy(keyIt->second.rawKey);
+  if (keyIt == ringIt->second.end() || !keyIt->second.current) return std::nullopt;
+  return ArrayBuffer::copy(keyIt->second.current->rawKey);
 }
 
 bool HybridKeyProvider::hasKey(const std::string& participantId, double keyIndex) {
@@ -80,7 +114,8 @@ bool HybridKeyProvider::hasKey(const std::string& participantId, double keyIndex
   std::lock_guard<std::mutex> lock(_mutex);
   auto ringIt = _rings.find(resolveParticipantKey(participantId));
   if (ringIt == _rings.end()) return false;
-  return ringIt->second.contains(idx);
+  auto keyIt = ringIt->second.find(idx);
+  return keyIt != ringIt->second.end() && static_cast<bool>(keyIt->second.current);
 }
 
 void HybridKeyProvider::clearKeys() {
@@ -88,23 +123,57 @@ void HybridKeyProvider::clearKeys() {
   _rings.clear();
 }
 
-std::optional<crypto::DerivedKeyMaterial> HybridKeyProvider::getDerivedKey(
+std::shared_ptr<const crypto::DerivedKeyMaterial> HybridKeyProvider::getDerivedKey(
     const std::string& participantId,
     uint32_t keyIndex) const {
   std::lock_guard<std::mutex> lock(_mutex);
   auto ringIt = _rings.find(resolveParticipantKey(participantId));
-  if (ringIt == _rings.end()) return std::nullopt;
+  if (ringIt == _rings.end()) return nullptr;
   auto keyIt = ringIt->second.find(keyIndex);
-  if (keyIt == ringIt->second.end()) return std::nullopt;
-  return keyIt->second;
+  if (keyIt == ringIt->second.end()) return nullptr;
+  return keyIt->second.current;
+}
+
+HybridKeyProvider::KeyEpochSnapshot HybridKeyProvider::getKeyEpochSnapshot(
+    const std::string& participantId,
+    uint32_t keyIndex) const {
+  std::lock_guard<std::mutex> lock(_mutex);
+  auto ringIt = _rings.find(resolveParticipantKey(participantId));
+  if (ringIt == _rings.end()) return {};
+  auto keyIt = ringIt->second.find(keyIndex);
+  if (keyIt == ringIt->second.end() || !keyIt->second.current) return {};
+  return KeyEpochSnapshot{keyIt->second.current, keyIt->second.previous};
 }
 
 bool HybridKeyProvider::commitRatchetedKey(
     const std::string& participantId,
     uint32_t keyIndex,
-    const crypto::DerivedKeyMaterial& nextMaterial) {
+    uint64_t expectedBaseGeneration,
+    std::shared_ptr<const crypto::DerivedKeyMaterial> nextMaterial) {
+  if (!nextMaterial) {
+    return false;
+  }
   std::lock_guard<std::mutex> lock(_mutex);
-  _rings[resolveParticipantKey(participantId)][keyIndex] = nextMaterial;
+  auto ringIt = _rings.find(resolveParticipantKey(participantId));
+  if (ringIt == _rings.end()) return false;
+  auto keyIt = ringIt->second.find(keyIndex);
+  if (keyIt == ringIt->second.end() || !keyIt->second.current) return false;
+
+  auto& slot = keyIt->second;
+  // Reject backwards or duplicate commits from slower concurrent media tracks.
+  if (slot.current->generation >= nextMaterial->generation) {
+    return false;
+  }
+  if (slot.current->generation != expectedBaseGeneration &&
+      nextMaterial->generation <= slot.current->generation) {
+    return false;
+  }
+
+  slot.previous.insert(slot.previous.begin(), slot.current);
+  if (slot.previous.size() > kMaxPreviousEpochs) {
+    slot.previous.resize(kMaxPreviousEpochs);
+  }
+  slot.current = std::move(nextMaterial);
   return true;
 }
 

@@ -27,10 +27,11 @@ fi
 cd src
 git fetch origin "$BRANCH"
 git checkout -f FETCH_HEAD
+CHROMIUM_COMMIT="$(git rev-parse HEAD)"
 gclient sync --with_branch_heads --jobs 8
 
 if [ "$APPLY_E2EE_HOOKS" = "1" ] && [ -f "$PATCH_SCRIPT" ]; then
-  echo "Applying ABI-stable Android FrameCryptor hooks..."
+  echo "Applying ABI-stable Android FrameCryptor v2 hooks..."
   python3 "$PATCH_SCRIPT" "$WORK_DIR/src"
 fi
 
@@ -40,6 +41,37 @@ python3 tools_webrtc/android/build_aar.py \
   --arch arm64-v8a armeabi-v7a x86_64 \
   --extra-gn-args 'is_java_debug=false rtc_include_tests=false rtc_build_examples=false rtc_use_h264=true'
 
+# Bundle consumer ProGuard / R8 keep rules inside libwebrtc.aar so release minification
+# never strips JNI callbacks or WebRTC public classes.
+PROGUARD_TMP="$(mktemp -d)"
+cat > "$PROGUARD_TMP/proguard.txt" <<'EOF'
+# Keep upstream Chromium WebRTC Java classes and JNI entrypoints intact under R8/ProGuard.
+-keep class org.webrtc.** { *; }
+-keep interface org.webrtc.** { *; }
+-keepclassmembers class * {
+    @org.webrtc.CalledByNative <methods>;
+    @org.webrtc.CalledByNative <fields>;
+    @org.webrtc.CalledByNativeUnchecked <methods>;
+}
+-keepclasseswithmembers class * {
+    native <methods>;
+}
+EOF
+(cd "$PROGUARD_TMP" && zip -u "$OUT_DIR/libwebrtc.aar" proguard.txt)
+rm -rf "$PROGUARD_TMP"
+
 shasum -a 256 "$OUT_DIR/libwebrtc.aar" > "$OUT_DIR/libwebrtc.aar.sha256"
+
+cat > "$OUT_DIR/BUILD_INFO.txt" <<EOF
+platform=android
+branch=${BRANCH}
+chromium_commit=${CHROMIUM_COMMIT}
+apply_e2ee_hooks=${APPLY_E2EE_HOOKS}
+bridge_abi_version=2
+bundled_proguard=true
+built_at_utc=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+EOF
+
 echo "Built $OUT_DIR/libwebrtc.aar"
 cat "$OUT_DIR/libwebrtc.aar.sha256"
+cat "$OUT_DIR/BUILD_INFO.txt"

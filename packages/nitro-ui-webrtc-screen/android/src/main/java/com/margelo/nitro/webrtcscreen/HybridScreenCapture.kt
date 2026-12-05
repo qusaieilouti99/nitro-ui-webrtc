@@ -6,16 +6,21 @@ import android.content.Intent
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import com.margelo.nitro.core.Callback
 import com.margelo.nitro.core.Promise
 import com.margelo.nitro.core.callAndForget
 import com.margelo.nitro.webrtc.WebRTCEngine
 import com.margelo.nitro.webrtc.WebRTCInitializer
+import org.webrtc.CapturerObserver
 import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoFrame
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack as NativeVideoTrack
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 class HybridScreenCapture : HybridScreenCaptureSpec() {
   companion object : HybridScreenCaptureSpec.Companion {
@@ -30,16 +35,21 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
     private var nextListenerId = 1L
     private val listeners = LinkedHashMap<Long, Callback<(ScreenCaptureStatus) -> Unit>>()
 
-    @Volatile
-    private var pendingProjectionIntent: Intent? = null
+    // Single-use legacy slot only for backwards compatibility if a caller still uses
+    // provideMediaProjectionResult; consumed once and never reused across sessions.
+    private val legacyProjectionIntent = AtomicReference<Intent?>(null)
 
     /**
-     * Call from your host `Activity.onActivityResult` after the MediaProjection permission dialog
-     * succeeds, then invoke `ScreenCapture.startCapture(...)`.
+     * @deprecated No longer required. `ScreenCapture.startCapture(...)` now registers a
+     * zero-boilerplate one-shot `ActivityResultLauncher` via `activity.activityResultRegistry`
+     * and resolves a single Promise end-to-end.
      */
+    @Deprecated(
+      message = "No longer required. startCapture() handles MediaProjection consent automatically via ActivityResultRegistry."
+    )
     fun provideMediaProjectionResult(resultCode: Int, data: Intent?) {
       if (resultCode == Activity.RESULT_OK && data != null) {
-        pendingProjectionIntent = data
+        legacyProjectionIntent.set(data)
       }
     }
 
@@ -51,55 +61,62 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
 
     override fun startCapture(options: ScreenCaptureOptions): Promise<ScreenCaptureStatus> {
       val ctx = WebRTCEngine.requireContext()
-      val projectionIntent = pendingProjectionIntent
-      if (projectionIntent == null) {
-        val activity = WebRTCInitializer.currentActivity?.get()
-        if (activity != null) {
+      val promise = Promise<ScreenCaptureStatus>()
+
+      // Consume any legacy one-shot intent once without caching/reusing across sessions.
+      val legacyIntent = legacyProjectionIntent.getAndSet(null)
+      if (legacyIntent != null) {
+        updateStatus(ScreenCaptureState.STARTING, null, null)
+        WebRTCEngine.captureExecutor.execute {
+          startWithConsentIntent(ctx, legacyIntent, options, promise)
+        }
+        return promise
+      }
+
+      val activity = WebRTCInitializer.currentActivity?.get()
+      if (activity == null) {
+        val msg = "No active Activity available to request MediaProjection consent."
+        updateStatus(ScreenCaptureState.ERROR, null, msg)
+        promise.reject(IllegalStateException(msg))
+        return promise
+      }
+
+      updateStatus(ScreenCaptureState.STARTING, null, null)
+
+      activity.runOnUiThread {
+        val launcherRef = AtomicReference<ActivityResultLauncher<Intent>?>(null)
+        try {
+          val requestKey = "nitro-webrtc-screen-${UUID.randomUUID()}"
+          val launcher = activity.activityResultRegistry.register(
+            requestKey,
+            ActivityResultContracts.StartActivityForResult()
+          ) { result ->
+            launcherRef.getAndSet(null)?.unregister()
+            val consentIntent = result.data
+            if (result.resultCode != Activity.RESULT_OK || consentIntent == null) {
+              updateStatus(ScreenCaptureState.IDLE, null, null)
+              promise.reject(IllegalStateException("User denied MediaProjection screen capture permission."))
+              return@register
+            }
+
+            // Android 14+ single-use token compliance: consume consentIntent once on the capture thread.
+            WebRTCEngine.captureExecutor.execute {
+              startWithConsentIntent(ctx, consentIntent, options, promise)
+            }
+          }
+          launcherRef.set(launcher)
+
           val manager = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-          activity.runOnUiThread {
-            @Suppress("DEPRECATION")
-            activity.startActivityForResult(manager.createScreenCaptureIntent(), 0x5753)
-          }
+          launcher.launch(manager.createScreenCaptureIntent())
+        } catch (error: Throwable) {
+          launcherRef.getAndSet(null)?.unregister()
+          val msg = error.message ?: "Failed to launch MediaProjection consent prompt."
+          updateStatus(ScreenCaptureState.ERROR, null, msg)
+          promise.reject(error)
         }
-        val msg = "MediaProjection permission requested. Pass result to HybridScreenCapture.provideMediaProjectionResult() and retry."
-        updateStatus(ScreenCaptureState.STARTING, null, msg)
-        return Promise.resolved(snapshotStatus())
       }
 
-      return Promise.parallel(WebRTCEngine.captureExecutor) {
-        ScreenCaptureForegroundService.start(ctx)
-        val width = options.width?.toInt() ?: 1280
-        val height = options.height?.toInt() ?: 720
-        val fps = options.fps?.toInt() ?: 30
-
-        val screenCapturer = ScreenCapturerAndroid(projectionIntent, object : MediaProjection.Callback() {
-          override fun onStop() {
-            stopInternal()
-          }
-        })
-        val surfaceHelper = SurfaceTextureHelper.create(
-          "NitroWebRTC-ScreenCapture",
-          WebRTCEngine.eglBase.eglBaseContext
-        )
-        val factory = WebRTCEngine.factory
-        val source = factory.createVideoSource(true)
-        screenCapturer.initialize(surfaceHelper, ctx, source.capturerObserver)
-        screenCapturer.startCapture(width, height, fps)
-
-        val trackId = "screen-${UUID.randomUUID()}"
-        val track = factory.createVideoTrack(trackId, source)
-        WebRTCEngine.registerVideoTrack(track)
-
-        synchronized(lock) {
-          capturer = screenCapturer
-          helper = surfaceHelper
-          videoSource = source
-          videoTrack = track
-        }
-
-        updateStatus(ScreenCaptureState.CAPTURING, trackId, null)
-        snapshotStatus()
-      }
+      return promise
     }
 
     override fun stopCapture(): Promise<Unit> {
@@ -121,7 +138,124 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
       })
     }
 
-    private fun stopInternal() {
+    private fun startWithConsentIntent(
+      ctx: Context,
+      consentIntent: Intent,
+      options: ScreenCaptureOptions,
+      promise: Promise<ScreenCaptureStatus>
+    ) {
+      // Tear down any previous capture session before starting a fresh one.
+      stopInternal(emitStopped = false)
+
+      var localCapturer: ScreenCapturerAndroid? = null
+      var localHelper: SurfaceTextureHelper? = null
+      var localSource: VideoSource? = null
+      var foregroundStarted = false
+      val trackId = "screen-${UUID.randomUUID()}"
+
+      try {
+        // Wait until startForeground(..., FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) has actually
+        // completed before creating the MediaProjection session (required on Android 14+).
+        ScreenCaptureForegroundService.startAndAwait(ctx, 5000L)
+        foregroundStarted = true
+
+        val width = (options.width?.toInt() ?: 1280).coerceAtLeast(16)
+        val height = (options.height?.toInt() ?: 720).coerceAtLeast(16)
+        val fps = (options.fps?.toInt() ?: 30).coerceAtLeast(1)
+
+        val screenCapturer = ScreenCapturerAndroid(consentIntent, object : MediaProjection.Callback() {
+          override fun onStop() {
+            // Never block the main thread during teardown.
+            WebRTCEngine.captureExecutor.execute {
+              stopInternal(emitStopped = true)
+            }
+          }
+
+          override fun onCapturedContentResize(width: Int, height: Int) {
+            if (width > 0 && height > 0) {
+              WebRTCEngine.captureExecutor.execute {
+                val active = synchronized(lock) { capturer }
+                try {
+                  active?.changeCaptureFormat(width, height, fps)
+                } catch (_: Throwable) {
+                }
+              }
+            }
+          }
+        })
+        localCapturer = screenCapturer
+
+        val surfaceHelper = SurfaceTextureHelper.create(
+          "NitroWebRTC-ScreenCapture",
+          WebRTCEngine.eglBase.eglBaseContext
+        )
+        localHelper = surfaceHelper
+
+        val factory = WebRTCEngine.factory
+        val source = factory.createVideoSource(true)
+        localSource = source
+
+        val delegateObserver = source.capturerObserver
+        val processingObserver = object : CapturerObserver {
+          override fun onCapturerStarted(success: Boolean) {
+            delegateObserver.onCapturerStarted(success)
+          }
+
+          override fun onCapturerStopped() {
+            delegateObserver.onCapturerStopped()
+          }
+
+          override fun onFrameCaptured(frame: VideoFrame) {
+            val processed = WebRTCEngine.processCapturedFrame(trackId, frame)
+            if (processed !== frame) {
+              try {
+                delegateObserver.onFrameCaptured(processed)
+              } finally {
+                processed.release()
+              }
+            } else {
+              delegateObserver.onFrameCaptured(frame)
+            }
+          }
+        }
+
+        screenCapturer.initialize(surfaceHelper, ctx, processingObserver)
+        screenCapturer.startCapture(width, height, fps)
+
+        val track = factory.createVideoTrack(trackId, source)
+        WebRTCEngine.registerVideoTrack(track)
+        WebRTCEngine.registerTrackStopHandler(trackId) {
+          WebRTCEngine.captureExecutor.execute {
+            stopInternal(emitStopped = true)
+          }
+        }
+
+        synchronized(lock) {
+          capturer = screenCapturer
+          helper = surfaceHelper
+          videoSource = source
+          videoTrack = track
+        }
+
+        updateStatus(ScreenCaptureState.CAPTURING, trackId, null)
+        promise.resolve(snapshotStatus())
+      } catch (error: Throwable) {
+        try { WebRTCEngine.unregisterTrackStopHandler(trackId) } catch (_: Throwable) {}
+        try { WebRTCEngine.unregisterVideoTrack(trackId) } catch (_: Throwable) {}
+        try { localCapturer?.stopCapture() } catch (_: Throwable) {}
+        try { localCapturer?.dispose() } catch (_: Throwable) {}
+        try { localHelper?.dispose() } catch (_: Throwable) {}
+        try { localSource?.dispose() } catch (_: Throwable) {}
+        if (foregroundStarted) {
+          ScreenCaptureForegroundService.stop(ctx)
+        }
+        val msg = error.message ?: "Failed to start Android screen capture."
+        updateStatus(ScreenCaptureState.ERROR, null, msg)
+        promise.reject(error)
+      }
+    }
+
+    private fun stopInternal(emitStopped: Boolean = true) {
       val oldCapturer: ScreenCapturerAndroid?
       val oldHelper: SurfaceTextureHelper?
       val oldSource: VideoSource?
@@ -139,6 +273,7 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
       }
 
       if (oldTrackId != null) {
+        WebRTCEngine.unregisterTrackStopHandler(oldTrackId)
         WebRTCEngine.unregisterVideoTrack(oldTrackId)
       }
       try { oldCapturer?.stopCapture() } catch (_: Throwable) {}
@@ -147,7 +282,9 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
       try { oldSource?.dispose() } catch (_: Throwable) {}
       try { ScreenCaptureForegroundService.stop(WebRTCEngine.requireContext()) } catch (_: Throwable) {}
 
-      updateStatus(ScreenCaptureState.STOPPED, null, null)
+      if (emitStopped) {
+        updateStatus(ScreenCaptureState.STOPPED, null, null)
+      }
     }
 
     private fun snapshotStatus(): ScreenCaptureStatus {

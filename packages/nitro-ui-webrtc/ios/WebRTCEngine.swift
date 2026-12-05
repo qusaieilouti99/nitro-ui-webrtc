@@ -14,6 +14,7 @@ final class WebRTCEngine {
 
   private let lock = NSLock()
   private var _factory: RTCPeerConnectionFactory?
+  private var _hasScheduledWarmUp = false
 
   private var _activePeerConnections = 0
   private var _activeVideoTracks = 0
@@ -22,6 +23,22 @@ final class WebRTCEngine {
   private var _activeVideoViews = 0
 
   private init() {}
+
+  /// Pre-warms SSL and the Chromium PeerConnectionFactory off the main thread.
+  func warmUpAsync() {
+    lock.lock()
+    if _factory != nil || _hasScheduledWarmUp {
+      lock.unlock()
+      return
+    }
+    _hasScheduledWarmUp = true
+    lock.unlock()
+
+    signalingQueue.async { [weak self] in
+      guard let self else { return }
+      _ = self.factory
+    }
+  }
 
   /// Lazily initializes SSL and the hardware-accelerated encoder/decoder factory.
   var factory: RTCPeerConnectionFactory {

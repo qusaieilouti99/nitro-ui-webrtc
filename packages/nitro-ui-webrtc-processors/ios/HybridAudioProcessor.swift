@@ -2,38 +2,55 @@ internal import Foundation
 public import NitroModules
 
 public final class HybridAudioProcessor: HybridAudioProcessorSpec {
+  private static let maxChannels = 8
   private static let lock = NSLock()
   private static var activeFilters: [String: AudioFilterType] = [:]
+
+  /// Fixed-capacity per-channel DSP state mutated solely on the real-time audio render thread
+  /// (zero heap allocations and zero locks inside the audio callback).
+  private final class ChannelDspState {
+    var prevInput: (Float, Float, Float, Float, Float, Float, Float, Float) = (0, 0, 0, 0, 0, 0, 0, 0)
+    var prevOutput: (Float, Float, Float, Float, Float, Float, Float, Float) = (0, 0, 0, 0, 0, 0, 0, 0)
+    var phase: Double = 0
+  }
+
+  /// Default Chromium builds do not route outbound microphone PCM through in-place
+  /// `CustomProcessing` hooks; returns `false` until linked with a patched engine.
+  public static var isInPlaceAudioProcessingSupported: Bool {
+    return false
+  }
 
   public static func setFilter(
     trackId: String,
     filter: AudioFilterType,
     intensity: Double?
   ) throws {
-    lock.lock()
     if filter == .none {
-      activeFilters.removeValue(forKey: trackId)
-    } else {
-      activeFilters[trackId] = filter
-    }
-    lock.unlock()
-
-    if filter == .none {
-      registerAudioBlock(trackId: trackId, block: nil)
+      try clearFilter(trackId: trackId)
       return
     }
 
+    lock.lock()
+    activeFilters[trackId] = filter
+    lock.unlock()
+
+    // Capture immutable parameter snapshot + pre-allocated per-channel state so the
+    // real-time audio callback runs completely lock-free and allocation-free.
+    let activeFilter = filter
     let clamped = max(0.0, min(1.0, intensity ?? 0.75))
-    var prevInput: Float = 0
-    var prevOutput: Float = 0
-    var phase: Double = 0
+    let state = ChannelDspState()
 
     let block: @convention(block) (UnsafeMutablePointer<Int16>, Int32, Int32, Int32) -> Void = {
       samples, frameCount, sampleRate, channels in
-      let total = Int(frameCount) * max(1, Int(channels))
+      let frames = Int(frameCount)
+      let ch = max(1, Int(channels))
+      let total = frames * ch
       guard total > 0 else { return }
 
-      switch filter {
+      let trackedCh = min(ch, maxChannels)
+      let safeRate = Double(max(8000, Int(sampleRate)))
+
+      switch activeFilter {
       case .none:
         return
 
@@ -53,17 +70,27 @@ public final class HybridAudioProcessor: HybridAudioProcessorSpec {
         }
 
       case .highPass:
-        // 1st-order RC high-pass filter cutting low-frequency rumble (120Hz - 350Hz).
+        // Per-channel 1st-order RC high-pass filter cutting low-frequency rumble (120Hz - 350Hz).
         let cutoff = 120.0 + clamped * 230.0
-        let dt = 1.0 / Double(max(8000, Int(sampleRate)))
+        let dt = 1.0 / safeRate
         let rc = 1.0 / (2.0 * Double.pi * cutoff)
         let alpha = Float(rc / (rc + dt))
-        for i in 0..<total {
-          let x = Float(samples[i])
-          let y = alpha * (prevOutput + x - prevInput)
-          prevInput = x
-          prevOutput = y
-          samples[i] = Int16(max(-32768, min(32767, Int(y))))
+        withUnsafeMutableBytes(of: &state.prevInput) { prevInRaw in
+          withUnsafeMutableBytes(of: &state.prevOutput) { prevOutRaw in
+            let prevIn = prevInRaw.bindMemory(to: Float.self)
+            let prevOut = prevOutRaw.bindMemory(to: Float.self)
+            for f in 0..<frames {
+              let base = f * ch
+              for c in 0..<trackedCh {
+                let idx = base + c
+                let x = Float(samples[idx])
+                let y = alpha * (prevOut[c] + x - prevIn[c])
+                prevIn[c] = x
+                prevOut[c] = y
+                samples[idx] = Int16(max(-32768, min(32767, Int(y))))
+              }
+            }
+          }
         }
 
       case .gainBoost:
@@ -75,33 +102,45 @@ public final class HybridAudioProcessor: HybridAudioProcessorSpec {
         }
 
       case .voiceClarity:
-        // Subtle high-pass + presence pre-emphasis + soft limiter.
+        // Per-channel high-pass + presence pre-emphasis + soft limiter.
         let alpha: Float = 0.88
         let boost = Float(1.0 + clamped * 0.55)
-        for i in 0..<total {
-          let x = Float(samples[i])
-          let hp = alpha * (prevOutput + x - prevInput)
-          prevInput = x
-          prevOutput = hp
-          let emphasized = tanh(((x * 0.65 + hp * 0.35) / 32768.0) * boost)
-          samples[i] = Int16(max(-32768, min(32767, Int(emphasized * 32767.0))))
+        withUnsafeMutableBytes(of: &state.prevInput) { prevInRaw in
+          withUnsafeMutableBytes(of: &state.prevOutput) { prevOutRaw in
+            let prevIn = prevInRaw.bindMemory(to: Float.self)
+            let prevOut = prevOutRaw.bindMemory(to: Float.self)
+            for f in 0..<frames {
+              let base = f * ch
+              for c in 0..<trackedCh {
+                let idx = base + c
+                let x = Float(samples[idx])
+                let hp = alpha * (prevOut[c] + x - prevIn[c])
+                prevIn[c] = x
+                prevOut[c] = hp
+                let emphasized = tanh(((x * 0.65 + hp * 0.35) / 32768.0) * boost)
+                samples[idx] = Int16(max(-32768, min(32767, Int(emphasized * 32767.0))))
+              }
+            }
+          }
         }
 
       case .robot:
-        // Ring modulation carrier (55Hz - 140Hz) for recognizable robotic vocal effect.
+        // Ring modulation carrier (55Hz - 140Hz) synced across channels per frame.
         let modFreq = 55.0 + clamped * 85.0
-        let inc = (2.0 * Double.pi * modFreq) / Double(max(8000, Int(sampleRate)))
-        let ch = max(1, Int(channels))
-        for f in 0..<Int(frameCount) {
+        let inc = (2.0 * Double.pi * modFreq) / safeRate
+        var phase = state.phase
+        for f in 0..<frames {
           let carrier = Float(sin(phase))
           phase += inc
           if phase > 2.0 * Double.pi { phase -= 2.0 * Double.pi }
+          let base = f * ch
           for c in 0..<ch {
-            let idx = f * ch + c
+            let idx = base + c
             let out = Float(samples[idx]) * carrier
             samples[idx] = Int16(max(-32768, min(32767, Int(out))))
           }
         }
+        state.phase = phase
       }
     }
 

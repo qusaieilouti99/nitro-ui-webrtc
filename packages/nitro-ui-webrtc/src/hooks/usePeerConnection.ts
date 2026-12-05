@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { MediaStreamTrack } from '../specs/MediaStreamTrack.nitro'
 import type { PeerConnection } from '../specs/PeerConnection.nitro'
+import type { ListenerSubscription } from '../specs/types/ListenerSubscription'
 import type {
   IceConnectionState,
   IceGatheringState,
@@ -48,11 +49,39 @@ export function usePeerConnectionState(
     setIceGatheringState(peerConnection.iceGatheringState)
     setSignalingState(peerConnection.signalingState)
 
+    const trackEndedSubs = new Map<string, ListenerSubscription>()
+
+    const watchTrackEnded = (track: MediaStreamTrack) => {
+      if (trackEndedSubs.has(track.id)) return
+      const sub = track.addOnEndedListener(() => {
+        trackEndedSubs.delete(track.id)
+        sub.remove()
+        setRemoteTracks((prev) => prev.filter((t) => t.id !== track.id))
+      })
+      trackEndedSubs.set(track.id, sub)
+    }
+
+    // Seed initial live remote tracks from existing receivers (and clear any tracks
+    // left over from a previous PeerConnection instance).
+    const initialTracks: MediaStreamTrack[] = []
+    const seenIds = new Set<string>()
+    for (const receiver of peerConnection.getReceivers()) {
+      const track = receiver.track
+      if (track !== undefined && track.readyState !== 'ended' && !seenIds.has(track.id)) {
+        seenIds.add(track.id)
+        initialTracks.push(track)
+        watchTrackEnded(track)
+      }
+    }
+    setRemoteTracks(initialTracks)
+
     const s1 = peerConnection.addOnConnectionStateChangeListener(setConnectionState)
     const s2 = peerConnection.addOnIceConnectionStateChangeListener(setIceConnectionState)
     const s3 = peerConnection.addOnIceGatheringStateChangeListener(setIceGatheringState)
     const s4 = peerConnection.addOnSignalingStateChangeListener(setSignalingState)
     const s5 = peerConnection.addOnTrackListener((event) => {
+      if (event.track.readyState === 'ended') return
+      watchTrackEnded(event.track)
       setRemoteTracks((prev) => {
         if (prev.some((t) => t.id === event.track.id)) {
           return prev
@@ -67,6 +96,10 @@ export function usePeerConnectionState(
       s3.remove()
       s4.remove()
       s5.remove()
+      for (const sub of trackEndedSubs.values()) {
+        sub.remove()
+      }
+      trackEndedSubs.clear()
     }
   }, [peerConnection])
 

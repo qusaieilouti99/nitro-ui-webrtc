@@ -265,10 +265,11 @@ enum WebRTCConverters {
 
   static func applySendParameters(_ input: RtpSendParameters, to native: RTCRtpParameters) {
     let existingByRid = Dictionary(
-      uniqueKeysWithValues: native.encodings.compactMap { enc -> (String, RTCRtpEncodingParameters)? in
+      native.encodings.compactMap { enc -> (String, RTCRtpEncodingParameters)? in
         guard let rid = enc.rid else { return nil }
         return (rid, enc)
-      }
+      },
+      uniquingKeysWith: { first, _ in first }
     )
 
     var updated: [RTCRtpEncodingParameters] = []
@@ -313,6 +314,7 @@ enum WebRTCConverters {
 
     for (key, stat) in report.statistics {
       var values: [String: StatsValue] = [:]
+      values.reserveCapacity(stat.values.count)
       for (fieldKey, rawVal) in stat.values {
         if let num = rawVal as? NSNumber {
           if CFGetTypeID(num) == CFBooleanGetTypeID() {

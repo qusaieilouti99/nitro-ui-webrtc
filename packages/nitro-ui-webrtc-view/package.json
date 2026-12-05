@@ -39,6 +39,9 @@
     "nitro-ui-renderer": "catalog:",
     "react": "catalog:"
   },
+  "peerDependencies": {
+    "nitro-ui-webrtc": "^1.0.0"
+  },
   "devDependencies": {
     "@types/react": "catalog:",
     "nitrogen": "catalog:",

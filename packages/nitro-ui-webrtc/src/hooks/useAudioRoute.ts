@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AudioSession } from '../specs/AudioSession.nitro'
 import type { AudioRoute, AudioRouteKind } from '../specs/types/AudioSessionTypes'
 
@@ -9,20 +9,33 @@ export interface UseAudioRouteResult {
   refresh: () => void
 }
 
+function readAvailableRoutesSafely(): AudioRoute[] {
+  try {
+    return AudioSession.getAvailableRoutes()
+  } catch {
+    return []
+  }
+}
+
 export function useAudioRoute(): UseAudioRouteResult {
-  const [routes, setRoutes] = useState<AudioRoute[]>(() => AudioSession.getAvailableRoutes())
+  const [routes, setRoutes] = useState<AudioRoute[]>(readAvailableRoutesSafely)
+  const routeEventSeqRef = useRef<number>(0)
 
   const refresh = useCallback(() => {
-    setRoutes(AudioSession.getAvailableRoutes())
+    setRoutes(readAvailableRoutesSafely())
   }, [])
 
   const selectRoute = useCallback(async (kind: AudioRouteKind) => {
+    const seqBefore = routeEventSeqRef.current
     await AudioSession.selectRoute(kind)
-    setRoutes(AudioSession.getAvailableRoutes())
+    if (routeEventSeqRef.current === seqBefore) {
+      setRoutes(readAvailableRoutesSafely())
+    }
   }, [])
 
   useEffect(() => {
     const sub = AudioSession.addOnRouteChangeListener((updated) => {
+      routeEventSeqRef.current += 1
       setRoutes(updated)
     })
     return () => {

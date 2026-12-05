@@ -33,13 +33,14 @@ export function useUserMedia(options: UseUserMediaOptions): UseUserMediaResult {
   const [videoTrack, setVideoTrack] = useState<VideoTrack | undefined>(undefined)
   const [isLoading, setIsLoading] = useState<boolean>(autoStart)
   const [error, setError] = useState<Error | undefined>(undefined)
-  const [isAudioEnabled, setIsAudioEnabled] = useState<boolean>(true)
-  const [isVideoEnabled, setIsVideoEnabled] = useState<boolean>(true)
+  const [isAudioEnabled, setIsAudioEnabled] = useState<boolean>(false)
+  const [isVideoEnabled, setIsVideoEnabled] = useState<boolean>(false)
 
   const tracksRef = useRef<{ audio?: AudioTrack; video?: VideoTrack }>({})
   const mountedRef = useRef(true)
+  const requestIdRef = useRef(0)
 
-  const stop = useCallback(() => {
+  const stopTracks = useCallback(() => {
     const currentAudio = tracksRef.current.audio
     const currentVideo = tracksRef.current.video
     tracksRef.current = {}
@@ -52,11 +53,22 @@ export function useUserMedia(options: UseUserMediaOptions): UseUserMediaResult {
     if (mountedRef.current) {
       setAudioTrack(undefined)
       setVideoTrack(undefined)
+      setIsAudioEnabled(false)
+      setIsVideoEnabled(false)
     }
   }, [])
 
+  const stop = useCallback(() => {
+    requestIdRef.current += 1
+    stopTracks()
+    if (mountedRef.current) {
+      setIsLoading(false)
+    }
+  }, [stopTracks])
+
   const start = useCallback(async () => {
-    stop()
+    const requestId = ++requestIdRef.current
+    stopTracks()
     if (mountedRef.current) {
       setIsLoading(true)
       setError(undefined)
@@ -65,13 +77,30 @@ export function useUserMedia(options: UseUserMediaOptions): UseUserMediaResult {
       const c = constraintsRef.current
       const wantVideo = c.enableVideo === true || c.video !== undefined
       const wantAudio = c.enableAudio === true || c.audio !== undefined
-      await MediaDevices.requestPermissions(wantVideo, wantAudio)
+
+      const permissions = await MediaDevices.requestPermissions(wantVideo, wantAudio)
+      if (!mountedRef.current || requestId !== requestIdRef.current) {
+        return
+      }
+
+      const denied: string[] = []
+      if (wantVideo && permissions.camera !== 'granted') {
+        denied.push(`camera (${permissions.camera})`)
+      }
+      if (wantAudio && permissions.microphone !== 'granted') {
+        denied.push(`microphone (${permissions.microphone})`)
+      }
+      if (denied.length > 0) {
+        throw new Error(`Media permission denied: ${denied.join(', ')}`)
+      }
+
       const result = await MediaDevices.getUserMedia(c)
-      if (!mountedRef.current) {
+      if (!mountedRef.current || requestId !== requestIdRef.current) {
         if (result.audioTrack !== undefined) result.audioTrack.stop()
         if (result.videoTrack !== undefined) result.videoTrack.stop()
         return
       }
+
       tracksRef.current = {
         audio: result.audioTrack,
         video: result.videoTrack,
@@ -81,15 +110,17 @@ export function useUserMedia(options: UseUserMediaOptions): UseUserMediaResult {
       setIsAudioEnabled(result.audioTrack !== undefined ? result.audioTrack.enabled : false)
       setIsVideoEnabled(result.videoTrack !== undefined ? result.videoTrack.enabled : false)
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && requestId === requestIdRef.current) {
         setError(err instanceof Error ? err : new Error(String(err)))
+        setIsAudioEnabled(false)
+        setIsVideoEnabled(false)
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && requestId === requestIdRef.current) {
         setIsLoading(false)
       }
     }
-  }, [stop])
+  }, [stopTracks])
 
   const toggleAudio = useCallback(() => {
     const track = tracksRef.current.audio

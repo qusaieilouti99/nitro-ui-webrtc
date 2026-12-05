@@ -3,6 +3,7 @@ package com.margelo.nitro.webrtcprocessors
 import android.graphics.Matrix
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import android.opengl.GLES30
 import org.webrtc.GlShader
 import org.webrtc.GlTextureFrameBuffer
 import org.webrtc.GlUtil
@@ -13,22 +14,37 @@ import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Hardware-accelerated OpenGL ES 2.0 video filter renderer running directly on WebRTC's
- * `SurfaceTextureHelper` EGL thread. Uses a 6-slot ref-tracked FBO pool with `glFinish()`
- * cross-context synchronization so MediaCodec and `<RTCVideoView>` never read a half-drawn
- * or overwritten texture (eliminating Android GPU filter flicker).
+ * Hardware-accelerated OpenGL ES 2.0/3.0 video filter renderer running directly on WebRTC's
+ * `SurfaceTextureHelper` EGL thread. Uses a 6-slot ref-tracked FBO pool with per-slot GLES 3.0
+ * `glFenceSync` + `glFlush()` pipelining (awaited only on slot reuse 6 frames later, falling back
+ * to `glFlush()` on GLES 2.0) so MediaCodec and `<RTCVideoView>` never stall the GPU pipeline or
+ * read an overwritten texture.
  */
 internal class GlVideoFilterRenderer {
   private class FboSlot {
     val fbo = GlTextureFrameBuffer(GLES20.GL_RGBA)
     val inUse = AtomicBoolean(false)
+    @Volatile var fenceSync: Long = 0L
+  }
+
+  private class CompiledShader(val shader: GlShader) {
+    val uTexMatrix: Int = shader.getUniformLocation("uTexMatrix")
+    val uFilterMode: Int = shader.getUniformLocation("uFilterMode")
+    val uIntensity: Int = shader.getUniformLocation("uIntensity")
+    val uTexelSize: Int = shader.getUniformLocation("uTexelSize")
+    val uTex: Int = shader.getUniformLocation("uTex")
   }
 
   private val fboPool = Array(6) { FboSlot() }
   private var nextHint = 0
+  private var released = false
 
-  private var oesShader: GlShader? = null
-  private var rgbShader: GlShader? = null
+  private var oesShader: CompiledShader? = null
+  private var rgbShader: CompiledShader? = null
+  private var gles3Checked = false
+  private var gles3Supported = false
+
+  private val identityMatrix = Matrix()
 
   private val fullRectVerts: FloatBuffer = GlUtil.createFloatBuffer(
     floatArrayOf(
@@ -46,6 +62,19 @@ internal class GlVideoFilterRenderer {
       1f, 1f
     )
   )
+
+  private fun isGles3(): Boolean {
+    if (!gles3Checked) {
+      gles3Checked = true
+      gles3Supported = try {
+        val version = GLES20.glGetString(GLES20.GL_VERSION) ?: ""
+        version.contains("OpenGL ES 3.")
+      } catch (_: Throwable) {
+        false
+      }
+    }
+    return gles3Supported
+  }
 
   private fun acquireFreeSlot(): FboSlot? {
     for (i in fboPool.indices) {
@@ -65,36 +94,47 @@ internal class GlVideoFilterRenderer {
     filter: VideoFilterType,
     intensity: Double
   ): VideoFrame? {
+    if (released) return null
     val width = texBuffer.width
     val height = texBuffer.height
     if (width <= 0 || height <= 0) return null
 
     val isOes = texBuffer.type == VideoFrame.TextureBuffer.Type.OES
-    val shader = ensureShader(isOes) ?: return null
+    val compiled = ensureShader(isOes) ?: return null
     val slot = acquireFreeSlot() ?: return null
 
     try {
+      // Wait only on this specific slot's prior fence (from ~6 frames ago) before overwriting it.
+      val priorSync = slot.fenceSync
+      if (priorSync != 0L) {
+        slot.fenceSync = 0L
+        if (isGles3()) {
+          try {
+            GLES30.glClientWaitSync(priorSync, GLES30.GL_SYNC_FLUSH_COMMANDS_BIT, 50_000_000L)
+            GLES30.glDeleteSync(priorSync)
+          } catch (_: Throwable) {
+          }
+        }
+      }
+
       val fbo = slot.fbo
       fbo.setSize(width, height)
-
-      val prevFbo = IntArray(1)
-      GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
 
       GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo.frameBufferId)
       GLES20.glViewport(0, 0, width, height)
       GLES20.glDisable(GLES20.GL_BLEND)
       GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
 
-      shader.useProgram()
+      compiled.shader.useProgram()
       val texMatrix = RendererCommon.convertMatrixFromAndroidGraphicsMatrix(texBuffer.transformMatrix)
-      GLES20.glUniformMatrix4fv(shader.getUniformLocation("uTexMatrix"), 1, false, texMatrix, 0)
-      GLES20.glUniform1i(shader.getUniformLocation("uFilterMode"), filter.value)
-      GLES20.glUniform1f(shader.getUniformLocation("uIntensity"), intensity.toFloat())
-      GLES20.glUniform2f(shader.getUniformLocation("uTexelSize"), 1f / width.toFloat(), 1f / height.toFloat())
-      GLES20.glUniform1i(shader.getUniformLocation("uTex"), 0)
+      GLES20.glUniformMatrix4fv(compiled.uTexMatrix, 1, false, texMatrix, 0)
+      GLES20.glUniform1i(compiled.uFilterMode, filter.value)
+      GLES20.glUniform1f(compiled.uIntensity, intensity.toFloat())
+      GLES20.glUniform2f(compiled.uTexelSize, 1f / width.toFloat(), 1f / height.toFloat())
+      GLES20.glUniform1i(compiled.uTex, 0)
 
-      shader.setVertexAttribArray("aPos", 2, fullRectVerts)
-      shader.setVertexAttribArray("aTex", 2, fullRectTex)
+      compiled.shader.setVertexAttribArray("aPos", 2, fullRectVerts)
+      compiled.shader.setVertexAttribArray("aTex", 2, fullRectTex)
 
       GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
       val texTarget = if (isOes) GLES11Ext.GL_TEXTURE_EXTERNAL_OES else GLES20.GL_TEXTURE_2D
@@ -103,18 +143,25 @@ internal class GlVideoFilterRenderer {
       GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
       GLES20.glBindTexture(texTarget, 0)
-      GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo[0])
+      GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
 
-      // Ensure GPU writes to the FBO texture complete before MediaCodec / EglRenderer sample it
-      // on shared EGL contexts.
-      GLES20.glFinish()
+      // Zero-stall GPU pipelining: insert a per-slot fence and flush the command buffer
+      // instead of calling glFinish().
+      if (isGles3()) {
+        try {
+          slot.fenceSync = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+        } catch (_: Throwable) {
+          slot.fenceSync = 0L
+        }
+      }
+      GLES20.glFlush()
 
       val outBuffer = TextureBufferImpl(
         width,
         height,
         VideoFrame.TextureBuffer.Type.RGB,
         fbo.textureId,
-        Matrix(),
+        identityMatrix,
         texBuffer.toI420Handler,
         texBuffer.yuvConverter,
         Runnable { slot.inUse.set(false) }
@@ -126,12 +173,51 @@ internal class GlVideoFilterRenderer {
     }
   }
 
-  private fun ensureShader(isOes: Boolean): GlShader? {
+  /**
+   * Releases all FBO textures, sync objects, and GL shaders. Must be invoked on the same
+   * `SurfaceTextureHelper` GL thread that ran `processTextureFrame`.
+   */
+  fun release() {
+    if (released) return
+    released = true
+    for (slot in fboPool) {
+      val sync = slot.fenceSync
+      if (sync != 0L) {
+        slot.fenceSync = 0L
+        if (gles3Supported) {
+          try {
+            GLES30.glDeleteSync(sync)
+          } catch (_: Throwable) {
+          }
+        }
+      }
+      try {
+        slot.fbo.release()
+      } catch (_: Throwable) {
+      }
+    }
+    try {
+      oesShader?.shader?.release()
+    } catch (_: Throwable) {
+    }
+    oesShader = null
+    try {
+      rgbShader?.shader?.release()
+    } catch (_: Throwable) {
+    }
+    rgbShader = null
+  }
+
+  private fun ensureShader(isOes: Boolean): CompiledShader? {
     return try {
       if (isOes) {
-        oesShader ?: GlShader(VERTEX_SHADER, buildFragmentShader(true)).also { oesShader = it }
+        oesShader ?: CompiledShader(GlShader(VERTEX_SHADER, buildFragmentShader(true))).also {
+          oesShader = it
+        }
       } else {
-        rgbShader ?: GlShader(VERTEX_SHADER, buildFragmentShader(false)).also { rgbShader = it }
+        rgbShader ?: CompiledShader(GlShader(VERTEX_SHADER, buildFragmentShader(false))).also {
+          rgbShader = it
+        }
       }
     } catch (_: Throwable) {
       null

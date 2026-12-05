@@ -35,6 +35,18 @@ export declare class FrameCryptor extends HybridObject {
   /** Decrypts and authenticates an SFrame AES-256-GCM frame buffer. Throws on tampering or wrong key. */
   decryptFrame(ciphertext: ArrayBuffer): ArrayBuffer
 
+  /**
+   * Asynchronous off-UI-thread variant of `encryptFrame` for large DataChannel payloads so
+   * NitroUI's single Main/UI thread never blocks during encryption.
+   */
+  encryptFrameAsync(plaintext: ArrayBuffer, frameCounter: number): Promise<ArrayBuffer>
+
+  /**
+   * Asynchronous off-UI-thread variant of `decryptFrame` for large DataChannel payloads so
+   * NitroUI's single Main/UI thread never blocks during decryption or ratchet search.
+   */
+  decryptFrameAsync(ciphertext: ArrayBuffer): Promise<ArrayBuffer>
+
   /** Native C++ pointer handle for attaching to `RtpSender.setNativeFrameEncryptor(...)`. */
   getNativeEncryptorHandle(): Int64
 

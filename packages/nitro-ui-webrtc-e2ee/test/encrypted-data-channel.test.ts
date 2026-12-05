@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import {
   EncryptedDataChannel,
+  decodeUtf8,
+  encodeUtf8,
   type DataChannelLike,
   type EncryptedMessageEvent,
 } from '../src/EncryptedDataChannel'
@@ -58,31 +60,38 @@ function createMockChannelPair(): [DataChannelLike, DataChannelLike] {
 }
 
 function createMockCryptor(secretByte: number): FrameCryptor {
+  const encrypt = (plaintext: ArrayBuffer, frameCounter: number): ArrayBuffer => {
+    const src = new Uint8Array(plaintext)
+    const out = new Uint8Array(src.byteLength + 2)
+    out[0] = secretByte
+    out[1] = frameCounter & 0xff
+    for (let i = 0; i < src.byteLength; i++) {
+      out[i + 2] = src[i] ^ secretByte
+    }
+    return out.buffer
+  }
+
+  const decrypt = (ciphertext: ArrayBuffer): ArrayBuffer => {
+    const src = new Uint8Array(ciphertext)
+    if (src.byteLength < 2 || src[0] !== secretByte) {
+      throw new Error('AES-256-GCM authentication tag mismatch')
+    }
+    const out = new Uint8Array(src.byteLength - 2)
+    for (let i = 0; i < out.byteLength; i++) {
+      out[i] = src[i + 2] ^ secretByte
+    }
+    return out.buffer
+  }
+
   return {
     participantId: 'room-demo',
     enabled: true,
     keyIndex: 0,
-    encryptFrame(plaintext: ArrayBuffer, frameCounter: number): ArrayBuffer {
-      const src = new Uint8Array(plaintext)
-      const out = new Uint8Array(src.byteLength + 2)
-      out[0] = secretByte
-      out[1] = frameCounter & 0xff
-      for (let i = 0; i < src.byteLength; i++) {
-        out[i + 2] = src[i] ^ secretByte
-      }
-      return out.buffer
-    },
-    decryptFrame(ciphertext: ArrayBuffer): ArrayBuffer {
-      const src = new Uint8Array(ciphertext)
-      if (src.byteLength < 2 || src[0] !== secretByte) {
-        throw new Error('AES-256-GCM authentication tag mismatch')
-      }
-      const out = new Uint8Array(src.byteLength - 2)
-      for (let i = 0; i < out.byteLength; i++) {
-        out[i] = src[i + 2] ^ secretByte
-      }
-      return out.buffer
-    },
+    encryptFrame: encrypt,
+    decryptFrame: decrypt,
+    encryptFrameAsync: async (plaintext: ArrayBuffer, frameCounter: number) =>
+      encrypt(plaintext, frameCounter),
+    decryptFrameAsync: async (ciphertext: ArrayBuffer) => decrypt(ciphertext),
   } as unknown as FrameCryptor
 }
 
@@ -104,6 +113,46 @@ describe('EncryptedDataChannel', () => {
     expect(received[0].text).toBe('hello nitro-ui')
   })
 
+  test('round-trips UTF-16 surrogate pairs and emojis in both sync and async modes', async () => {
+    const [chA, chB] = createMockChannelPair()
+    const a = new EncryptedDataChannel(chA, createMockCryptor(0x42), true)
+    const b = new EncryptedDataChannel(chB, createMockCryptor(0x42), true)
+
+    const received: EncryptedMessageEvent[] = []
+    b.addOnMessageListener((evt) => received.push(evt))
+
+    const emojiMessage = 'E2EE 🔐🚀👨‍👩‍👧‍👦 café 日本語 𝄞'
+    expect(decodeUtf8(encodeUtf8(emojiMessage))).toBe(emojiMessage)
+
+    const syncTx = a.sendText(emojiMessage)
+    expect(syncTx.sent).toBe(true)
+    expect(syncTx.encrypted).toBe(true)
+    expect(received[0].verified).toBe(true)
+    expect(received[0].text).toBe(emojiMessage)
+
+    const asyncTx = await a.sendTextAsync(emojiMessage)
+    expect(asyncTx.sent).toBe(true)
+    expect(asyncTx.encrypted).toBe(true)
+    expect(received[1].verified).toBe(true)
+    expect(received[1].text).toBe(emojiMessage)
+  })
+
+  test('rejects unencrypted plaintext downgrade when local E2EE is ON', () => {
+    const [chA, chB] = createMockChannelPair()
+    const b = new EncryptedDataChannel(chB, createMockCryptor(0x5a), true)
+
+    const receivedB: EncryptedMessageEvent[] = []
+    b.addOnMessageListener((evt) => receivedB.push(evt))
+
+    // Attacker or misconfigured peer injects raw plaintext while B has E2EE ON.
+    chA.sendText('spoofed plaintext')
+    expect(receivedB.length).toBe(1)
+    expect(receivedB[0].wireEncrypted).toBe(false)
+    expect(receivedB[0].verified).toBe(false)
+    expect(receivedB[0].text).toBeUndefined()
+    expect(receivedB[0].error).toContain('E2EE is ON')
+  })
+
   test('handles mid-call E2EE toggle OFF/ON and detects mismatched keys', () => {
     const [chA, chB] = createMockChannelPair()
     const a = new EncryptedDataChannel(chA, createMockCryptor(0x5a), true)
@@ -118,7 +167,7 @@ describe('EncryptedDataChannel', () => {
     expect(receivedB[0].verified).toBe(false)
     expect(receivedB[0].error).toContain('E2EE is OFF')
 
-    // A toggles OFF -> sends plaintext
+    // A toggles OFF -> sends plaintext (accepted as verified only because B has E2EE OFF)
     a.enabled = false
     a.sendText('plain')
     expect(receivedB[1].wireEncrypted).toBe(false)

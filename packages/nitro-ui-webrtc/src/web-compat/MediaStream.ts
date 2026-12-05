@@ -1,15 +1,28 @@
+import { CompatEventTarget, type CompatEvent } from './EventTarget'
 import type { MediaStreamTrack } from './MediaStreamTrack'
 
 let nextStreamId = 1
 
+export interface MediaStreamTrackEvent extends CompatEvent {
+  readonly track: MediaStreamTrack
+}
+
 /** W3C-compatible `MediaStream` container over NitroUI WebRTC tracks. */
-export class MediaStream {
+export class MediaStream extends CompatEventTarget {
   readonly id: string
+  onaddtrack: ((event: MediaStreamTrackEvent) => void) | null = null
+  onremovetrack: ((event: MediaStreamTrackEvent) => void) | null = null
+
   private readonly tracks: MediaStreamTrack[]
 
-  constructor(tracks?: MediaStreamTrack[], id?: string) {
+  constructor(tracksOrStream?: MediaStream | MediaStreamTrack[], id?: string) {
+    super()
     this.id = id === undefined ? `stream-${nextStreamId++}` : id
-    this.tracks = tracks === undefined ? [] : [...tracks]
+    if (tracksOrStream instanceof MediaStream) {
+      this.tracks = tracksOrStream.getTracks()
+    } else {
+      this.tracks = tracksOrStream === undefined ? [] : [...tracksOrStream]
+    }
   }
 
   get active(): boolean {
@@ -36,6 +49,7 @@ export class MediaStream {
   addTrack(track: MediaStreamTrack): void {
     if (!this.tracks.some((t) => t.id === track.id)) {
       this.tracks.push(track)
+      this.emitCompatEvent<MediaStreamTrackEvent>({ type: 'addtrack', track }, this.onaddtrack)
     }
   }
 
@@ -43,6 +57,17 @@ export class MediaStream {
     const idx = this.tracks.findIndex((t) => t.id === track.id)
     if (idx !== -1) {
       this.tracks.splice(idx, 1)
+      this.emitCompatEvent<MediaStreamTrackEvent>(
+        { type: 'removetrack', track },
+        this.onremovetrack
+      )
     }
+  }
+
+  clone(): MediaStream {
+    const clonedTracks = this.tracks.map((track) =>
+      typeof track.clone === 'function' ? track.clone() : track
+    )
+    return new MediaStream(clonedTracks)
   }
 }

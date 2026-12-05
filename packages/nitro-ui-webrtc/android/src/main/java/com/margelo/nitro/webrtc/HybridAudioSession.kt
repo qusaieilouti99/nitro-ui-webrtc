@@ -1,8 +1,10 @@
 package com.margelo.nitro.webrtc
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import com.margelo.nitro.core.Callback
@@ -15,7 +17,13 @@ class HybridAudioSession : HybridAudioSessionSpec() {
     private var nextListenerId = 1L
     private val routeListeners = LinkedHashMap<Long, Callback<(Array<AudioRoute>) -> Unit>>()
     private var deviceCallback: AudioDeviceCallback? = null
+    private var commDeviceListener: Any? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var legacyFocusListener: AudioManager.OnAudioFocusChangeListener? = null
+
     @Volatile private var manualAudioSession = false
+    @Volatile private var allowBluetooth = true
+    @Volatile private var configuredMode: AudioSessionMode = AudioSessionMode.VIDEO_CHAT
 
     private fun audioManager(): AudioManager {
       return WebRTCEngine.requireContext().getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -23,11 +31,17 @@ class HybridAudioSession : HybridAudioSessionSpec() {
 
     override fun configure(config: AudioSessionConfig): Promise<Unit> {
       return Promise.parallel(WebRTCEngine.audioExecutor) {
-        manualAudioSession = config.manualAudioSession ?: false
-        if (manualAudioSession) return@parallel
+        val manual = config.manualAudioSession ?: false
+        val btAllowed = config.allowBluetooth ?: true
+        val mode = config.mode ?: AudioSessionMode.VIDEO_CHAT
+
+        manualAudioSession = manual
+        allowBluetooth = btAllowed
+        configuredMode = mode
+
+        if (manual) return@parallel
 
         val am = audioManager()
-        val mode = config.mode ?: AudioSessionMode.VIDEO_CHAT
         am.mode = when (mode) {
           AudioSessionMode.VOICE_CHAT, AudioSessionMode.VIDEO_CHAT ->
             AudioManager.MODE_IN_COMMUNICATION
@@ -35,18 +49,39 @@ class HybridAudioSession : HybridAudioSessionSpec() {
             AudioManager.MODE_NORMAL
         }
 
-        val defaultSpeaker = config.defaultToSpeaker ?: (mode == AudioSessionMode.VIDEO_CHAT)
-        if (defaultSpeaker) {
-          applySpeakerRoute(am, true)
+        if (!btAllowed) {
+          clearBluetoothIfActive(am)
         }
+
+        val defaultSpeaker = config.defaultToSpeaker ?: (mode == AudioSessionMode.VIDEO_CHAT)
+        applySpeakerRoute(am, defaultSpeaker)
       }
     }
 
+    @Suppress("DEPRECATION")
     override fun setActive(active: Boolean): Promise<Unit> {
       return Promise.parallel(WebRTCEngine.audioExecutor) {
         if (manualAudioSession) return@parallel
         val am = audioManager()
-        am.mode = if (active) AudioManager.MODE_IN_COMMUNICATION else AudioManager.MODE_NORMAL
+        if (active) {
+          val mode = configuredMode
+          requestFocus(am, mode)
+          am.mode = when (mode) {
+            AudioSessionMode.VOICE_CHAT, AudioSessionMode.VIDEO_CHAT ->
+              AudioManager.MODE_IN_COMMUNICATION
+            AudioSessionMode.MEDIA, AudioSessionMode.AMBIENT ->
+              AudioManager.MODE_NORMAL
+          }
+        } else {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            am.clearCommunicationDevice()
+          } else {
+            stopBluetoothScoPreS(am)
+            am.isSpeakerphoneOn = false
+          }
+          abandonFocus(am)
+          am.mode = AudioManager.MODE_NORMAL
+        }
       }
     }
 
@@ -54,37 +89,54 @@ class HybridAudioSession : HybridAudioSessionSpec() {
       return computeRoutes(audioManager())
     }
 
+    @Suppress("DEPRECATION")
     override fun selectRoute(kind: AudioRouteKind): Promise<Unit> {
       return Promise.parallel(WebRTCEngine.audioExecutor) {
+        // When Telecom / ConnectionService owns audio routing, do not override it.
+        if (manualAudioSession) return@parallel
+
         val am = audioManager()
+        if (kind == AudioRouteKind.BLUETOOTH && !allowBluetooth) {
+          return@parallel
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-          val targetType = when (kind) {
-            AudioRouteKind.SPEAKER -> AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-            AudioRouteKind.EARPIECE -> AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-            AudioRouteKind.BLUETOOTH -> AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-            AudioRouteKind.WIRED -> AudioDeviceInfo.TYPE_WIRED_HEADSET
-            AudioRouteKind.UNKNOWN -> AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-          }
-          val target = am.availableCommunicationDevices.firstOrNull { it.type == targetType }
-            ?: if (kind == AudioRouteKind.WIRED) {
-              am.availableCommunicationDevices.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+          val commDevices = am.availableCommunicationDevices
+          val target: AudioDeviceInfo? = when (kind) {
+            AudioRouteKind.SPEAKER ->
+              commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            AudioRouteKind.EARPIECE ->
+              commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+            AudioRouteKind.BLUETOOTH ->
+              findPreferredBluetoothDevice(commDevices)
+            AudioRouteKind.WIRED ->
+              commDevices.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                  it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                  it.type == AudioDeviceInfo.TYPE_USB_HEADSET
               }
-            } else null
+            AudioRouteKind.UNKNOWN ->
+              null
+          }
 
           if (target != null) {
             am.setCommunicationDevice(target)
-          } else if (kind == AudioRouteKind.EARPIECE) {
+          } else if (kind == AudioRouteKind.EARPIECE || kind == AudioRouteKind.UNKNOWN) {
             am.clearCommunicationDevice()
           }
         } else {
           when (kind) {
-            AudioRouteKind.SPEAKER -> applySpeakerRoute(am, true)
-            AudioRouteKind.EARPIECE, AudioRouteKind.WIRED, AudioRouteKind.UNKNOWN -> applySpeakerRoute(am, false)
+            AudioRouteKind.SPEAKER -> {
+              stopBluetoothScoPreS(am)
+              am.isSpeakerphoneOn = true
+            }
+            AudioRouteKind.EARPIECE, AudioRouteKind.WIRED, AudioRouteKind.UNKNOWN -> {
+              stopBluetoothScoPreS(am)
+              am.isSpeakerphoneOn = false
+            }
             AudioRouteKind.BLUETOOTH -> {
-              @Suppress("DEPRECATION")
+              am.isSpeakerphoneOn = false
               am.startBluetoothSco()
-              @Suppress("DEPRECATION")
               am.isBluetoothScoOn = true
             }
           }
@@ -96,43 +148,175 @@ class HybridAudioSession : HybridAudioSessionSpec() {
       listener: Callback<(Array<AudioRoute>) -> Unit>
     ): ListenerSubscription {
       val id: Long
+      val callbackToRegister: AudioDeviceCallback?
+      val commListenerToRegister: Any?
+
       synchronized(lock) {
         id = nextListenerId++
         routeListeners[id] = listener
-        ensureDeviceCallbackLocked()
+        if (deviceCallback == null) {
+          val am = audioManager()
+          val cb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+              notifyRouteListeners(am)
+            }
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+              notifyRouteListeners(am)
+            }
+          }
+          deviceCallback = cb
+          callbackToRegister = cb
+        } else {
+          callbackToRegister = null
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && commDeviceListener == null) {
+          val am = audioManager()
+          val cl = AudioManager.OnCommunicationDeviceChangedListener {
+            notifyRouteListeners(am)
+          }
+          commDeviceListener = cl
+          commListenerToRegister = cl
+        } else {
+          commListenerToRegister = null
+        }
       }
+
+      if (callbackToRegister != null || commListenerToRegister != null) {
+        val am = audioManager()
+        callbackToRegister?.let { am.registerAudioDeviceCallback(it, null) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && commListenerToRegister != null) {
+          am.addOnCommunicationDeviceChangedListener(
+            WebRTCEngine.audioExecutor,
+            commListenerToRegister as AudioManager.OnCommunicationDeviceChangedListener
+          )
+        }
+      }
+
       return ListenerSubscription(Callback.native {
+        val callbackToUnregister: AudioDeviceCallback?
+        val commListenerToUnregister: Any?
         synchronized(lock) {
           routeListeners.remove(id)
           if (routeListeners.isEmpty()) {
-            deviceCallback?.let { cb ->
-              audioManager().unregisterAudioDeviceCallback(cb)
-            }
+            callbackToUnregister = deviceCallback
             deviceCallback = null
+            commListenerToUnregister = commDeviceListener
+            commDeviceListener = null
+          } else {
+            callbackToUnregister = null
+            commListenerToUnregister = null
+          }
+        }
+        if (callbackToUnregister != null || commListenerToUnregister != null) {
+          val am = audioManager()
+          callbackToUnregister?.let { am.unregisterAudioDeviceCallback(it) }
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && commListenerToUnregister != null) {
+            am.removeOnCommunicationDeviceChangedListener(
+              commListenerToUnregister as AudioManager.OnCommunicationDeviceChangedListener
+            )
           }
         }
       })
-    }
-
-    private fun ensureDeviceCallbackLocked() {
-      if (deviceCallback != null) return
-      val am = audioManager()
-      val cb = object : AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-          notifyRouteListeners(am)
-        }
-        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-          notifyRouteListeners(am)
-        }
-      }
-      deviceCallback = cb
-      am.registerAudioDeviceCallback(cb, null)
     }
 
     private fun notifyRouteListeners(am: AudioManager) {
       val routes = computeRoutes(am)
       val listeners = synchronized(lock) { routeListeners.values.toList() }
       listeners.forEach { it.callAndForget(routes) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun requestFocus(am: AudioManager, mode: AudioSessionMode) {
+      val focusListener = AudioManager.OnAudioFocusChangeListener { }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val isComm = mode == AudioSessionMode.VOICE_CHAT || mode == AudioSessionMode.VIDEO_CHAT
+        val attrs = AudioAttributes.Builder()
+          .setUsage(
+            if (isComm) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA
+          )
+          .setContentType(
+            if (isComm) AudioAttributes.CONTENT_TYPE_SPEECH else AudioAttributes.CONTENT_TYPE_MUSIC
+          )
+          .build()
+        val request = AudioFocusRequest.Builder(
+          if (isComm) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT else AudioManager.AUDIOFOCUS_GAIN
+        )
+          .setAudioAttributes(attrs)
+          .setAcceptsDelayedFocusGain(false)
+          .setOnAudioFocusChangeListener(focusListener)
+          .build()
+
+        val previous = synchronized(lock) {
+          val old = audioFocusRequest
+          audioFocusRequest = request
+          old
+        }
+        if (previous != null) {
+          try {
+            am.abandonAudioFocusRequest(previous)
+          } catch (_: Throwable) {
+          }
+        }
+        am.requestAudioFocus(request)
+      } else {
+        val stream = if (mode == AudioSessionMode.VOICE_CHAT || mode == AudioSessionMode.VIDEO_CHAT) {
+          AudioManager.STREAM_VOICE_CALL
+        } else {
+          AudioManager.STREAM_MUSIC
+        }
+        synchronized(lock) { legacyFocusListener = focusListener }
+        am.requestAudioFocus(focusListener, stream, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+      }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun abandonFocus(am: AudioManager) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val req = synchronized(lock) {
+          val current = audioFocusRequest
+          audioFocusRequest = null
+          current
+        }
+        if (req != null) {
+          try {
+            am.abandonAudioFocusRequest(req)
+          } catch (_: Throwable) {
+          }
+        }
+      } else {
+        val listener = synchronized(lock) {
+          val current = legacyFocusListener
+          legacyFocusListener = null
+          current
+        }
+        if (listener != null) {
+          am.abandonAudioFocus(listener)
+        }
+      }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun stopBluetoothScoPreS(am: AudioManager) {
+      if (am.isBluetoothScoOn) {
+        am.isBluetoothScoOn = false
+      }
+      try {
+        am.stopBluetoothSco()
+      } catch (_: Throwable) {
+      }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun clearBluetoothIfActive(am: AudioManager) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val activeType = am.communicationDevice?.type
+        if (activeType != null && isCommunicationBluetoothType(activeType)) {
+          am.clearCommunicationDevice()
+        }
+      } else {
+        stopBluetoothScoPreS(am)
+      }
     }
 
     @Suppress("DEPRECATION")
@@ -143,21 +327,64 @@ class HybridAudioSession : HybridAudioSessionSpec() {
             .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
             ?.let { am.setCommunicationDevice(it) }
         } else {
-          am.clearCommunicationDevice()
+          val activeType = am.communicationDevice?.type
+          if (activeType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+            am.clearCommunicationDevice()
+          }
         }
       } else {
+        if (speaker) {
+          stopBluetoothScoPreS(am)
+        }
         am.isSpeakerphoneOn = speaker
       }
     }
 
+    private fun isCommunicationBluetoothType(type: Int): Boolean {
+      if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) return true
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && type == AudioDeviceInfo.TYPE_HEARING_AID) {
+        return true
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+        return true
+      }
+      return false
+    }
+
+    private fun findPreferredBluetoothDevice(devices: List<AudioDeviceInfo>): AudioDeviceInfo? {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }?.let { return it }
+      }
+      devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }?.let { return it }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_HEARING_AID }?.let { return it }
+      }
+      return null
+    }
+
     @Suppress("DEPRECATION")
     private fun computeRoutes(am: AudioManager): Array<AudioRoute> {
-      val activeType: Int? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        am.communicationDevice?.type
+      val activeId: Int?
+      val activeType: Int?
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val comm = am.communicationDevice
+        activeId = comm?.id
+        activeType = comm?.type
+      } else if (am.isBluetoothScoOn) {
+        activeId = null
+        activeType = AudioDeviceInfo.TYPE_BLUETOOTH_SCO
       } else if (am.isSpeakerphoneOn) {
-        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        activeId = null
+        activeType = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
       } else {
-        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+        activeId = null
+        activeType = AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+      }
+
+      val candidateDevices: List<AudioDeviceInfo> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        am.availableCommunicationDevices
+      } else {
+        am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
       }
 
       val routes = ArrayList<AudioRoute>()
@@ -169,36 +396,52 @@ class HybridAudioSession : HybridAudioSessionSpec() {
           isActive = activeType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
         )
       )
-      routes.add(
-        AudioRoute(
-          id = "earpiece",
-          name = "Earpiece",
-          kind = AudioRouteKind.EARPIECE,
-          isActive = activeType == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-        )
-      )
 
-      for (device in am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
-        when (device.type) {
-          AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> {
-            routes.add(
-              AudioRoute(
-                id = "bt-${device.id}",
-                name = device.productName?.toString() ?: "Bluetooth",
-                kind = AudioRouteKind.BLUETOOTH,
-                isActive = activeType == device.type
+      val hasEarpiece = candidateDevices.any { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+      if (hasEarpiece) {
+        routes.add(
+          AudioRoute(
+            id = "earpiece",
+            name = "Earpiece",
+            kind = AudioRouteKind.EARPIECE,
+            isActive = activeType == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+          )
+        )
+      }
+
+      val seenIds = HashSet<String>()
+      for (device in candidateDevices) {
+        when {
+          isCommunicationBluetoothType(device.type) -> {
+            if (!allowBluetooth) continue
+            val routeId = "bt-${device.id}"
+            if (seenIds.add(routeId)) {
+              routes.add(
+                AudioRoute(
+                  id = routeId,
+                  name = device.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Bluetooth",
+                  kind = AudioRouteKind.BLUETOOTH,
+                  isActive = (activeId != null && activeId == device.id) ||
+                    (activeId == null && activeType == device.type)
+                )
               )
-            )
+            }
           }
-          AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET -> {
-            routes.add(
-              AudioRoute(
-                id = "wired-${device.id}",
-                name = device.productName?.toString() ?: "Wired Headset",
-                kind = AudioRouteKind.WIRED,
-                isActive = activeType == device.type
+          device.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            device.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            device.type == AudioDeviceInfo.TYPE_USB_HEADSET -> {
+            val routeId = "wired-${device.id}"
+            if (seenIds.add(routeId)) {
+              routes.add(
+                AudioRoute(
+                  id = routeId,
+                  name = device.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Wired Headset",
+                  kind = AudioRouteKind.WIRED,
+                  isActive = (activeId != null && activeId == device.id) ||
+                    (activeId == null && activeType == device.type)
+                )
               )
-            )
+            }
           }
         }
       }

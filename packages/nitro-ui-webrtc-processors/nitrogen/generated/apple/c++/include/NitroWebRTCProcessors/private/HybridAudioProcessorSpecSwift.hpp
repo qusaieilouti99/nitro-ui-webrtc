@@ -61,6 +61,8 @@ namespace margelo::nitro::webrtcprocessors {
     static void setFilter(const swift::String& trackId, ::NitroWebRTCProcessors::AudioFilterType filter, const swift::Optional<double>& intensity);
     static void clearFilter(const swift::String& trackId);
     static ::NitroWebRTCProcessors::AudioFilterType getActiveFilter(const swift::String& trackId);
+    // Static properties
+    static bool getIsInPlaceAudioProcessingSupported();
 
   protected:
     const std::shared_ptr<const HybridClass>& getHybridClass() override {

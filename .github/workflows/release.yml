@@ -71,6 +71,17 @@ jobs:
       - run: bun run typecheck
       - run: bun run test
 
+      - name: Run C++20 E2EE Crypto Tests (ASan + UBSan)
+        run: |
+          set -euo pipefail
+          clang++ -std=c++20 -O2 -Wall -Wextra \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
+            packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
+            packages/nitro-ui-webrtc-e2ee/cpp/test/sframe_crypto_test.cpp \
+            -o /tmp/sframe_crypto_test
+          /tmp/sframe_crypto_test
+
       - name: Stamp version across all 5 packages
         env:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
@@ -98,6 +109,11 @@ jobs:
           NPM_CONFIG_TOKEN: ${{ secrets.NPM_TOKEN }}
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
+          set -euo pipefail
+          if [ "${{ steps.meta.outputs.dry_run }}" != "true" ] && [ -z "$NPM_CONFIG_TOKEN" ]; then
+            echo "::error::NPM_TOKEN secret is missing for a non-dry-run release. Aborting so an unpublished GitHub Release is never created."
+            exit 1
+          fi
           FLAGS="--access public --tag ${{ steps.meta.outputs.dist_tag }}"
           if [ "${{ steps.meta.outputs.dry_run }}" = "true" ]; then
             FLAGS="$FLAGS --dry-run"
@@ -113,10 +129,6 @@ jobs:
               echo "Skipping ${PKG_NAME}@${RELEASE_VERSION} (already published on npm)."
               continue
             fi
-            if [ -z "$NPM_CONFIG_TOKEN" ] && [ "${{ steps.meta.outputs.dry_run }}" != "true" ]; then
-              echo "NPM_TOKEN secret is not set; skipping npm publish for ${PKG_NAME}@${RELEASE_VERSION}."
-              continue
-            fi
             echo "Publishing $dir ($FLAGS)..."
             (cd "$dir" && bun publish $FLAGS)
           done
@@ -126,6 +138,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
           EXTRA_FLAGS=""
           if [ "${{ steps.meta.outputs.prerelease }}" = "true" ]; then

@@ -2,6 +2,7 @@ export {
   EncryptedDataChannel,
   type DataChannelLike,
   type EncryptedMessageEvent,
+  type SendTextResult,
 } from './EncryptedDataChannel'
 export {
   attachFrameCryptor,

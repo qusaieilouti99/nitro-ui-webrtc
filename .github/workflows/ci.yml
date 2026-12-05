@@ -19,9 +19,29 @@ jobs:
       - run: bun run test
       - run: bun run prepare:example
 
+  cpp-e2ee-tests:
+    name: C++ E2EE Crypto Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and run SFrame AES-256-GCM / HKDF C++20 tests (ASan + UBSan)
+        run: |
+          set -euo pipefail
+          clang++ -std=c++20 -O2 -Wall -Wextra \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
+            packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
+            packages/nitro-ui-webrtc-e2ee/cpp/test/sframe_crypto_test.cpp \
+            -o /tmp/sframe_crypto_test
+          /tmp/sframe_crypto_test
+
   android-native-build:
     runs-on: ubuntu-latest
-    needs: typecheck-and-test
+    needs: [typecheck-and-test, cpp-e2ee-tests]
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -41,10 +61,13 @@ jobs:
       - name: Build Android Debug APK
         working-directory: apps/example/android
         run: ./gradlew assembleDebug --no-daemon
+      - name: Build Android Release APK (verify R8 minification & consumer-rules.pro)
+        working-directory: apps/example/android
+        run: ./gradlew assembleRelease --no-daemon
 
   ios-native-build:
     runs-on: macos-15
-    needs: typecheck-and-test
+    needs: [typecheck-and-test, cpp-e2ee-tests]
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -55,6 +78,7 @@ jobs:
       - name: Build iOS Simulator target (requires Xcode with Swift 6.4+)
         working-directory: apps/example/ios
         run: |
+          set -euo pipefail
           LATEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
           sudo xcode-select -s "$LATEST_XCODE"
           xcodebuild -version

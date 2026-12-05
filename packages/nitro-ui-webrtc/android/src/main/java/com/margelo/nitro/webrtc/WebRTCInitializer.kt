@@ -10,11 +10,12 @@ import java.lang.ref.WeakReference
  */
 object WebRTCInitializer : NitroActivityInitializer {
   @Volatile
-  internal var currentActivity: WeakReference<NitroActivity>? = null
+  var currentActivity: WeakReference<NitroActivity>? = null
     private set
 
   override fun onCreate(activity: NitroActivity) {
     currentActivity = WeakReference(activity)
     WebRTCEngine.initialize(activity.applicationContext)
+    WebRTCEngine.warmUpAsync()
   }
 }

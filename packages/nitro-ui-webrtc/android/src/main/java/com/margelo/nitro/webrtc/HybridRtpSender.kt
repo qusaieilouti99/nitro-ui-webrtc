@@ -1,30 +1,27 @@
 package com.margelo.nitro.webrtc
 
 import com.margelo.nitro.core.Promise
-import org.webrtc.FrameEncryptor
 import org.webrtc.PeerConnection as NativePeerConnection
 import org.webrtc.RtpSender as NativeRtpSender
+import java.lang.ref.WeakReference
+import java.lang.reflect.Method
 
 class HybridRtpSender(
   internal val nativeSender: NativeRtpSender,
-  private val peerConnection: NativePeerConnection?,
+  peerConnection: NativePeerConnection?,
 ) : HybridRtpSenderSpec() {
+  private val peerConnectionRef: WeakReference<NativePeerConnection>? =
+    peerConnection?.let { WeakReference(it) }
+  private val cachedId: String = nativeSender.id()
+
   override val id: String
-    get() = nativeSender.id()
+    get() = cachedId
 
   override val track: HybridMediaStreamTrackSpec?
     get() = nativeSender.track()?.let { WebRTCConverters.wrapTrack(it) }
 
   override val supportsNativeFrameEncryption: Boolean
-    get() = findBridgeMethod() != null
-
-  private fun findBridgeMethod(): java.lang.reflect.Method? {
-    return try {
-      nativeSender.javaClass.getMethod("setNitroFrameEncryptorBridge", Long::class.javaPrimitiveType)
-    } catch (_: NoSuchMethodException) {
-      null
-    }
-  }
+    get() = bridgeMethod != null
 
   override fun replaceTrack(track: HybridMediaStreamTrackSpec?): Promise<Unit> {
     return Promise.parallel(WebRTCEngine.signalingExecutor) {
@@ -55,7 +52,7 @@ class HybridRtpSender(
   }
 
   override fun getStats(): Promise<RTCStatsReport> {
-    val pc = peerConnection
+    val pc = peerConnectionRef?.get()
       ?: return Promise.rejected(IllegalStateException("PeerConnection is no longer active."))
     val promise = Promise<RTCStatsReport>()
     pc.getStats { report ->
@@ -65,17 +62,30 @@ class HybridRtpSender(
   }
 
   override fun setNativeFrameEncryptor(nativePointer: Long) {
-    val bridgeMethod = findBridgeMethod()
-    if (bridgeMethod != null) {
-      bridgeMethod.invoke(nativeSender, nativePointer)
+    val method = bridgeMethod
+    if (method != null) {
+      method.invoke(nativeSender, nativePointer)
       return
     }
     if (nativePointer == 0L) {
       nativeSender.setFrameEncryptor(null)
     } else {
-      nativeSender.setFrameEncryptor(FrameEncryptor { nativePointer })
+      throw UnsupportedOperationException(
+        "Native RTP frame encryption/decryption requires the nitro-ui-webrtc Chromium build with NitroFrameCryptorBridge hooks."
+      )
     }
   }
 
-  companion object : HybridRtpSenderSpec.Companion
+  companion object : HybridRtpSenderSpec.Companion {
+    private val bridgeMethod: Method? by lazy {
+      try {
+        NativeRtpSender::class.java.getMethod(
+          "setNitroFrameEncryptorBridge",
+          Long::class.javaPrimitiveType
+        )
+      } catch (_: NoSuchMethodException) {
+        null
+      }
+    }
+  }
 }

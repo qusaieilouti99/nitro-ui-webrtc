@@ -27,24 +27,56 @@ fi
 cd src
 git fetch origin "$BRANCH"
 git checkout -f FETCH_HEAD
+CHROMIUM_COMMIT="$(git rev-parse HEAD)"
 gclient sync --with_branch_heads --nohooks --jobs 8
 gclient runhooks
 
 if [ "$APPLY_E2EE_HOOKS" = "1" ]; then
-  echo "Applying nitro-ui-webrtc iOS sdk/objc FrameCryptor hooks..."
+  echo "Applying nitro-ui-webrtc iOS sdk/objc FrameCryptor v2 hooks..."
   python3 "$REPO_ROOT/engine/patches/apply-ios-frame-cryptor-hooks.py" "$WORK_DIR/src"
 fi
 
 python3 tools_webrtc/ios/build_ios_libs.py \
   --build_config release \
   --arch device:arm64 simulator:arm64 simulator:x64 \
-  --extra-gn-args 'rtc_include_tests=false rtc_build_examples=false rtc_enable_symbol_export=true enable_dsyms=false use_rtti=true'
+  --extra-gn-args 'rtc_include_tests=false rtc_build_examples=false rtc_enable_symbol_export=true enable_dsyms=true use_rtti=true'
 
-rm -rf "$OUT_DIR/WebRTC.xcframework"
+rm -rf "$OUT_DIR/WebRTC.xcframework" "$OUT_DIR/WebRTC.dSYMs"
 cp -R out_ios_libs/WebRTC.xcframework "$OUT_DIR/WebRTC.xcframework"
 
+# Collect standalone dSYM bundles if emitted outside the XCFramework slices, preserving slice names.
+DSYM_PATHS="$(find out_ios_libs -maxdepth 3 -name '*.dSYM' -not -path 'out_ios_libs/WebRTC.xcframework/*' || true)"
+if [ -n "$DSYM_PATHS" ]; then
+  mkdir -p "$OUT_DIR/WebRTC.dSYMs"
+  while IFS= read -r dsym; do
+    if [ -n "$dsym" ]; then
+      slice_dir="$(basename "$(dirname "$dsym")")"
+      mkdir -p "$OUT_DIR/WebRTC.dSYMs/$slice_dir"
+      cp -R "$dsym" "$OUT_DIR/WebRTC.dSYMs/$slice_dir/"
+    fi
+  done <<< "$DSYM_PATHS"
+fi
+
 cd "$OUT_DIR"
+rm -f WebRTC.xcframework.zip WebRTC.dSYMs.zip
 zip -r -y WebRTC.xcframework.zip WebRTC.xcframework
 shasum -a 256 WebRTC.xcframework.zip > WebRTC.xcframework.zip.sha256
+
+if [ -d "$OUT_DIR/WebRTC.dSYMs" ]; then
+  zip -r -y WebRTC.dSYMs.zip WebRTC.dSYMs
+  shasum -a 256 WebRTC.dSYMs.zip > WebRTC.dSYMs.zip.sha256
+fi
+
+cat > "$OUT_DIR/BUILD_INFO.txt" <<EOF
+platform=ios
+branch=${BRANCH}
+chromium_commit=${CHROMIUM_COMMIT}
+apply_e2ee_hooks=${APPLY_E2EE_HOOKS}
+bridge_abi_version=2
+enable_dsyms=true
+built_at_utc=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+EOF
+
 echo "Built $OUT_DIR/WebRTC.xcframework.zip"
 cat WebRTC.xcframework.zip.sha256
+cat "$OUT_DIR/BUILD_INFO.txt"
