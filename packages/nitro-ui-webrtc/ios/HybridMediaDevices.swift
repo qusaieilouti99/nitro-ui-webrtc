@@ -53,6 +53,7 @@ final class HybridMediaDevices: HybridMediaDevicesSpec {
   }
 
   static func checkPermissions() throws -> any Promise<MediaPermissions> {
+    WebRTCEngine.shared.warmUpAsync()
     let cameraStatus = mapAVAuthorizationStatus(AVCaptureDevice.authorizationStatus(for: .video))
     let micStatus = mapAVAuthorizationStatus(AVCaptureDevice.authorizationStatus(for: .audio))
     return Promise___NitroWebRTC__MediaPermissions.resolved(
@@ -61,6 +62,7 @@ final class HybridMediaDevices: HybridMediaDevicesSpec {
   }
 
   static func requestPermissions(camera: Bool, microphone: Bool) throws -> any Promise<MediaPermissions> {
+    WebRTCEngine.shared.warmUpAsync()
     return Promise___NitroWebRTC__MediaPermissions.async {
       if camera && AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
         _ = await AVCaptureDevice.requestAccess(for: .video)

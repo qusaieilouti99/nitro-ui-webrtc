@@ -404,12 +404,14 @@ struct ReplayWindow {
   }
 };
 
-uint32_t validateKeyIndex(double keyIndex) {
-  if (!std::isfinite(keyIndex) || keyIndex < 0.0 || keyIndex > 255.0 ||
+uint64_t validateKeyIndex(double keyIndex) {
+  if (!std::isfinite(keyIndex) || keyIndex < 0.0 ||
+      keyIndex > static_cast<double>(HybridKeyProvider::kMaxSafeKeyIndex) ||
       std::floor(keyIndex) != keyIndex) {
-    throw std::invalid_argument("keyIndex must be an integer between 0 and 255.");
+    throw std::invalid_argument(
+        "keyIndex must be a safe non-negative integer in [0, 9007199254740991].");
   }
-  return static_cast<uint32_t>(keyIndex);
+  return static_cast<uint64_t>(keyIndex);
 }
 
 uint64_t validateRequestedCounter(double frameCounter) {
@@ -428,9 +430,9 @@ uint64_t validateRequestedCounter(double frameCounter) {
 // while Chromium's media worker is still active.
 struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCore> {
   const std::string participantId;
-  std::shared_ptr<HybridKeyProvider> keyProvider;
+  const std::shared_ptr<HybridKeyProvider> keyProvider;
   std::atomic<bool> enabled{true};
-  std::atomic<uint32_t> keyIndex{0};
+  std::atomic<uint64_t> keyIndex{0};
   std::atomic<uint64_t> lastIssuedCounter{generateInitialSessionCounter()};
   std::atomic<uint64_t> encryptedFrames{0};
   std::atomic<uint64_t> decryptedFrames{0};
@@ -441,9 +443,11 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
   std::mutex replayMutex;
   std::unordered_map<ReplayKey, ReplayWindow, ReplayKeyHash> replayWindows;
 
-  // Ratchet DoS protection state
-  std::atomic<uint32_t> consecutiveRatchetFailures{0};
-  std::atomic<int64_t> ratchetCooldownUntilMs{0};
+  // Ratchet DoS protection state (guarded by ratchetStateMutex; ratchetGuardActive avoids locking on happy path)
+  std::mutex ratchetStateMutex;
+  uint32_t consecutiveRatchetFailures{0};
+  int64_t ratchetCooldownUntilMs{0};
+  std::atomic<bool> ratchetGuardActive{false};
   // Brief transition window after enabled flips true -> false so late in-flight
   // encrypted RTP frames are still decrypted cleanly while new plaintext passes through.
   std::atomic<int64_t> unsealGraceUntilMs{0};
@@ -465,9 +469,15 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
       uint8_t* outData,
       size_t outCapacity,
       size_t* outWritten) {
-    auto* core = static_cast<CryptorCore*>(context);
-    if (!core) return -1;
-    return core->encryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, nullptr, 0);
+    try {
+      auto* core = static_cast<CryptorCore*>(context);
+      if (!core) return -1;
+      return core->encryptRaw(
+          mediaType, inData, inSize, outData, outCapacity, outWritten, nullptr, 0);
+    } catch (...) {
+      if (outWritten) *outWritten = 0;
+      return -99;
+    }
   }
 
   static int bridgeDecryptThunk(
@@ -479,9 +489,15 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
       uint8_t* outData,
       size_t outCapacity,
       size_t* outWritten) {
-    auto* core = static_cast<CryptorCore*>(context);
-    if (!core) return -1;
-    return core->decryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, nullptr, 0);
+    try {
+      auto* core = static_cast<CryptorCore*>(context);
+      if (!core) return -1;
+      return core->decryptRaw(
+          mediaType, inData, inSize, outData, outCapacity, outWritten, nullptr, 0);
+    } catch (...) {
+      if (outWritten) *outWritten = 0;
+      return -99;
+    }
   }
 
   static int bridgeEncryptV2Thunk(
@@ -495,9 +511,15 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
       uint8_t* outData,
       size_t outCapacity,
       size_t* outWritten) {
-    auto* core = static_cast<CryptorCore*>(context);
-    if (!core) return -1;
-    return core->encryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, aad, aadSize);
+    try {
+      auto* core = static_cast<CryptorCore*>(context);
+      if (!core) return -1;
+      return core->encryptRaw(
+          mediaType, inData, inSize, outData, outCapacity, outWritten, aad, aadSize);
+    } catch (...) {
+      if (outWritten) *outWritten = 0;
+      return -99;
+    }
   }
 
   static int bridgeDecryptV2Thunk(
@@ -513,19 +535,31 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
       uint8_t* outData,
       size_t outCapacity,
       size_t* outWritten) {
-    auto* core = static_cast<CryptorCore*>(context);
-    if (!core) return -1;
-    return core->decryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, aad, aadSize);
+    try {
+      auto* core = static_cast<CryptorCore*>(context);
+      if (!core) return -1;
+      return core->decryptRaw(
+          mediaType, inData, inSize, outData, outCapacity, outWritten, aad, aadSize);
+    } catch (...) {
+      if (outWritten) *outWritten = 0;
+      return -99;
+    }
   }
 
   static void bridgeRetainThunk(void* context) {
-    auto* core = static_cast<CryptorCore*>(context);
-    if (core) core->retainExternal();
+    try {
+      auto* core = static_cast<CryptorCore*>(context);
+      if (core) core->retainExternal();
+    } catch (...) {
+    }
   }
 
   static void bridgeReleaseThunk(void* context) {
-    auto* core = static_cast<CryptorCore*>(context);
-    if (core) core->releaseExternal();
+    try {
+      auto* core = static_cast<CryptorCore*>(context);
+      if (core) core->releaseExternal();
+    } catch (...) {
+    }
   }
 
   static size_t bridgeMaxCiphertextThunk(void* /*context*/, size_t plaintextSize) {
@@ -646,13 +680,14 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     return it->second.accept(counter);
   }
 
-  void clearReplayAndCooldown() {
-    {
-      std::lock_guard<std::mutex> lock(replayMutex);
-      replayWindows.clear();
+  void resetRatchetGuard() {
+    if (!ratchetGuardActive.load(std::memory_order_acquire)) {
+      return;
     }
-    consecutiveRatchetFailures.store(0, std::memory_order_relaxed);
-    ratchetCooldownUntilMs.store(0, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(ratchetStateMutex);
+    consecutiveRatchetFailures = 0;
+    ratchetCooldownUntilMs = 0;
+    ratchetGuardActive.store(false, std::memory_order_release);
   }
 
   // Side-effect-free decrypt attempt used only during the brief unseal grace window
@@ -724,8 +759,7 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
         outPlaintext.clear();
         return false;
       }
-      consecutiveRatchetFailures.store(0, std::memory_order_relaxed);
-      ratchetCooldownUntilMs.store(0, std::memory_order_relaxed);
+      resetRatchetGuard();
       return true;
     };
 
@@ -734,7 +768,7 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
       return true;
     }
 
-    // 2. Grace window: up to 2 previous epochs (in-flight video after audio ratcheted).
+    // 2. Grace window: up to 4 previous epochs (in-flight frames across multi-step ratchets).
     for (const auto& prev : snapshot.previous) {
       if (tryMaterial(prev)) {
         return true;
@@ -748,19 +782,30 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     }
 
     const int64_t nowMs = steadyNowMs();
-    if (nowMs < ratchetCooldownUntilMs.load(std::memory_order_relaxed)) {
-      return false;
+    {
+      std::lock_guard<std::mutex> lock(ratchetStateMutex);
+      if (nowMs < ratchetCooldownUntilMs) {
+        return false;
+      }
+      if (ratchetCooldownUntilMs != 0) {
+        ratchetCooldownUntilMs = 0;
+        consecutiveRatchetFailures = 0;
+        ratchetGuardActive.store(false, std::memory_order_release);
+      }
     }
 
     const uint64_t baseGen = snapshot.current->generation;
     const auto suite = keyProvider->cipherSuite();
-    auto candidate = std::make_shared<crypto::DerivedKeyMaterial>(*snapshot.current);
+    std::shared_ptr<const crypto::DerivedKeyMaterial> candidate = snapshot.current;
+    std::vector<std::shared_ptr<const crypto::DerivedKeyMaterial>> ratchetedChain;
+    ratchetedChain.reserve(maxSteps);
     for (size_t step = 1; step <= maxSteps; ++step) {
       auto nextRaw = crypto::ratchetRawKey(candidate->rawKey, keyProvider->ratchetSalt(), suite);
       auto nextMat = std::make_shared<crypto::DerivedKeyMaterial>(
           crypto::deriveSFrameMaterial(nextRaw, header.keyId, suite, baseGen + step));
       crypto::secureZero(nextRaw.data(), nextRaw.size());
-      candidate = std::move(nextMat);
+      candidate = nextMat;
+      ratchetedChain.push_back(std::move(nextMat));
 
       if (crypto::sframeDecrypt(*candidate, header, packet, outPlaintext, extraAad)) {
         if (!acceptReplayCounter(candidate->generation, header.keyId, mediaType, header.frameCounter)) {
@@ -768,18 +813,31 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
           outPlaintext.clear();
           return false;
         }
-        if (keyProvider->commitRatchetedKey(participantId, header.keyId, baseGen, candidate)) {
-          keyRatchets.fetch_add(step, std::memory_order_relaxed);
+        if (const uint64_t advanced = keyProvider->commitRatchetedKey(
+                participantId, header.keyId, baseGen, ratchetedChain);
+            advanced > 0) {
+          keyRatchets.fetch_add(advanced, std::memory_order_relaxed);
         }
-        consecutiveRatchetFailures.store(0, std::memory_order_relaxed);
-        ratchetCooldownUntilMs.store(0, std::memory_order_relaxed);
+        resetRatchetGuard();
         return true;
       }
     }
 
-    const uint32_t failures = consecutiveRatchetFailures.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (failures >= kRatchetFailureBurstLimit) {
-      ratchetCooldownUntilMs.store(nowMs + kRatchetCooldownMs, std::memory_order_relaxed);
+    const int64_t failNowMs = steadyNowMs();
+    {
+      std::lock_guard<std::mutex> lock(ratchetStateMutex);
+      if (failNowMs >= ratchetCooldownUntilMs) {
+        if (ratchetCooldownUntilMs != 0) {
+          ratchetCooldownUntilMs = 0;
+          consecutiveRatchetFailures = 0;
+        }
+        ++consecutiveRatchetFailures;
+        if (consecutiveRatchetFailures >= kRatchetFailureBurstLimit) {
+          ratchetCooldownUntilMs = failNowMs + kRatchetCooldownMs;
+          consecutiveRatchetFailures = 0;
+        }
+        ratchetGuardActive.store(true, std::memory_order_release);
+      }
     }
     return false;
   }
@@ -795,43 +853,13 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
       size_t aadSize) {
     if ((!inData && inSize > 0) || !outData || !outWritten) return -1;
     if (!enabled.load(std::memory_order_acquire)) {
-      const int64_t graceUntil = unsealGraceUntilMs.load(std::memory_order_acquire);
-      if (graceUntil > 0 && steadyNowMs() < graceUntil && inSize > 0) {
-        std::vector<uint8_t> unescaped;
-        std::span<const uint8_t> candidatePacket(inData, inSize);
-        if (mediaType == kMediaTypeVideo) {
-          const auto loc = findEncryptedH264Nal(inData, inSize);
-          if (loc.found && loc.payloadOffset < inSize) {
-            unescaped = rbspUnescape(inData + loc.payloadOffset, inSize - loc.payloadOffset);
-            candidatePacket = std::span<const uint8_t>(unescaped.data(), unescaped.size());
-          }
-        }
-        crypto::SFrameHeader graceHeader{};
-        if (crypto::parseSFrameHeader(candidatePacket, graceHeader)) {
-          std::vector<uint8_t> outPlaintext;
-          if (tryDecryptInUnsealGrace(
-                  static_cast<uint8_t>(mediaType & 0xFF),
-                  graceHeader,
-                  candidatePacket,
-                  buildMediaExtraAad(mediaType),
-                  outPlaintext)) {
-            if (outPlaintext.size() > outCapacity) return -5;
-            if (!outPlaintext.empty()) {
-              std::memcpy(outData, outPlaintext.data(), outPlaintext.size());
-            }
-            *outWritten = outPlaintext.size();
-            decryptedFrames.fetch_add(1, std::memory_order_relaxed);
-            return 0;
-          }
-        }
-      }
       if (inSize > outCapacity) return -2;
       if (inSize > 0) std::memcpy(outData, inData, inSize);
       *outWritten = inSize;
       return 0;
     }
 
-    const uint32_t idx = keyIndex.load(std::memory_order_relaxed);
+    const uint64_t idx = keyIndex.load(std::memory_order_relaxed);
     auto material = keyProvider->getDerivedKey(participantId, idx);
     if (!material) return -3;
 
@@ -973,10 +1001,10 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
   }
 
   std::vector<uint8_t> encryptBuffer(std::span<const uint8_t> plaintext, uint64_t requestedCounter) {
-    if (!enabled.load(std::memory_order_relaxed)) {
+    if (!enabled.load(std::memory_order_acquire)) {
       return std::vector<uint8_t>(plaintext.begin(), plaintext.end());
     }
-    const uint32_t idx = keyIndex.load(std::memory_order_relaxed);
+    const uint64_t idx = keyIndex.load(std::memory_order_relaxed);
     auto material = keyProvider->getDerivedKey(participantId, idx);
     if (!material) {
       throw std::runtime_error("No E2EE key set for participant '" + participantId + "'.");
@@ -991,7 +1019,7 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
   }
 
   std::vector<uint8_t> decryptBuffer(std::span<const uint8_t> packet) {
-    if (!enabled.load(std::memory_order_relaxed)) {
+    if (!enabled.load(std::memory_order_acquire)) {
       return std::vector<uint8_t>(packet.begin(), packet.end());
     }
     crypto::SFrameHeader header{};
@@ -1037,7 +1065,7 @@ std::string HybridFrameCryptor::getParticipantId() {
 }
 
 bool HybridFrameCryptor::getEnabled() {
-  return _core->enabled.load(std::memory_order_relaxed);
+  return _core->enabled.load(std::memory_order_acquire);
 }
 
 void HybridFrameCryptor::setEnabled(bool enabled) {
@@ -1177,7 +1205,6 @@ void HybridFrameCryptor::resetStats() {
   _core->decryptedFrames.store(0, std::memory_order_relaxed);
   _core->decryptionFailures.store(0, std::memory_order_relaxed);
   _core->keyRatchets.store(0, std::memory_order_relaxed);
-  _core->clearReplayAndCooldown();
 }
 
 } // namespace margelo::nitro::webrtce2ee

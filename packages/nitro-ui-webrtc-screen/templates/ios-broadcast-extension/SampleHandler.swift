@@ -16,18 +16,40 @@ import ReplayKit
 /// 4. Replace `appGroupIdentifier` below with your App Group ID.
 final class SampleHandler: RPBroadcastSampleHandler {
   private let appGroupIdentifier = "group.com.example.nitrouiwebrtc"
-  private let socketFileName = "nitro-webrtc-screen.sock"
+  private let socketFileName = "nw.sock"
 
   private static let headerByteCount = 28
+  private static let maxConnectAttempts = 10
+  private static let connectRetryIntervalUsecs: useconds_t = 150_000
 
+  private let controlQueue = DispatchQueue(
+    label: "com.nitroui.webrtcscreen.broadcast.control",
+    qos: .userInitiated
+  )
   private var socketFD: Int32 = -1
+  private var readSource: DispatchSourceRead?
+  private var isFinished = false
   // Non-blocking drop-if-busy gate so ReplayKit never queues frames and hits the 50 MB jetsam limit.
   private let sendLock = NSLock()
   private var frameBuffer = [UInt8]()
 
   override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
-    connectToHostAppSocket()
-    postDarwinNotification("com.nitroui.webrtc.broadcast.started")
+    sendLock.lock()
+    isFinished = false
+    sendLock.unlock()
+
+    do {
+      try connectToHostAppSocket()
+      postDarwinNotification("com.nitroui.webrtc.broadcast.started")
+    } catch {
+      sendLock.lock()
+      let shouldFinish = !isFinished
+      isFinished = true
+      sendLock.unlock()
+      if shouldFinish {
+        finishBroadcastWithError(error)
+      }
+    }
   }
 
   override func broadcastPaused() {
@@ -39,7 +61,11 @@ final class SampleHandler: RPBroadcastSampleHandler {
   }
 
   override func broadcastFinished() {
-    closeSocket()
+    sendLock.lock()
+    isFinished = true
+    closeSocketLocked()
+    frameBuffer.removeAll(keepingCapacity: false)
+    sendLock.unlock()
     postDarwinNotification("com.nitroui.webrtc.broadcast.finished")
   }
 
@@ -52,18 +78,28 @@ final class SampleHandler: RPBroadcastSampleHandler {
       return
     }
 
+    let hostDisconnected = transmitVideoFrame(pixelBuffer: pixelBuffer, sampleBuffer: sampleBuffer)
+    if hostDisconnected {
+      notifyBroadcastStoppedByHost()
+    }
+  }
+
+  private func transmitVideoFrame(
+    pixelBuffer: CVPixelBuffer,
+    sampleBuffer: CMSampleBuffer
+  ) -> Bool {
     // Drop frame immediately if a previous frame is still being transmitted over IPC.
-    guard sendLock.try() else { return }
+    guard sendLock.try() else { return false }
     defer { sendLock.unlock() }
 
-    guard socketFD >= 0 else { return }
+    guard socketFD >= 0 else { return false }
 
     CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
     defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
 
     let width = CVPixelBufferGetWidth(pixelBuffer)
     let height = CVPixelBufferGetHeight(pixelBuffer)
-    guard width > 0, height > 0 else { return }
+    guard width > 0, height > 0 else { return false }
 
     let pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
     let rotation = extractRotationDegrees(from: sampleBuffer)
@@ -75,7 +111,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
       pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
     )
     let isBGRA = (pixelFormat == kCVPixelFormatType_32BGRA)
-    guard isNV12 || isBGRA else { return }
+    guard isNV12 || isBGRA else { return false }
 
     let payloadByteCount: Int
     if isNV12 {
@@ -149,7 +185,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
       }
     }
 
-    guard packedOk else { return }
+    guard packedOk else { return false }
 
     let sent = frameBuffer.withUnsafeBytes { raw -> Bool in
       guard let base = raw.baseAddress else { return false }
@@ -157,7 +193,12 @@ final class SampleHandler: RPBroadcastSampleHandler {
     }
     if !sent {
       closeSocketLocked()
+      if !isFinished {
+        isFinished = true
+        return true
+      }
     }
+    return false
   }
 
   private func extractRotationDegrees(from sampleBuffer: CMSampleBuffer) -> UInt32 {
@@ -180,34 +221,44 @@ final class SampleHandler: RPBroadcastSampleHandler {
     }
   }
 
-  private func connectToHostAppSocket() {
-    sendLock.lock()
-    defer { sendLock.unlock() }
+  private func buildSocketPath(containerURL: URL) -> String {
+    // Normalize /private/var/ -> /var/ (saves 8 bytes) so the App Group socket path fits
+    // within Darwin's 104-byte sockaddr_un.sun_path limit on all physical iOS devices.
+    var basePath = containerURL.path
+    if basePath.hasPrefix("/private/var/") {
+      basePath = "/var/" + basePath.dropFirst("/private/var/".count)
+    }
+    return (basePath as NSString).appendingPathComponent(socketFileName)
+  }
 
+  private func connectToHostAppSocket() throws {
     guard let container = FileManager.default.containerURL(
       forSecurityApplicationGroupIdentifier: appGroupIdentifier
     ) else {
-      return
+      throw NSError(
+        domain: "NitroWebRTCScreen",
+        code: Int(ENOENT),
+        userInfo: [
+          NSLocalizedDescriptionKey:
+            "Unable to resolve App Group container '\(appGroupIdentifier)'. Verify App Group entitlements."
+        ]
+      )
     }
-    let path = container.appendingPathComponent(socketFileName).path
-    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-    guard fd >= 0 else { return }
 
-    // Prevent SIGPIPE from killing the Broadcast Upload Extension if the host disconnects.
-    var noSigPipe: Int32 = 1
-    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-
-    // Bound socket send wait so a stalled host never backs up ReplayKit buffers.
-    var timeout = timeval(tv_sec: 0, tv_usec: 100_000)
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-
+    let path = buildSocketPath(containerURL: container)
     var addr = sockaddr_un()
     addr.sun_family = sa_family_t(AF_UNIX)
     let pathBytes = path.utf8CString
     let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
     guard pathBytes.count <= maxLen else {
-      close(fd)
-      return
+      throw NSError(
+        domain: "NitroWebRTCScreen",
+        code: Int(ENAMETOOLONG),
+        userInfo: [
+          NSLocalizedDescriptionKey:
+            "App Group Unix socket path exceeds Darwin's \(maxLen)-byte sun_path limit (\(pathBytes.count) bytes): \(path)"
+        ]
+      )
     }
     withUnsafeMutableBytes(of: &addr.sun_path) { raw in
       for i in 0..<pathBytes.count {
@@ -215,30 +266,137 @@ final class SampleHandler: RPBroadcastSampleHandler {
       }
     }
 
-    let res = withUnsafePointer(to: &addr) { ptr in
-      ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-        connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+    var lastErrno: Int32 = ECONNREFUSED
+    for attempt in 0..<Self.maxConnectAttempts {
+      sendLock.lock()
+      let alreadyFinished = isFinished
+      sendLock.unlock()
+      if alreadyFinished { return }
+
+      let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+      guard fd >= 0 else {
+        throw NSError(
+          domain: "NitroWebRTCScreen",
+          code: Int(errno),
+          userInfo: [NSLocalizedDescriptionKey: "Failed to create broadcast IPC socket."]
+        )
+      }
+
+      // Prevent SIGPIPE from killing the Broadcast Upload Extension if the host disconnects.
+      var noSigPipe: Int32 = 1
+      setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+
+      // Bound socket send wait so a stalled host never backs up ReplayKit buffers.
+      var timeout = timeval(tv_sec: 0, tv_usec: 100_000)
+      setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+
+      let res = withUnsafePointer(to: &addr) { ptr in
+        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+          Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+      }
+      if res == 0 {
+        sendLock.lock()
+        if isFinished {
+          sendLock.unlock()
+          Darwin.close(fd)
+          return
+        }
+        attachSocketLocked(fd)
+        sendLock.unlock()
+        return
+      }
+
+      lastErrno = errno
+      Darwin.close(fd)
+
+      if attempt + 1 < Self.maxConnectAttempts &&
+         (lastErrno == ENOENT || lastErrno == ECONNREFUSED || lastErrno == EAGAIN || lastErrno == EINTR) {
+        usleep(Self.connectRetryIntervalUsecs)
+        continue
+      }
+      break
+    }
+
+    throw NSError(
+      domain: "NitroWebRTCScreen",
+      code: Int(lastErrno),
+      userInfo: [
+        NSLocalizedDescriptionKey:
+          "Could not connect to host app screen capture receiver (errno \(lastErrno))."
+      ]
+    )
+  }
+
+  private func attachSocketLocked(_ fd: Int32) {
+    closeSocketLocked()
+    socketFD = fd
+
+    let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: controlQueue)
+    source.setEventHandler { [weak self] in
+      self?.handleHostControlEvent(fd: fd)
+    }
+    source.setCancelHandler { [weak self] in
+      if let self {
+        self.sendLock.lock()
+        Darwin.close(fd)
+        self.sendLock.unlock()
+      } else {
+        Darwin.close(fd)
       }
     }
-    if res == 0 {
-      socketFD = fd
-    } else {
-      close(fd)
+    readSource = source
+    source.resume()
+  }
+
+  private func handleHostControlEvent(fd: Int32) {
+    var byte: UInt8 = 0
+    let n = Darwin.recv(fd, &byte, 1, MSG_DONTWAIT)
+    if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+      return
+    }
+
+    var shouldFinishBroadcast = false
+    sendLock.lock()
+    if socketFD == fd {
+      closeSocketLocked()
+    }
+    if !isFinished {
+      isFinished = true
+      shouldFinishBroadcast = true
+    }
+    sendLock.unlock()
+
+    if shouldFinishBroadcast {
+      notifyBroadcastStoppedByHost()
     }
   }
 
-  private func closeSocket() {
-    sendLock.lock()
-    closeSocketLocked()
-    frameBuffer.removeAll(keepingCapacity: false)
-    sendLock.unlock()
+  private func notifyBroadcastStoppedByHost() {
+    finishBroadcastWithError(
+      NSError(
+        domain: "NitroWebRTCScreen",
+        code: 0,
+        userInfo: [NSLocalizedDescriptionKey: "Screen sharing stopped by app."]
+      )
+    )
   }
 
   private func closeSocketLocked() {
-    if socketFD >= 0 {
-      shutdown(socketFD, SHUT_RDWR)
-      close(socketFD)
-      socketFD = -1
+    let fd = socketFD
+    socketFD = -1
+    let source = readSource
+    readSource = nil
+
+    if fd >= 0 {
+      shutdown(fd, SHUT_RDWR)
+      if let source {
+        source.cancel()
+      } else {
+        Darwin.close(fd)
+      }
+    } else {
+      source?.cancel()
     }
   }
 

@@ -55,6 +55,7 @@ namespace margelo::nitro::webrtce2ee {
       virtual void setKey(const std::string& participantId, const ArrayBuffer& key, double keyIndex) = 0;
       virtual ArrayBuffer ratchetSharedKey(double keyIndex) = 0;
       virtual ArrayBuffer ratchetKey(const std::string& participantId, double keyIndex) = 0;
+      virtual std::optional<ArrayBuffer> exportSharedKey(const std::optional<double>& keyIndex) = 0;
       virtual std::optional<ArrayBuffer> exportKey(const std::string& participantId, double keyIndex) = 0;
       virtual bool hasKey(const std::string& participantId, double keyIndex) = 0;
       virtual void clearKeys() = 0;

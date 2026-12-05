@@ -13,6 +13,7 @@ final class WebRTCEngine {
   let renderQueue = DispatchQueue(label: "com.nitroui.webrtc.render", qos: .userInteractive)
 
   private let lock = NSLock()
+  private let factoryLock = NSLock()
   private var _factory: RTCPeerConnectionFactory?
   private var _hasScheduledWarmUp = false
 
@@ -22,12 +23,19 @@ final class WebRTCEngine {
   private var _activeDataChannels = 0
   private var _activeVideoViews = 0
 
-  private init() {}
+  private init() {
+    warmUpAsync()
+  }
+
+  /// Triggers background warmup of SSL and `RTCPeerConnectionFactory` on `signalingQueue`.
+  static func warmUp() {
+    shared.warmUpAsync()
+  }
 
   /// Pre-warms SSL and the Chromium PeerConnectionFactory off the main thread.
   func warmUpAsync() {
     lock.lock()
-    if _factory != nil || _hasScheduledWarmUp {
+    if _hasScheduledWarmUp {
       lock.unlock()
       return
     }
@@ -42,8 +50,8 @@ final class WebRTCEngine {
 
   /// Lazily initializes SSL and the hardware-accelerated encoder/decoder factory.
   var factory: RTCPeerConnectionFactory {
-    lock.lock()
-    defer { lock.unlock() }
+    factoryLock.lock()
+    defer { factoryLock.unlock() }
     if let existing = _factory {
       return existing
     }

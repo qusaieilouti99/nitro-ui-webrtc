@@ -24,8 +24,10 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
   }()
 
   private static let maxPoolBufferCount = 16
+  private static let maxPoolEntries = 4
   private static let poolLock = NSLock()
   private static var pixelBufferPools: [String: CVPixelBufferPool] = [:]
+  private static var pixelBufferPoolOrder: [String] = []
 
   public static func setFilter(
     trackId: String,
@@ -66,13 +68,16 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
 
   private static func flushPools(removeAll: Bool) {
     poolLock.lock()
-    for pool in pixelBufferPools.values {
-      CVPixelBufferPoolFlush(pool, .excessBuffers)
-    }
+    let poolsToFlush = Array(pixelBufferPools.values)
     if removeAll {
       pixelBufferPools.removeAll()
+      pixelBufferPoolOrder.removeAll()
     }
     poolLock.unlock()
+
+    for pool in poolsToFlush {
+      CVPixelBufferPoolFlush(pool, .excessBuffers)
+    }
   }
 
   private static func registerProcessorBlock(
@@ -154,13 +159,28 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
       outputImage = inputImage.applyingFilter("CIColorInvert")
     }
 
-    guard let destBuffer = dequeueNV12PixelBuffer(width: width, height: height) else {
+    let sourceFormat = CVPixelBufferGetPixelFormatType(sourcePixelBuffer)
+    let outputFormat = matchedNV12PixelFormat(for: sourceFormat)
+    guard let destBuffer = dequeueNV12PixelBuffer(
+      width: width,
+      height: height,
+      pixelFormat: outputFormat
+    ) else {
       return frame
     }
 
+    CVBufferRemoveAllAttachments(destBuffer)
     CVBufferPropagateAttachments(sourcePixelBuffer, destBuffer)
     ciContext.render(outputImage, to: destBuffer)
-    let rtcDest = RTCCVPixelBuffer(pixelBuffer: destBuffer)
+    let rtcDest = RTCCVPixelBuffer(
+      pixelBuffer: destBuffer,
+      adaptedWidth: cvBuffer.width,
+      adaptedHeight: cvBuffer.height,
+      cropWidth: cvBuffer.cropWidth,
+      cropHeight: cvBuffer.cropHeight,
+      cropX: cvBuffer.cropX,
+      cropY: cvBuffer.cropY
+    )
     return RTCVideoFrame(
       buffer: rtcDest,
       rotation: frame.rotation,
@@ -168,16 +188,42 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
     )
   }
 
-  private static func dequeueNV12PixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
-    let key = "\(width)x\(height)"
+  private static func matchedNV12PixelFormat(for sourceFormat: OSType) -> OSType {
+    switch sourceFormat {
+    case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+         kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:
+      return kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+         kCVPixelFormatType_420YpCbCr10BiPlanarFullRange:
+      return kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+    default:
+      return kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+    }
+  }
+
+  private static func dequeueNV12PixelBuffer(
+    width: Int,
+    height: Int,
+    pixelFormat: OSType
+  ) -> CVPixelBuffer? {
+    let key = "\(width)x\(height)_\(pixelFormat)"
+    var evictedPools: [CVPixelBufferPool] = []
+
     poolLock.lock()
     var pool = pixelBufferPools[key]
-    if pool == nil {
+    if pool != nil {
+      if pixelBufferPoolOrder.last != key {
+        if let idx = pixelBufferPoolOrder.firstIndex(of: key) {
+          pixelBufferPoolOrder.remove(at: idx)
+        }
+        pixelBufferPoolOrder.append(key)
+      }
+    } else {
       let poolAttrs: [CFString: Any] = [
         kCVPixelBufferPoolMinimumBufferCountKey: 4,
       ]
       let bufferAttrs: [CFString: Any] = [
-        kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        kCVPixelBufferPixelFormatTypeKey: pixelFormat,
         kCVPixelBufferWidthKey: width,
         kCVPixelBufferHeightKey: height,
         kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
@@ -191,11 +237,22 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
         &createdPool
       )
       if status == kCVReturnSuccess, let createdPool {
+        while pixelBufferPools.count >= maxPoolEntries, !pixelBufferPoolOrder.isEmpty {
+          let oldestKey = pixelBufferPoolOrder.removeFirst()
+          if let evicted = pixelBufferPools.removeValue(forKey: oldestKey) {
+            evictedPools.append(evicted)
+          }
+        }
         pixelBufferPools[key] = createdPool
+        pixelBufferPoolOrder.append(key)
         pool = createdPool
       }
     }
     poolLock.unlock()
+
+    for evicted in evictedPools {
+      CVPixelBufferPoolFlush(evicted, .excessBuffers)
+    }
 
     guard let pool else { return nil }
     let auxAttrs: [CFString: Any] = [

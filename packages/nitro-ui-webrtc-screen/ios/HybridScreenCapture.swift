@@ -10,7 +10,7 @@ internal import UIKit
 internal import WebRTC
 
 final class HybridScreenCapture: HybridScreenCaptureSpec {
-  private static let socketFileName = "nitro-webrtc-screen.sock"
+  private static let socketFileName = "nw.sock"
   private static let broadcastStartedNotification = "com.nitroui.webrtc.broadcast.started"
   private static let broadcastFinishedNotification = "com.nitroui.webrtc.broadcast.finished"
   private static let darwinObserverToken = NSObject()
@@ -171,7 +171,7 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
         return
       }
 
-      let socketPath = containerURL.appendingPathComponent(socketFileName).path
+      let socketPath = buildSocketPath(containerURL: containerURL)
       let factory = resolveSharedFactory()
       let source = factory.videoSource()
       applyOutputFormat(to: source, options: options)
@@ -221,7 +221,7 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
       updateStatus(state: .starting, trackId: preparedTrackId, error: nil)
       let picker = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
       picker.preferredExtension = extensionId
-      picker.showsMicrophoneButton = options.captureAudio ?? false
+      picker.showsMicrophoneButton = false
       for subview in picker.subviews {
         if let button = subview as? UIButton {
           button.sendActions(for: .allTouchEvents)
@@ -343,6 +343,16 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
 
   // MARK: - Helpers & Core Bridge
 
+  private static func buildSocketPath(containerURL: URL) -> String {
+    // Normalize /private/var/ -> /var/ (saves 8 bytes) so the App Group socket path fits
+    // within Darwin's 104-byte sockaddr_un.sun_path limit on all physical iOS devices.
+    var basePath = containerURL.path
+    if basePath.hasPrefix("/private/var/") {
+      basePath = "/var/" + basePath.dropFirst("/private/var/".count)
+    }
+    return (basePath as NSString).appendingPathComponent(socketFileName)
+  }
+
   private static func applyOutputFormat(to source: RTCVideoSource, options: ScreenCaptureOptions) {
     guard options.width != nil || options.height != nil || options.fps != nil else { return }
     let width = Int32(max(16, Int(options.width ?? 1280)))
@@ -462,6 +472,7 @@ private final class BroadcastSocketReceiver {
   private static let headerByteCount = 28
   private static let maxPayloadBytes = 64 * 1024 * 1024
   private static let maxPoolBufferCount = 6
+  private static let stopControlByte: UInt8 = 0x01
 
   private let socketPath: String
   private let onFrame: (RTCVideoFrame) -> Void
@@ -501,7 +512,14 @@ private final class BroadcastSocketReceiver {
     let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
     guard pathBytes.count <= maxLen else {
       close(fd)
-      throw POSIXError(.ENAMETOOLONG)
+      throw NSError(
+        domain: "NitroWebRTCScreen",
+        code: Int(ENAMETOOLONG),
+        userInfo: [
+          NSLocalizedDescriptionKey:
+            "App Group Unix socket path exceeds Darwin's \(maxLen)-byte sun_path limit (\(pathBytes.count) bytes): \(socketPath)"
+        ]
+      )
     }
     withUnsafeMutableBytes(of: &addr.sun_path) { raw in
       for i in 0..<pathBytes.count {
@@ -539,15 +557,21 @@ private final class BroadcastSocketReceiver {
     fdLock.lock()
     isRunning = false
     let lfd = listenFD
-    let cfd = clientFD
     listenFD = -1
-    clientFD = -1
+    if clientFD >= 0 {
+      // Send a 1-byte stop signal and shut down while holding fdLock so acceptLoop cannot
+      // close clientFD concurrently, and so the Broadcast Upload Extension immediately stops
+      // even when the screen is static.
+      var stopSignal = Self.stopControlByte
+      _ = withUnsafeBytes(of: &stopSignal) { raw -> Int in
+        guard let base = raw.baseAddress else { return -1 }
+        return Darwin.send(clientFD, base, 1, MSG_DONTWAIT)
+      }
+      shutdown(clientFD, SHUT_RDWR)
+      clientFD = -1
+    }
     fdLock.unlock()
 
-    if cfd >= 0 {
-      shutdown(cfd, SHUT_RDWR)
-      close(cfd)
-    }
     if lfd >= 0 {
       shutdown(lfd, SHUT_RDWR)
       close(lfd)
@@ -604,47 +628,51 @@ private final class BroadcastSocketReceiver {
     var headerBytes = [UInt8](repeating: 0, count: Self.headerByteCount)
 
     while true {
-      let headerOk = headerBytes.withUnsafeMutableBytes { buf -> Bool in
-        guard let base = buf.baseAddress else { return false }
-        return readExact(fd, base, Self.headerByteCount)
+      let shouldContinue = autoreleasepool { () -> Bool in
+        let headerOk = headerBytes.withUnsafeMutableBytes { buf -> Bool in
+          guard let base = buf.baseAddress else { return false }
+          return readExact(fd, base, Self.headerByteCount)
+        }
+        guard headerOk else { return false }
+
+        let width = Int(readUInt32LE(headerBytes, offset: 0))
+        let height = Int(readUInt32LE(headerBytes, offset: 4))
+        let pixelFormat = OSType(readUInt32LE(headerBytes, offset: 8))
+        let rotationDeg = readUInt32LE(headerBytes, offset: 12)
+        let timestampNs = readInt64LE(headerBytes, offset: 16)
+        let byteCount = Int(readUInt32LE(headerBytes, offset: 24))
+
+        guard width > 0, height > 0, width <= 8192, height <= 8192,
+              byteCount > 0, byteCount <= Self.maxPayloadBytes else {
+          return false
+        }
+
+        if payloadScratch.count < byteCount {
+          payloadScratch = [UInt8](repeating: 0, count: byteCount)
+        }
+
+        let payloadOk = payloadScratch.withUnsafeMutableBytes { buf -> Bool in
+          guard let base = buf.baseAddress else { return false }
+          return readExact(fd, base, byteCount)
+        }
+        guard payloadOk else { return false }
+
+        guard let pixelBuffer = buildPixelBuffer(
+          width: width,
+          height: height,
+          pixelFormat: pixelFormat,
+          byteCount: byteCount
+        ) else {
+          return true
+        }
+
+        let rotation = rtcRotation(fromDegrees: rotationDeg)
+        let rtcBuffer = RTCCVPixelBuffer(pixelBuffer: pixelBuffer)
+        let frame = RTCVideoFrame(buffer: rtcBuffer, rotation: rotation, timeStampNs: timestampNs)
+        onFrame(frame)
+        return true
       }
-      guard headerOk else { break }
-
-      let width = Int(readUInt32LE(headerBytes, offset: 0))
-      let height = Int(readUInt32LE(headerBytes, offset: 4))
-      let pixelFormat = OSType(readUInt32LE(headerBytes, offset: 8))
-      let rotationDeg = readUInt32LE(headerBytes, offset: 12)
-      let timestampNs = readInt64LE(headerBytes, offset: 16)
-      let byteCount = Int(readUInt32LE(headerBytes, offset: 24))
-
-      guard width > 0, height > 0, width <= 8192, height <= 8192,
-            byteCount > 0, byteCount <= Self.maxPayloadBytes else {
-        break
-      }
-
-      if payloadScratch.count < byteCount {
-        payloadScratch = [UInt8](repeating: 0, count: byteCount)
-      }
-
-      let payloadOk = payloadScratch.withUnsafeMutableBytes { buf -> Bool in
-        guard let base = buf.baseAddress else { return false }
-        return readExact(fd, base, byteCount)
-      }
-      guard payloadOk else { break }
-
-      guard let pixelBuffer = buildPixelBuffer(
-        width: width,
-        height: height,
-        pixelFormat: pixelFormat,
-        byteCount: byteCount
-      ) else {
-        continue
-      }
-
-      let rotation = rtcRotation(fromDegrees: rotationDeg)
-      let rtcBuffer = RTCCVPixelBuffer(pixelBuffer: pixelBuffer)
-      let frame = RTCVideoFrame(buffer: rtcBuffer, rotation: rotation, timeStampNs: timestampNs)
-      onFrame(frame)
+      if !shouldContinue { break }
     }
   }
 

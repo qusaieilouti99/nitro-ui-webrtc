@@ -77,11 +77,9 @@ class HybridVideoProcessor : HybridVideoProcessorSpec() {
 
     private fun releaseTrackRenderers(trackId: String) {
       val renderersForTrack = trackRenderers.remove(trackId) ?: return
-      for ((handler, renderer) in renderersForTrack) {
+      for ((_, renderer) in renderersForTrack) {
         try {
-          if (handler.looper.thread.isAlive) {
-            handler.post { renderer.release() }
-          }
+          renderer.release()
         } catch (_: Throwable) {
         }
       }
@@ -90,7 +88,7 @@ class HybridVideoProcessor : HybridVideoProcessorSpec() {
 
     private fun obtainGlRenderer(trackId: String, handler: Handler): GlVideoFilterRenderer {
       val perHandler = trackRenderers.computeIfAbsent(trackId) { ConcurrentHashMap() }
-      return perHandler.computeIfAbsent(handler) { GlVideoFilterRenderer() }
+      return perHandler.computeIfAbsent(handler) { GlVideoFilterRenderer(handler) }
     }
 
     private fun applyFilter(

@@ -5,20 +5,9 @@
 /// Copyright © Marc Rousavy @ Margelo
 ///
 #include <NitroWebRTCProcessors/private/NitroWebRTCProcessors-Swift-Cxx-Umbrella.hpp>
-#include <NitroWebRTCProcessors/private/HybridAudioProcessorSpecSwift.hpp>
 #include <NitroWebRTCProcessors/private/HybridVideoProcessorSpecSwift.hpp>
 
 namespace margelo::nitro::webrtcprocessors::swift_bridge {
-  std__shared_ptr_margelo__nitro__webrtcprocessors__HybridAudioProcessorSpec_ create_std__shared_ptr_margelo__nitro__webrtcprocessors__HybridAudioProcessorSpec_(void* NON_NULL pointer) {
-    return std::make_shared<margelo::nitro::webrtcprocessors::HybridAudioProcessorSpecSwift>(::NitroWebRTCProcessors::HybridAudioProcessorSpec_cxx::fromUnsafe(pointer));
-  }
-
-  void* NON_NULL get_std__shared_ptr_margelo__nitro__webrtcprocessors__HybridAudioProcessorSpec_(const std::shared_ptr<HybridObject>& value) {
-    auto wrapper = std::dynamic_pointer_cast<margelo::nitro::webrtcprocessors::HybridAudioProcessorSpecSwift>(value);
-    if (!wrapper) throw std::runtime_error("HybridAudioProcessorSpec is not implemented in Swift");
-    return wrapper->getSwiftPart().toUnsafe();
-  }
-
   std__shared_ptr_margelo__nitro__webrtcprocessors__HybridVideoProcessorSpec_ create_std__shared_ptr_margelo__nitro__webrtcprocessors__HybridVideoProcessorSpec_(void* NON_NULL pointer) {
     return std::make_shared<margelo::nitro::webrtcprocessors::HybridVideoProcessorSpecSwift>(::NitroWebRTCProcessors::HybridVideoProcessorSpec_cxx::fromUnsafe(pointer));
   }

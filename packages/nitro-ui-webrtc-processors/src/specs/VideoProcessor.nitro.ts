@@ -4,9 +4,9 @@ import type { VideoFilterType } from './types/VideoProcessorTypes'
 export * from '#nitro/VideoProcessor'
 
 /**
- * Real-time native video frame processor pipeline running pre-encode on the camera stream:
- * - iOS: Metal `CIContext` + `CVPixelBufferPool` GPU filters
- * - Android: fast direct YUV/I420 native frame filters
+ * Real-time native video frame processor pipeline running pre-encode on local video streams:
+ * - iOS: Metal-backed CoreImage (`CIContext`) + pooled `CVPixelBufferPool` GPU filters
+ * - Android: OpenGL ES 2.0/3.0 GPU shader pipeline with pooled FBOs and CPU I420 fallback
  *
  * Both the local preview and remote WebRTC peers receive the processed frames at full frame rate
  * without touching the JavaScript UI thread.

@@ -7,15 +7,12 @@
 
 #include <NitroWebRTCProcessors/private/NitroWebRTCProcessorsOnLoad.hpp>
 #include <NitroModules/HybridClassRegistry.hpp>
-#include <NitroWebRTCProcessors/private/JHybridAudioProcessorSpec.hpp>
 #include <NitroWebRTCProcessors/private/JHybridVideoProcessorSpec.hpp>
 
 namespace margelo::nitro::webrtcprocessors {
   void registerAllNatives() {
-    margelo::nitro::webrtcprocessors::JHybridAudioProcessorSpec::CxxPart::registerNatives();
     margelo::nitro::webrtcprocessors::JHybridVideoProcessorSpec::CxxPart::registerNatives();
 
-    HybridClassRegistry::registerHybridClass("webrtcprocessors.AudioProcessor", JHybridAudioProcessorSpec::Class::get());
     HybridClassRegistry::registerHybridClass("webrtcprocessors.VideoProcessor", JHybridVideoProcessorSpec::Class::get());
   }
 }

@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Android 14+ (API 34+) compliant foreground service of type `mediaProjection`.
@@ -36,6 +37,7 @@ class ScreenCaptureForegroundService : Service() {
       return START_NOT_STICKY
     }
 
+    val requestId = intent?.getLongExtra(EXTRA_REQUEST_ID, 0L) ?: 0L
     try {
       ensureChannel()
       val notification = buildNotification()
@@ -48,10 +50,10 @@ class ScreenCaptureForegroundService : Service() {
       } else {
         startForeground(NOTIFICATION_ID, notification)
       }
-      signalForegroundReady(null)
+      completeStartRequest(requestId, null)
     } catch (error: Throwable) {
-      signalForegroundReady(error)
-      stopSelf()
+      completeStartRequest(requestId, error)
+      stopSelf(startId)
     }
     return START_NOT_STICKY
   }
@@ -106,31 +108,54 @@ class ScreenCaptureForegroundService : Service() {
     private const val NOTIFICATION_ID = 0x5754
     const val ACTION_START = "com.margelo.nitro.webrtcscreen.ACTION_START"
     const val ACTION_STOP = "com.margelo.nitro.webrtcscreen.ACTION_STOP"
+    private const val EXTRA_REQUEST_ID = "com.margelo.nitro.webrtcscreen.EXTRA_REQUEST_ID"
 
+    private class PendingStart {
+      val latch = CountDownLatch(1)
+      @Volatile var error: Throwable? = null
+
+      fun complete(err: Throwable?) {
+        error = err
+        latch.countDown()
+      }
+    }
+
+    private val nextRequestId = AtomicLong(1L)
     private val syncLock = Any()
-    @Volatile private var readyLatch: CountDownLatch? = null
-    @Volatile private var startError: Throwable? = null
+    private val pendingStarts = HashMap<Long, PendingStart>()
 
-    private fun signalForegroundReady(error: Throwable?) {
-      synchronized(syncLock) {
-        startError = error
-        readyLatch?.countDown()
+    private fun completeStartRequest(requestId: Long, error: Throwable?) {
+      val toNotify: List<PendingStart> = synchronized(syncLock) {
+        if (requestId > 0L) {
+          val target = pendingStarts.remove(requestId)
+          if (target != null) listOf(target) else emptyList()
+        } else {
+          val all = pendingStarts.values.toList()
+          pendingStarts.clear()
+          all
+        }
+      }
+      for (pending in toNotify) {
+        pending.complete(error)
       }
     }
 
     /**
      * Starts the foreground service and blocks the caller (off main thread) until
      * `startForeground(..., FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)` has actually completed.
+     * Each invocation tracks its own request ID + latch so concurrent/repeated `startCapture()`
+     * calls never overwrite or race on a shared latch.
      */
     fun startAndAwait(context: Context, timeoutMs: Long = 5000L) {
-      val latch = CountDownLatch(1)
+      val requestId = nextRequestId.getAndIncrement()
+      val pending = PendingStart()
       synchronized(syncLock) {
-        startError = null
-        readyLatch = latch
+        pendingStarts[requestId] = pending
       }
 
       val intent = Intent(context, ScreenCaptureForegroundService::class.java).apply {
         action = ACTION_START
+        putExtra(EXTRA_REQUEST_ID, requestId)
       }
 
       try {
@@ -141,28 +166,23 @@ class ScreenCaptureForegroundService : Service() {
         }
       } catch (error: Throwable) {
         synchronized(syncLock) {
-          if (readyLatch === latch) {
-            readyLatch = null
-          }
+          pendingStarts.remove(requestId)
         }
         throw error
       }
 
       val completed = try {
-        latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        pending.latch.await(timeoutMs, TimeUnit.MILLISECONDS)
       } catch (interrupted: InterruptedException) {
         Thread.currentThread().interrupt()
         throw IllegalStateException("Interrupted while starting ScreenCaptureForegroundService.", interrupted)
-      }
-
-      val error: Throwable?
-      synchronized(syncLock) {
-        error = startError
-        if (readyLatch === latch) {
-          readyLatch = null
+      } finally {
+        synchronized(syncLock) {
+          pendingStarts.remove(requestId)
         }
       }
 
+      val error = pending.error
       if (error != null) {
         throw error
       }

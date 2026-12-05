@@ -1,4 +1,4 @@
-import { createElement, useCallback, useEffect, useRef, type Ref } from 'react'
+import { createElement, useCallback, useEffect, useLayoutEffect, useRef, type Ref } from 'react'
 import { registerView, viewPropsSetters, type SharedViewProps } from 'nitro-ui-renderer'
 import { NativeRTCVideoView } from './specs/NativeRTCVideoView.nitro'
 import type { AndroidRenderMode, VideoDimensions, VideoFit } from './specs/types/VideoViewTypes'
@@ -71,24 +71,71 @@ const NativeRTCVideoHostView = registerView('RTCVideoView', () => new NativeRTCV
  */
 export function RTCVideoView({ ref, ...props }: RTCVideoViewProps) {
   const nativeViewRef = useRef<NativeRTCVideoView | null>(null)
+  const forwardedRef = useRef<Ref<NativeRTCVideoView> | undefined>(ref)
+  const attachedRef = useRef<Ref<NativeRTCVideoView> | undefined>(undefined)
+  const refCleanup = useRef<(() => void) | null>(null)
+  forwardedRef.current = ref
+
+  const detachForwardedRef = useCallback(() => {
+    const cleanup = refCleanup.current
+    refCleanup.current = null
+    const currentRef = attachedRef.current
+    attachedRef.current = undefined
+    if (cleanup != null) {
+      cleanup()
+    } else if (typeof currentRef === 'function') {
+      currentRef(null)
+    } else if (currentRef != null) {
+      currentRef.current = null
+    }
+  }, [])
+
+  const attachForwardedRef = useCallback(
+    (targetRef: Ref<NativeRTCVideoView> | undefined, instance: NativeRTCVideoView) => {
+      attachedRef.current = targetRef
+      if (typeof targetRef === 'function') {
+        const result = targetRef(instance)
+        refCleanup.current = typeof result === 'function' ? result : null
+      } else if (targetRef != null) {
+        targetRef.current = instance
+      }
+    },
+    []
+  )
 
   const handleRef = useCallback(
     (instance: NativeRTCVideoView | null) => {
-      nativeViewRef.current = instance
-      if (typeof ref === 'function') {
-        ref(instance)
-      } else if (ref != null) {
-        ref.current = instance
+      if (instance == null) {
+        // In React 19, ref detach runs synchronously BEFORE useEffect cleanup,
+        // so detach the native track here before clearing nativeViewRef.
+        const prev = nativeViewRef.current
+        if (prev != null) {
+          prev.trackId = undefined
+        }
+        nativeViewRef.current = null
+        detachForwardedRef()
+      } else {
+        nativeViewRef.current = instance
+        attachForwardedRef(forwardedRef.current, instance)
       }
     },
-    [ref]
+    [attachForwardedRef, detachForwardedRef]
   )
+
+  useLayoutEffect(() => {
+    const instance = nativeViewRef.current
+    if (instance != null && attachedRef.current !== ref) {
+      detachForwardedRef()
+      attachForwardedRef(ref, instance)
+    }
+  }, [ref, attachForwardedRef, detachForwardedRef])
 
   useEffect(() => {
     return () => {
       const view = nativeViewRef.current
       if (view != null) {
         view.trackId = undefined
+        nativeViewRef.current = null
       }
     }
   }, [])

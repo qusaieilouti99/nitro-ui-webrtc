@@ -59,6 +59,10 @@ object WebRTCEngine {
   var hasActiveFrameProcessors: Boolean = false
     private set
 
+  private val audioObserverLock = Any()
+  @Volatile
+  private var localAudioLevelListenerCount = 0
+  private val hasAudioObservers = AtomicBoolean(false)
   private val audioProcessors = ConcurrentHashMap<String, (ByteArray, Int, Int) -> Unit>()
 
   private val localAudioLevelBits = AtomicLong(0L)
@@ -204,11 +208,21 @@ object WebRTCEngine {
     return current
   }
 
+  fun adjustLocalAudioLevelListeners(delta: Int) {
+    synchronized(audioObserverLock) {
+      localAudioLevelListenerCount = (localAudioLevelListenerCount + delta).coerceAtLeast(0)
+      hasAudioObservers.set(localAudioLevelListenerCount > 0 || audioProcessors.isNotEmpty())
+    }
+  }
+
   fun setAudioProcessor(trackId: String, processor: ((ByteArray, Int, Int) -> Unit)?) {
-    if (processor == null) {
-      audioProcessors.remove(trackId)
-    } else {
-      audioProcessors[trackId] = processor
+    synchronized(audioObserverLock) {
+      if (processor == null) {
+        audioProcessors.remove(trackId)
+      } else {
+        audioProcessors[trackId] = processor
+      }
+      hasAudioObservers.set(localAudioLevelListenerCount > 0 || audioProcessors.isNotEmpty())
     }
   }
 
@@ -262,6 +276,7 @@ object WebRTCEngine {
   @Volatile
   private var _factory: PeerConnectionFactory? = null
 
+  private val eglLock = Any()
   private val initLock = Any()
 
   fun initialize(context: Context) {
@@ -290,7 +305,7 @@ object WebRTCEngine {
   val eglBase: EglBase
     get() {
       _eglBase?.let { return it }
-      synchronized(initLock) {
+      synchronized(eglLock) {
         _eglBase?.let { return it }
         val created = EglBase.create()
         _eglBase = created
@@ -319,8 +334,11 @@ object WebRTCEngine {
           .setUseHardwareAcousticEchoCanceler(true)
           .setUseHardwareNoiseSuppressor(true)
           .setSamplesReadyCallback { audioSamples ->
+            if (!hasAudioObservers.get()) return@setSamplesReadyCallback
             val pcmData = audioSamples.data
-            updateLocalAudioLevel(pcmData)
+            if (localAudioLevelListenerCount > 0) {
+              updateLocalAudioLevel(pcmData)
+            }
             if (audioProcessors.isNotEmpty()) {
               processAudioSamples(
                 "*",

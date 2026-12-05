@@ -9,6 +9,7 @@ import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -22,6 +23,11 @@ class HybridAudioTrack(
   @Volatile private var _readyState: TrackReadyState =
     WebRTCConverters.toTrackReadyState(nativeAudioTrack.state())
 
+  private class LevelTaskEntry(
+    val future: ScheduledFuture<*>,
+    val releaseObserver: () -> Unit,
+  )
+
   private val lock = Any()
   private var isStopped = false
   private var hasDecrementedCounter = false
@@ -29,7 +35,7 @@ class HybridAudioTrack(
   private var nextListenerId = 1L
   private val endedListeners = LinkedHashMap<Long, Callback<() -> Unit>>()
   private val muteListeners = LinkedHashMap<Long, Callback<(Boolean) -> Unit>>()
-  private val levelTasks = LinkedHashMap<Long, ScheduledFuture<*>>()
+  private val levelTasks = LinkedHashMap<Long, LevelTaskEntry>()
 
   private val pushedAudioLevelBits = AtomicLong(0L)
   private val pushedAudioLevelTimestampMs = AtomicLong(0L)
@@ -103,7 +109,7 @@ class HybridAudioTrack(
 
   override fun stop() {
     val listenersToNotify: List<Callback<() -> Unit>>
-    val tasksToCancel: List<ScheduledFuture<*>>
+    val tasksToCancel: List<LevelTaskEntry>
     val sourceToDispose: AudioSource?
     val shouldDecrement: Boolean
 
@@ -123,7 +129,10 @@ class HybridAudioTrack(
       levelTasks.clear()
     }
 
-    tasksToCancel.forEach { it.cancel(false) }
+    tasksToCancel.forEach { entry ->
+      entry.future.cancel(false)
+      entry.releaseObserver()
+    }
     try {
       nativeAudioTrack.setEnabled(false)
     } catch (_: Throwable) {
@@ -145,7 +154,7 @@ class HybridAudioTrack(
   }
 
   override fun dispose() {
-    val tasksToCancel: List<ScheduledFuture<*>>
+    val tasksToCancel: List<LevelTaskEntry>
     val shouldDecrement: Boolean
     if (isLocal) {
       stop()
@@ -158,7 +167,10 @@ class HybridAudioTrack(
         shouldDecrement = !hasDecrementedCounter
         hasDecrementedCounter = true
       }
-      tasksToCancel.forEach { it.cancel(false) }
+      tasksToCancel.forEach { entry ->
+        entry.future.cancel(false)
+        entry.releaseObserver()
+      }
       if (shouldDecrement) {
         WebRTCEngine.adjustAudioTracks(-1)
       }
@@ -209,12 +221,23 @@ class HybridAudioTrack(
       if (isStopped) return ListenerSubscription(Callback.native {})
       nextListenerId++
     }
+    val observerReleased = AtomicBoolean(false)
+    val releaseObserver: () -> Unit = {
+      if (isLocal && observerReleased.compareAndSet(false, true)) {
+        WebRTCEngine.adjustLocalAudioLevelListeners(-1)
+      }
+    }
+    if (isLocal) {
+      WebRTCEngine.adjustLocalAudioLevelListeners(1)
+    }
+
     val trackRef = WeakReference(this)
     val futureRef = AtomicReference<ScheduledFuture<*>?>(null)
     val future = levelScheduler.scheduleAtFixedRate({
       val track = trackRef.get()
       if (track == null) {
         futureRef.get()?.cancel(false)
+        releaseObserver()
         return@scheduleAtFixedRate
       }
       val level = track.sampleAudioLevel()
@@ -232,18 +255,22 @@ class HybridAudioTrack(
       if (isStopped) {
         true
       } else {
-        levelTasks[listenerId] = future
+        levelTasks[listenerId] = LevelTaskEntry(future, releaseObserver)
         false
       }
     }
     if (cancelImmediately) {
       future.cancel(false)
+      releaseObserver()
       return ListenerSubscription(Callback.native {})
     }
 
     return ListenerSubscription(Callback.native {
-      val task = synchronized(lock) { levelTasks.remove(listenerId) }
-      task?.cancel(false)
+      val entry = synchronized(lock) { levelTasks.remove(listenerId) }
+      if (entry != null) {
+        entry.future.cancel(false)
+        entry.releaseObserver()
+      }
     })
   }
 

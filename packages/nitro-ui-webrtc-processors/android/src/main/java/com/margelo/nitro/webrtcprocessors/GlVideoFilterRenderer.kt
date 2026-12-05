@@ -3,7 +3,8 @@ package com.margelo.nitro.webrtcprocessors
 import android.graphics.Matrix
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
-import android.opengl.GLES30
+import android.os.Handler
+import android.os.Looper
 import org.webrtc.GlShader
 import org.webrtc.GlTextureFrameBuffer
 import org.webrtc.GlUtil
@@ -12,19 +13,21 @@ import org.webrtc.TextureBufferImpl
 import org.webrtc.VideoFrame
 import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Hardware-accelerated OpenGL ES 2.0/3.0 video filter renderer running directly on WebRTC's
- * `SurfaceTextureHelper` EGL thread. Uses a 6-slot ref-tracked FBO pool with per-slot GLES 3.0
- * `glFenceSync` + `glFlush()` pipelining (awaited only on slot reuse 6 frames later, falling back
- * to `glFlush()` on GLES 2.0) so MediaCodec and `<RTCVideoView>` never stall the GPU pipeline or
- * read an overwritten texture.
+ * `SurfaceTextureHelper` EGL thread. Uses a 6-slot ref-tracked FBO pool synchronized with
+ * `GLES20.glFinish()` before handing textures to shared consumer EGL contexts (`MediaCodec`
+ * encoder / `EglRenderer` view) and defers FBO/shader deletion until all in-flight frames are
+ * released.
  */
-internal class GlVideoFilterRenderer {
+internal class GlVideoFilterRenderer(
+  private val glHandler: Handler
+) {
   private class FboSlot {
     val fbo = GlTextureFrameBuffer(GLES20.GL_RGBA)
     val inUse = AtomicBoolean(false)
-    @Volatile var fenceSync: Long = 0L
   }
 
   private class CompiledShader(val shader: GlShader) {
@@ -37,12 +40,12 @@ internal class GlVideoFilterRenderer {
 
   private val fboPool = Array(6) { FboSlot() }
   private var nextHint = 0
-  private var released = false
+  private val inFlightCount = AtomicInteger(0)
+  private val releaseRequested = AtomicBoolean(false)
+  private val glResourcesReleased = AtomicBoolean(false)
 
   private var oesShader: CompiledShader? = null
   private var rgbShader: CompiledShader? = null
-  private var gles3Checked = false
-  private var gles3Supported = false
 
   private val identityMatrix = Matrix()
 
@@ -63,19 +66,6 @@ internal class GlVideoFilterRenderer {
     )
   )
 
-  private fun isGles3(): Boolean {
-    if (!gles3Checked) {
-      gles3Checked = true
-      gles3Supported = try {
-        val version = GLES20.glGetString(GLES20.GL_VERSION) ?: ""
-        version.contains("OpenGL ES 3.")
-      } catch (_: Throwable) {
-        false
-      }
-    }
-    return gles3Supported
-  }
-
   private fun acquireFreeSlot(): FboSlot? {
     for (i in fboPool.indices) {
       val idx = (nextHint + i) % fboPool.size
@@ -94,7 +84,7 @@ internal class GlVideoFilterRenderer {
     filter: VideoFilterType,
     intensity: Double
   ): VideoFrame? {
-    if (released) return null
+    if (releaseRequested.get()) return null
     val width = texBuffer.width
     val height = texBuffer.height
     if (width <= 0 || height <= 0) return null
@@ -103,20 +93,16 @@ internal class GlVideoFilterRenderer {
     val compiled = ensureShader(isOes) ?: return null
     val slot = acquireFreeSlot() ?: return null
 
-    try {
-      // Wait only on this specific slot's prior fence (from ~6 frames ago) before overwriting it.
-      val priorSync = slot.fenceSync
-      if (priorSync != 0L) {
-        slot.fenceSync = 0L
-        if (isGles3()) {
-          try {
-            GLES30.glClientWaitSync(priorSync, GLES30.GL_SYNC_FLUSH_COMMANDS_BIT, 50_000_000L)
-            GLES30.glDeleteSync(priorSync)
-          } catch (_: Throwable) {
-          }
-        }
+    inFlightCount.incrementAndGet()
+    if (releaseRequested.get()) {
+      slot.inUse.set(false)
+      if (inFlightCount.decrementAndGet() == 0) {
+        scheduleGlRelease()
       }
+      return null
+    }
 
+    try {
       val fbo = slot.fbo
       fbo.setSize(width, height)
 
@@ -145,17 +131,12 @@ internal class GlVideoFilterRenderer {
       GLES20.glBindTexture(texTarget, 0)
       GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
 
-      // Zero-stall GPU pipelining: insert a per-slot fence and flush the command buffer
-      // instead of calling glFinish().
-      if (isGles3()) {
-        try {
-          slot.fenceSync = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
-        } catch (_: Throwable) {
-          slot.fenceSync = 0L
-        }
-      }
-      GLES20.glFlush()
+      // Ensure FBO writes are fully committed before handing fbo.textureId to shared consumer
+      // EGL contexts (MediaCodec encoder / EglRenderer view). glFlush() alone does not guarantee
+      // cross-context visibility on Adreno/Mali tiled mobile GPUs.
+      GLES20.glFinish()
 
+      val releasedOnce = AtomicBoolean(false)
       val outBuffer = TextureBufferImpl(
         width,
         height,
@@ -164,33 +145,54 @@ internal class GlVideoFilterRenderer {
         identityMatrix,
         texBuffer.toI420Handler,
         texBuffer.yuvConverter,
-        Runnable { slot.inUse.set(false) }
+        Runnable {
+          if (!releasedOnce.compareAndSet(false, true)) return@Runnable
+          slot.inUse.set(false)
+          val remaining = inFlightCount.decrementAndGet()
+          if (remaining == 0 && releaseRequested.get()) {
+            scheduleGlRelease()
+          }
+        }
       )
       return VideoFrame(outBuffer, frame.rotation, frame.timestampNs)
     } catch (err: Throwable) {
       slot.inUse.set(false)
+      val remaining = inFlightCount.decrementAndGet()
+      if (remaining == 0 && releaseRequested.get()) {
+        scheduleGlRelease()
+      }
       throw err
     }
   }
 
   /**
-   * Releases all FBO textures, sync objects, and GL shaders. Must be invoked on the same
-   * `SurfaceTextureHelper` GL thread that ran `processTextureFrame`.
+   * Requests release of all FBO textures and GL shaders on the owning `SurfaceTextureHelper`
+   * GL thread. If any `TextureBufferImpl` frames are still in flight with downstream consumers,
+   * deletion is deferred until the final frame's release callback drops `inFlightCount` to 0.
    */
   fun release() {
-    if (released) return
-    released = true
-    for (slot in fboPool) {
-      val sync = slot.fenceSync
-      if (sync != 0L) {
-        slot.fenceSync = 0L
-        if (gles3Supported) {
-          try {
-            GLES30.glDeleteSync(sync)
-          } catch (_: Throwable) {
-          }
-        }
+    releaseRequested.set(true)
+    if (inFlightCount.get() == 0) {
+      scheduleGlRelease()
+    }
+  }
+
+  private fun scheduleGlRelease() {
+    val looper = glHandler.looper
+    if (Looper.myLooper() === looper) {
+      releaseGlResourcesOnGlThread()
+    } else if (looper.thread.isAlive) {
+      try {
+        glHandler.post { releaseGlResourcesOnGlThread() }
+      } catch (_: Throwable) {
       }
+    }
+  }
+
+  private fun releaseGlResourcesOnGlThread() {
+    if (inFlightCount.get() > 0) return
+    if (!glResourcesReleased.compareAndSet(false, true)) return
+    for (slot in fboPool) {
       try {
         slot.fbo.release()
       } catch (_: Throwable) {

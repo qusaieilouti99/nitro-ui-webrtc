@@ -2,12 +2,18 @@
 #include <NitroWebRTCE2EE/HybridKeyProvider.hpp>
 #include <NitroWebRTCE2EE/NitroFrameCryptorBridge.h>
 
+#include <atomic>
 #include <cassert>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -320,6 +326,395 @@ void testHevcAndNonAnnexBPassWithoutH264Wrapping() {
   std::cout << "PASS: HEVC rejection from H.264 wrapper + AES-128-GCM-SHA256 round-trip\n";
 }
 
+void testSenderDisabledPassThroughNeverDecrypts() {
+  auto keys = std::make_shared<HybridKeyProvider>(
+      KeyProviderOptions("sender-disable-salt", 8.0, true, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+  keys->setSharedKey(makeKey(0x61), 0);
+
+  HybridFrameCryptor sender("alice", keys);
+  const auto* sb = resolveToken(sender.getNativeEncryptorHandle());
+  assert(sb != nullptr);
+
+  const std::vector<uint8_t> h264Frame = {
+      0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x10, 0x20, 0x30, 0x40};
+  const std::vector<uint8_t> opusFrame = {0xF8, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE};
+
+  // Encrypt one video & one audio frame while enabled so we have valid ciphertext packets.
+  auto encryptedVideo = encryptV2(sb, /*VIDEO*/ 1, h264Frame);
+  auto encryptedAudio = encryptV2(sb, /*AUDIO*/ 0, opusFrame);
+  assert(sender.getStats().encryptedFrames == 2.0);
+  assert(sender.getStats().decryptedFrames == 0.0);
+
+  // Flip sender enabled true -> false (previously triggered copy-pasted 500ms decrypt grace in encryptRaw!).
+  sender.setEnabled(false);
+
+  // Plaintext video must pass through untouched with decryptedFrames == 0.
+  auto passPlain = encryptV2(sb, /*VIDEO*/ 1, h264Frame);
+  assert(passPlain == h264Frame);
+  assert(sender.getStats().decryptedFrames == 0.0);
+
+  // Even feeding valid SFrame-encrypted video/audio bytes into encryptV2 while disabled
+  // MUST pass those exact bytes through untouched and NEVER decrypt or increment decryptedFrames!
+  auto passSealedVideo = encryptV2(sb, /*VIDEO*/ 1, encryptedVideo);
+  assert(passSealedVideo == encryptedVideo);
+  auto passSealedAudio = encryptV2(sb, /*AUDIO*/ 0, encryptedAudio);
+  assert(passSealedAudio == encryptedAudio);
+  assert(sender.getStats().decryptedFrames == 0.0);
+  assert(sender.getStats().encryptedFrames == 2.0);
+
+  std::cout << "PASS: Sender setEnabled(false) passes plaintext/bytes untouched with decryptedFrames == 0\n";
+}
+
+void testResetStatsPreservesReplayProtection() {
+  auto senderKeys = std::make_shared<HybridKeyProvider>(
+      KeyProviderOptions("replay-stats-salt", 8.0, true, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+  auto receiverKeys = std::make_shared<HybridKeyProvider>(
+      KeyProviderOptions("replay-stats-salt", 8.0, true, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+  senderKeys->setSharedKey(makeKey(0x88), 0);
+  receiverKeys->setSharedKey(makeKey(0x88), 0);
+
+  HybridFrameCryptor sender("alice", senderKeys);
+  HybridFrameCryptor receiver("alice", receiverKeys);
+  const auto* sb = resolveToken(sender.getNativeEncryptorHandle());
+  const auto* rb = resolveToken(receiver.getNativeDecryptorHandle());
+
+  // 1. Native RTP path
+  const std::vector<uint8_t> payload = {0x11, 0x22, 0x33, 0x44, 0x55};
+  auto wire = encryptV2(sb, /*AUDIO*/ 0, payload);
+  std::vector<uint8_t> out;
+  assert(decryptV2(rb, /*AUDIO*/ 0, wire, out));
+  assert(out == payload);
+  assert(receiver.getStats().decryptedFrames == 1.0);
+
+  // 2. Buffer (DataChannel) path
+  ArrayBuffer ptBuf = ArrayBuffer::copy(payload);
+  ArrayBuffer ctBuf = sender.encryptFrame(ptBuf, 1.0);
+  ArrayBuffer decBuf = receiver.decryptFrame(ctBuf);
+  assert(decBuf.size() == payload.size());
+  assert(std::memcmp(decBuf.data(), payload.data(), payload.size()) == 0);
+  assert(receiver.getStats().decryptedFrames == 2.0);
+
+  // Reset stats -> all 4 counters MUST become 0
+  receiver.resetStats();
+  const auto afterReset = receiver.getStats();
+  assert(afterReset.encryptedFrames == 0.0);
+  assert(afterReset.decryptedFrames == 0.0);
+  assert(afterReset.decryptionFailures == 0.0);
+  assert(afterReset.keyRatchets == 0.0);
+
+  // Replaying the previously seen RTP packet MUST STILL be rejected!
+  assert(!decryptV2(rb, /*AUDIO*/ 0, wire, out));
+  assert(receiver.getStats().decryptedFrames == 0.0);
+  assert(receiver.getStats().decryptionFailures == 1.0);
+
+  // Replaying the previously seen DataChannel buffer MUST STILL throw!
+  bool replayThrew = false;
+  try {
+    (void)receiver.decryptFrame(ctBuf);
+  } catch (const std::runtime_error&) {
+    replayThrew = true;
+  }
+  assert(replayThrew);
+  assert(receiver.getStats().decryptedFrames == 0.0);
+  assert(receiver.getStats().decryptionFailures == 2.0);
+
+  std::cout << "PASS: resetStats() zeroes counters while preserving replay protection\n";
+}
+
+void testRatchetCooldownExpiryResetsFailureCounter() {
+  auto senderKeys = std::make_shared<HybridKeyProvider>(
+      KeyProviderOptions("dos-salt", 8.0, true, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+  auto receiverKeys = std::make_shared<HybridKeyProvider>(
+      KeyProviderOptions("dos-salt", 8.0, true, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+  senderKeys->setSharedKey(makeKey(0x21), 0);
+  receiverKeys->setSharedKey(makeKey(0x21), 0);
+
+  // Forged sender with a different key to craft syntactically valid SFrame packets that fail auth.
+  auto attackerKeys = std::make_shared<HybridKeyProvider>(
+      KeyProviderOptions("dos-salt", 8.0, true, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+  attackerKeys->setSharedKey(makeKey(0xFE), 0);
+
+  HybridFrameCryptor sender("alice", senderKeys);
+  HybridFrameCryptor receiver("alice", receiverKeys);
+  HybridFrameCryptor attacker("mallory", attackerKeys);
+  const auto* sb = resolveToken(sender.getNativeEncryptorHandle());
+  const auto* rb = resolveToken(receiver.getNativeDecryptorHandle());
+  const auto* ab = resolveToken(attacker.getNativeEncryptorHandle());
+
+  const std::vector<uint8_t> audio = {0xF8, 0x01, 0x02, 0x03, 0x04};
+  std::vector<uint8_t> out;
+
+  // Trigger DoS burst limit (4 consecutive failed ratchet searches -> enters 1000ms cooldown)
+  for (int i = 0; i < 4; ++i) {
+    auto garbage = encryptV2(ab, /*AUDIO*/ 0, audio);
+    assert(!decryptV2(rb, /*AUDIO*/ 0, garbage, out));
+  }
+
+  // Legitimate sender ratchets key; packet arriving DURING cooldown must be blocked by cooldown
+  senderKeys->ratchetSharedKey(0);
+  auto legitRotated = encryptV2(sb, /*AUDIO*/ 0, audio);
+  assert(!decryptV2(rb, /*AUDIO*/ 0, legitRotated, out));
+  assert(receiver.getStats().keyRatchets == 0.0);
+
+  // Wait for 1000ms cooldown to expire
+  std::this_thread::sleep_for(std::chrono::milliseconds(1050));
+
+  // Send 1 more garbage packet after cooldown expiry.
+  // Previously consecutiveRatchetFailures remained >= 4, so 1 bad packet re-triggered full cooldown!
+  auto singleGarbageAfterCooldown = encryptV2(ab, /*AUDIO*/ 0, audio);
+  assert(!decryptV2(rb, /*AUDIO*/ 0, singleGarbageAfterCooldown, out));
+
+  // Legitimate rotated packet MUST now succeed immediately (proving failure counter reset to 0!)
+  assert(decryptV2(rb, /*AUDIO*/ 0, legitRotated, out));
+  assert(out == audio);
+  assert(receiver.getStats().keyRatchets == 1.0);
+
+  std::cout << "PASS: Ratchet cooldown expiry resets failure counter so legitimate rotation succeeds\n";
+}
+
+void testMultiStepRatchetRetainsIntermediateEpochsAnd64BitKeyIdAndExportSharedKey() {
+  auto senderKeys = std::make_shared<HybridKeyProvider>(
+      KeyProviderOptions("multi-epoch-salt", 16.0, true, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+  auto receiverKeys = std::make_shared<HybridKeyProvider>(
+      KeyProviderOptions("multi-epoch-salt", 16.0, true, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+
+  // Verify exportSharedKey returns nullopt before setting a key, then returns exact raw key
+  assert(!senderKeys->exportSharedKey(std::nullopt).has_value());
+  const ArrayBuffer initialKey = makeKey(0x9C);
+  senderKeys->setSharedKey(initialKey, 0);
+  receiverKeys->setSharedKey(initialKey, 0);
+
+  const auto exportedDefault = senderKeys->exportSharedKey(std::nullopt);
+  const auto exportedExplicit = senderKeys->exportSharedKey(0.0);
+  assert(exportedDefault.has_value() && exportedExplicit.has_value());
+  assert(exportedDefault->size() == initialKey.size());
+  assert(std::memcmp(exportedDefault->data(), initialKey.data(), initialKey.size()) == 0);
+  assert(std::memcmp(exportedExplicit->data(), initialKey.data(), initialKey.size()) == 0);
+
+  HybridFrameCryptor sender("alice", senderKeys);
+  HybridFrameCryptor receiver("alice", receiverKeys);
+  const auto* sb = resolveToken(sender.getNativeEncryptorHandle());
+  const auto* rb = resolveToken(receiver.getNativeDecryptorHandle());
+
+  // Sender produces frames across 4 epochs (initial epoch 1 + 3 ratchets -> epochs 2, 3, 4)
+  const std::vector<uint8_t> f1 = {0x01, 0x10, 0x20, 0x30};
+  const std::vector<uint8_t> f2 = {0x02, 0x11, 0x21, 0x31};
+  const std::vector<uint8_t> f3 = {0x03, 0x12, 0x22, 0x32};
+  const std::vector<uint8_t> f4 = {0x04, 0x13, 0x23, 0x33};
+
+  auto wire1 = encryptV2(sb, /*AUDIO*/ 0, f1);
+  senderKeys->ratchetSharedKey(0);
+  auto wire2 = encryptV2(sb, /*AUDIO*/ 0, f2);
+  senderKeys->ratchetSharedKey(0);
+  auto wire3 = encryptV2(sb, /*AUDIO*/ 0, f3);
+  senderKeys->ratchetSharedKey(0);
+  auto wire4 = encryptV2(sb, /*AUDIO*/ 0, f4);
+
+  // Epoch 4 arrives FIRST -> receiver auto-ratchets 3 steps (epoch 1 -> epoch 4)
+  std::vector<uint8_t> out;
+  assert(decryptV2(rb, /*AUDIO*/ 0, wire4, out));
+  assert(out == f4);
+  assert(receiver.getStats().keyRatchets == 3.0);
+
+  // In-flight intermediate epochs 3, 2, AND original epoch 1 MUST ALL still decrypt cleanly!
+  assert(decryptV2(rb, /*AUDIO*/ 0, wire3, out));
+  assert(out == f3);
+  assert(decryptV2(rb, /*AUDIO*/ 0, wire2, out));
+  assert(out == f2);
+  assert(decryptV2(rb, /*AUDIO*/ 0, wire1, out));
+  assert(out == f1);
+
+  // Verify 53-bit safe integer keyId (> 255 up to MAX_SAFE_INTEGER = 9007199254740991)
+  const double largeKid = 9007199254740991.0; // (1ULL << 53) - 1
+  senderKeys->setSharedKey(makeKey(0x4D), largeKid);
+  receiverKeys->setSharedKey(makeKey(0x4D), largeKid);
+  assert(senderKeys->exportSharedKey(largeKid).has_value());
+  sender.setKeyIndex(largeKid);
+  assert(sender.getKeyIndex() == largeKid);
+  auto wireLargeKid = encryptV2(sb, /*AUDIO*/ 0, f4);
+  assert(decryptV2(rb, /*AUDIO*/ 0, wireLargeKid, out));
+  assert(out == f4);
+
+  // Verify invalid keyIndex values (>= 2^53, negative, fractional, NaN) still throw
+  auto expectInvalidKid = [&](double badKid) {
+    bool kpThrew = false;
+    try {
+      senderKeys->setSharedKey(makeKey(0x01), badKid);
+    } catch (const std::invalid_argument&) {
+      kpThrew = true;
+    }
+    assert(kpThrew);
+
+    bool fcThrew = false;
+    try {
+      sender.setKeyIndex(badKid);
+    } catch (const std::invalid_argument&) {
+      fcThrew = true;
+    }
+    assert(fcThrew);
+  };
+  expectInvalidKid(-1.0);
+  expectInvalidKid(1.5);
+  expectInvalidKid(9007199254740992.0); // 2^53
+  expectInvalidKid(std::numeric_limits<double>::quiet_NaN());
+
+  // Verify extern "C" bridge callbacks handle null context safely without throwing
+  size_t written = 123;
+  uint8_t dummyBuf[64]{};
+  assert(sb->encrypt(nullptr, 0, 0, dummyBuf, 4, dummyBuf, sizeof(dummyBuf), &written) == -1);
+  assert(sb->decrypt(nullptr, 0, 0, dummyBuf, 4, dummyBuf, sizeof(dummyBuf), &written) == -1);
+  assert(sb->encryptV2(nullptr, 0, 0, nullptr, 0, dummyBuf, 4, dummyBuf, sizeof(dummyBuf), &written) == -1);
+  assert(sb->decryptV2(nullptr, 0, 0, nullptr, 0, nullptr, 0, dummyBuf, 4, dummyBuf, sizeof(dummyBuf), &written) == -1);
+  sb->retain(nullptr);
+  sb->release(nullptr);
+
+  std::cout << "PASS: Multi-step ratchet intermediate epochs (1->4), 53-bit keyId, exportSharedKey & bridge null guards\n";
+}
+
+void testConcurrentMultiThreadedStressTsan() {
+  auto senderKeys = std::make_shared<HybridKeyProvider>(
+      KeyProviderOptions("tsan-stress-salt", 32.0, true, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+  auto receiverKeys = std::make_shared<HybridKeyProvider>(
+      KeyProviderOptions("tsan-stress-salt", 32.0, true, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+  const ArrayBuffer seedKey = makeKey(0x5E);
+  senderKeys->setSharedKey(seedKey, 0);
+  receiverKeys->setSharedKey(seedKey, 0);
+
+  HybridFrameCryptor sender("alice", senderKeys);
+  HybridFrameCryptor receiver("alice", receiverKeys);
+  const auto* sb = resolveToken(sender.getNativeEncryptorHandle());
+  const auto* rb = resolveToken(receiver.getNativeDecryptorHandle());
+  assert(sb != nullptr && rb != nullptr);
+
+  // Pin via v2 retain across the multi-threaded stress run.
+  sb->retain(sb->context);
+  rb->retain(rb->context);
+
+  std::atomic<bool> stop{false};
+  std::atomic<uint64_t> asyncRoundTrips{0};
+  std::atomic<uint64_t> rawOps{0};
+
+  // Thread 1: Real background Promise::async encryptFrameAsync + decryptFrameAsync loop
+  std::thread tAsync([&]() {
+    for (int i = 0; i < 60; ++i) {
+      std::vector<uint8_t> pt(64, static_cast<uint8_t>(i & 0xFF));
+      auto encPromise = sender.encryptFrameAsync(ArrayBuffer::copy(pt), static_cast<double>(i + 1));
+      auto ct = encPromise.awaitValue();
+      auto decPromise = receiver.decryptFrameAsync(ct);
+      try {
+        (void)decPromise.awaitValue();
+        asyncRoundTrips.fetch_add(1, std::memory_order_relaxed);
+      } catch (...) {
+        // Expected occasionally while tToggle flips enabled mid-flight
+      }
+    }
+  });
+
+  // Thread 2: Concurrent native RTP media worker (encryptV2 + decryptV2 for video & audio)
+  std::thread tMediaA([&]() {
+    const std::vector<uint8_t> h264 = {
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1E,
+        0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80,
+        0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x22, 0x33};
+    std::vector<uint8_t> out;
+    for (int i = 0; i < 120; ++i) {
+      auto wire = encryptV2(sb, /*VIDEO*/ 1, h264);
+      (void)decryptV2(rb, /*VIDEO*/ 1, wire, out);
+      rawOps.fetch_add(1, std::memory_order_relaxed);
+    }
+  });
+
+  // Thread 3: Second concurrent media worker (audio encryptV2/decryptV2 + async encrypt)
+  std::thread tMediaB([&]() {
+    const std::vector<uint8_t> opus = {0xF8, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77};
+    std::vector<uint8_t> out;
+    for (int i = 0; i < 120; ++i) {
+      auto wire = encryptV2(sb, /*AUDIO*/ 0, opus);
+      (void)decryptV2(rb, /*AUDIO*/ 0, wire, out);
+      rawOps.fetch_add(1, std::memory_order_relaxed);
+    }
+  });
+
+  // Thread 4: Concurrent setEnabled toggling + stats reads + resetStats
+  std::thread tToggle([&]() {
+    for (int i = 0; i < 80; ++i) {
+      const bool on = (i % 3) != 0;
+      sender.setEnabled(on);
+      receiver.setEnabled(on);
+      (void)sender.getEnabled();
+      (void)receiver.getEnabled();
+      (void)sender.getStats();
+      (void)receiver.getStats();
+      if (i % 20 == 0) {
+        receiver.resetStats();
+      }
+      std::this_thread::yield();
+    }
+    sender.setEnabled(true);
+    receiver.setEnabled(true);
+  });
+
+  // Thread 5: Concurrent key ratcheting + exportSharedKey
+  std::thread tRatchet([&]() {
+    for (int i = 0; i < 12; ++i) {
+      (void)senderKeys->ratchetSharedKey(0);
+      auto exported = senderKeys->exportSharedKey(std::nullopt);
+      assert(exported.has_value() && exported->size() == 32);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    stop.store(true, std::memory_order_release);
+  });
+
+  tAsync.join();
+  tMediaA.join();
+  tMediaB.join();
+  tToggle.join();
+  tRatchet.join();
+
+  assert(rawOps.load() == 240);
+
+  // Separate deterministic concurrent async round-trip verification (no toggling interference)
+  auto cleanKeysA = std::make_shared<HybridKeyProvider>(
+      KeyProviderOptions("tsan-clean-salt", 16.0, true, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+  auto cleanKeysB = std::make_shared<HybridKeyProvider>(
+      KeyProviderOptions("tsan-clean-salt", 16.0, true, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+  cleanKeysA->setSharedKey(makeKey(0xAB), 0);
+  cleanKeysB->setSharedKey(makeKey(0xAB), 0);
+  HybridFrameCryptor cleanSender("alice", cleanKeysA);
+  HybridFrameCryptor cleanReceiver("alice", cleanKeysB);
+
+  std::vector<Promise<ArrayBuffer>> encPromises;
+  std::vector<std::vector<uint8_t>> expectedPlaintexts;
+  constexpr int kParallelAsync = 16;
+  encPromises.reserve(kParallelAsync);
+  expectedPlaintexts.reserve(kParallelAsync);
+  for (int i = 0; i < kParallelAsync; ++i) {
+    std::vector<uint8_t> pt(128, static_cast<uint8_t>(i + 1));
+    expectedPlaintexts.push_back(pt);
+    encPromises.push_back(
+        cleanSender.encryptFrameAsync(ArrayBuffer::copy(pt), static_cast<double>(i + 1)));
+  }
+
+  std::vector<Promise<ArrayBuffer>> decPromises;
+  decPromises.reserve(kParallelAsync);
+  for (int i = 0; i < kParallelAsync; ++i) {
+    auto ct = encPromises[i].awaitValue();
+    decPromises.push_back(cleanReceiver.decryptFrameAsync(ct));
+  }
+  for (int i = 0; i < kParallelAsync; ++i) {
+    auto dec = decPromises[i].awaitValue();
+    assert(dec.size() == expectedPlaintexts[i].size());
+    assert(std::memcmp(dec.data(), expectedPlaintexts[i].data(), dec.size()) == 0);
+  }
+  assert(cleanSender.getStats().encryptedFrames == static_cast<double>(kParallelAsync));
+  assert(cleanReceiver.getStats().decryptedFrames == static_cast<double>(kParallelAsync));
+
+  sb->release(sb->context);
+  rb->release(rb->context);
+
+  std::cout << "PASS: Multi-threaded concurrent stress test (async Promise + v2 bridge + toggle + ratchet, TSan clean)\n";
+}
+
 } // namespace
 
 int main() {
@@ -327,6 +722,11 @@ int main() {
   testUnsealGraceWindow();
   testRatchetGraceAndBridgeRetainReleaseLifetime();
   testHevcAndNonAnnexBPassWithoutH264Wrapping();
+  testSenderDisabledPassThroughNeverDecrypts();
+  testResetStatsPreservesReplayProtection();
+  testRatchetCooldownExpiryResetsFailureCounter();
+  testMultiStepRatchetRetainsIntermediateEpochsAnd64BitKeyIdAndExportSharedKey();
+  testConcurrentMultiThreadedStressTsan();
   std::cout << "ALL HYBRID FRAME CRYPTOR INTEGRATION TESTS PASSED!\n";
   return 0;
 }

@@ -9,9 +9,11 @@ namespace margelo::nitro::webrtce2ee {
 namespace {
 
 uint64_t validateKeyIndex(double keyIndex) {
-  if (!std::isfinite(keyIndex) || keyIndex < 0.0 || keyIndex > 255.0 ||
+  if (!std::isfinite(keyIndex) || keyIndex < 0.0 ||
+      keyIndex > static_cast<double>(HybridKeyProvider::kMaxSafeKeyIndex) ||
       std::floor(keyIndex) != keyIndex) {
-    throw std::invalid_argument("keyIndex must be an integer between 0 and 255.");
+    throw std::invalid_argument(
+        "keyIndex must be a safe non-negative integer in [0, 9007199254740991].");
   }
   return static_cast<uint64_t>(keyIndex);
 }
@@ -103,12 +105,17 @@ ArrayBuffer HybridKeyProvider::ratchetKey(const std::string& participantId, doub
   auto nextDerived = std::make_shared<crypto::DerivedKeyMaterial>(
       crypto::deriveSFrameMaterial(nextRaw, idx, _cipherSuite, nextGen));
 
-  slot.previous.insert(slot.previous.begin(), slot.current);
-  if (slot.previous.size() > kMaxPreviousEpochs) {
-    slot.previous.resize(kMaxPreviousEpochs);
+  slot.previous.push_front(slot.current);
+  while (slot.previous.size() > kMaxPreviousEpochs) {
+    slot.previous.pop_back();
   }
   slot.current = std::move(nextDerived);
   return ArrayBuffer::move(std::move(nextRaw));
+}
+
+std::optional<ArrayBuffer> HybridKeyProvider::exportSharedKey(
+    const std::optional<double>& keyIndex) {
+  return exportKey(kSharedParticipantId, keyIndex.value_or(0.0));
 }
 
 std::optional<ArrayBuffer> HybridKeyProvider::exportKey(
@@ -156,39 +163,58 @@ HybridKeyProvider::KeyEpochSnapshot HybridKeyProvider::getKeyEpochSnapshot(
   if (ringIt == _rings.end()) return {};
   auto keyIt = ringIt->second.find(keyIndex);
   if (keyIt == ringIt->second.end() || !keyIt->second.current) return {};
-  return KeyEpochSnapshot{keyIt->second.current, keyIt->second.previous};
+  return KeyEpochSnapshot{
+      keyIt->second.current,
+      std::vector<std::shared_ptr<const crypto::DerivedKeyMaterial>>(
+          keyIt->second.previous.begin(), keyIt->second.previous.end())};
 }
 
-bool HybridKeyProvider::commitRatchetedKey(
+uint64_t HybridKeyProvider::commitRatchetedKey(
     const std::string& participantId,
     uint64_t keyIndex,
     uint64_t expectedBaseGeneration,
-    std::shared_ptr<const crypto::DerivedKeyMaterial> nextMaterial) {
-  if (!nextMaterial) {
-    return false;
+    const std::vector<std::shared_ptr<const crypto::DerivedKeyMaterial>>& ratchetedChain) {
+  if (ratchetedChain.empty() || !ratchetedChain.back()) {
+    return 0;
   }
+  const auto& target = ratchetedChain.back();
+
   std::lock_guard<std::mutex> lock(_mutex);
   auto ringIt = _rings.find(resolveParticipantKey(participantId));
-  if (ringIt == _rings.end()) return false;
+  if (ringIt == _rings.end()) return 0;
   auto keyIt = ringIt->second.find(keyIndex);
-  if (keyIt == ringIt->second.end() || !keyIt->second.current) return false;
+  if (keyIt == ringIt->second.end() || !keyIt->second.current) return 0;
 
   auto& slot = keyIt->second;
-  // Reject backwards or duplicate commits from slower concurrent media tracks.
-  if (slot.current->generation >= nextMaterial->generation) {
-    return false;
+  const uint64_t currentGen = slot.current->generation;
+  // Reject backwards, stale, or duplicate commits from slower concurrent media tracks.
+  if (currentGen >= target->generation || currentGen < expectedBaseGeneration) {
+    return 0;
   }
-  if (slot.current->generation != expectedBaseGeneration &&
-      nextMaterial->generation <= slot.current->generation) {
-    return false;
+  // If another track already advanced this slot, ensure it is on the same ratchet chain
+  // rather than an unrelated key installed via `setKey()`.
+  if (currentGen > expectedBaseGeneration) {
+    const uint64_t offset = currentGen - expectedBaseGeneration - 1;
+    if (offset >= ratchetedChain.size() || !ratchetedChain[offset] ||
+        !crypto::constTimeEqual(slot.current->rawKey, ratchetedChain[offset]->rawKey)) {
+      return 0;
+    }
   }
 
-  slot.previous.insert(slot.previous.begin(), slot.current);
-  if (slot.previous.size() > kMaxPreviousEpochs) {
-    slot.previous.resize(kMaxPreviousEpochs);
+  // Retain the previous current epoch plus any skipped intermediate epochs (newest first)
+  // so in-flight frames from epochs between `currentGen` and `target->generation` still decrypt.
+  slot.previous.push_front(slot.current);
+  for (size_t i = 0; i + 1 < ratchetedChain.size(); ++i) {
+    const auto& stepMat = ratchetedChain[i];
+    if (stepMat && stepMat->generation > currentGen && stepMat->generation < target->generation) {
+      slot.previous.push_front(stepMat);
+    }
   }
-  slot.current = std::move(nextMaterial);
-  return true;
+  while (slot.previous.size() > kMaxPreviousEpochs) {
+    slot.previous.pop_back();
+  }
+  slot.current = target;
+  return target->generation - currentGen;
 }
 
 } // namespace margelo::nitro::webrtce2ee

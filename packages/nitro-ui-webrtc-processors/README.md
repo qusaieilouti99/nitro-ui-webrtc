@@ -82,26 +82,6 @@ clearVideoFilter('*')
 
 ---
 
-## `AudioProcessor` & Runtime Capability Detection
-
-`AudioProcessor` provides lock-free, per-channel PCM16 DSP filters (`'none' | 'noise-gate' | 'high-pass' | 'voice-clarity' | 'gain-boost' | 'robot'`) and exposes `AudioProcessor.isInPlaceAudioProcessingSupported` for honest runtime feature detection:
-
-```ts
-import { AudioProcessor } from 'nitro-ui-webrtc-processors'
-
-if (AudioProcessor.isInPlaceAudioProcessingSupported) {
-  AudioProcessor.setFilter('*', 'voice-clarity', 0.75)
-}
-```
-
-**Important:** In default upstream Chromium builds, `AudioProcessor.isInPlaceAudioProcessingSupported` is `false` because:
-- On **Android**, `JavaAudioDeviceModule`'s sample callback only receives a copy for monitoring/recording rather than mutating outbound audio before Opus encoding.
-- On **iOS**, default CoreAudio ADM does not invoke `processAudioSamples` in-place.
-
-In-place pre-Opus audio DSP activates only when linking a Chromium engine built with the `NitroAudioProcessingBridge` (`CustomProcessing`) hook.
-
----
-
 ## API Reference
 
 | Export | Summary |
@@ -110,7 +90,6 @@ In-place pre-Opus audio DSP activates only when linking a Chromium engine built 
 | `clearVideoFilter(trackOrId)` | Removes any active video filter from that track (or `'*'`) and releases its GPU resources. |
 | `getActiveVideoFilter(trackOrId)` | Returns the active `VideoFilterType` for that track. |
 | `VideoProcessor` | Underlying Nitro v1 singleton (`setFilter`, `clearFilter`, `getActiveFilter`). |
-| `AudioProcessor` | PCM16 DSP registry (`isInPlaceAudioProcessingSupported`, `setFilter`, `clearFilter`, `getActiveFilter`). |
 
 Want to plug in CoreML background segmentation or MediaPipe? See [`docs/PLUGINS.md`](../../docs/PLUGINS.md).
 

@@ -33,6 +33,7 @@ namespace margelo::nitro::webrtce2ee {
       clazz.registerHybridMethod("setKey", &HybridKeyProviderSpec::setKey);
       clazz.registerHybridMethod("ratchetSharedKey", &HybridKeyProviderSpec::ratchetSharedKey);
       clazz.registerHybridMethod("ratchetKey", &HybridKeyProviderSpec::ratchetKey);
+      clazz.registerHybridMethod("exportSharedKey", &HybridKeyProviderSpec::exportSharedKey);
       clazz.registerHybridMethod("exportKey", &HybridKeyProviderSpec::exportKey);
       clazz.registerHybridMethod("hasKey", &HybridKeyProviderSpec::hasKey);
       clazz.registerHybridMethod("clearKeys", &HybridKeyProviderSpec::clearKeys);

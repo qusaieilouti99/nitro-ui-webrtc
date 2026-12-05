@@ -1,4 +1,5 @@
 internal import Foundation
+internal import os
 internal import WebRTC
 
 /// Process-wide ObjC-discoverable weak registry bridging live Chromium `RTCVideoTrack`
@@ -19,19 +20,18 @@ final class NitroWebRTCTrackRegistry: NSObject {
 
   private static let defaultProcessorId = "__default__"
   private static let lock = NSLock()
+  private static let hasProcessorsFlag = OSAllocatedUnfairLock(initialState: false)
+  private static let hasAudioProcessorsFlag = OSAllocatedUnfairLock(initialState: false)
   private static let tracks = NSMapTable<NSString, RTCVideoTrack>.strongToWeakObjects()
   private static var registrationCounts: [String: Int] = [:]
   private static var processorChains: [String: [ProcessorEntry]] = [:]
-  private static var _hasProcessors = false
   private static var audioProcessors: [String: AudioProcessorBlock] = [:]
   private static var stopHandlers: [String: StopHandlerBlock] = [:]
   private static var nextCryptorToken: Int64 = 1
   private static var cryptorBridges: [Int64: Int64] = [:]
 
   static var hasProcessors: Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    return !processorChains.isEmpty
+    return hasProcessorsFlag.withLock { $0 }
   }
 
   static func register(_ track: RTCVideoTrack) {
@@ -50,11 +50,17 @@ final class NitroWebRTCTrackRegistry: NSObject {
       tracks.removeObject(forKey: trackId as NSString)
       processorChains.removeValue(forKey: trackId)
       stopHandlers.removeValue(forKey: trackId)
-      _hasProcessors = !processorChains.isEmpty
+      let nonEmpty = !processorChains.isEmpty
+      hasProcessorsFlag.withLock { $0 = nonEmpty }
     } else {
       registrationCounts[trackId] = remaining
     }
     lock.unlock()
+  }
+
+  @objc(warmUp)
+  static func warmUpObjC() {
+    WebRTCEngine.warmUp()
   }
 
   @objc(sharedFactory)
@@ -133,7 +139,8 @@ final class NitroWebRTCTrackRegistry: NSObject {
       } else {
         processorChains[trackId] = chain
       }
-      _hasProcessors = !processorChains.isEmpty
+      let nonEmpty = !processorChains.isEmpty
+      hasProcessorsFlag.withLock { $0 = nonEmpty }
     }
     lock.unlock()
   }
@@ -151,7 +158,7 @@ final class NitroWebRTCTrackRegistry: NSObject {
       chain.append(ProcessorEntry(id: processorId, block: block))
     }
     processorChains[trackId] = chain
-    _hasProcessors = true
+    hasProcessorsFlag.withLock { $0 = true }
     lock.unlock()
   }
 
@@ -164,6 +171,9 @@ final class NitroWebRTCTrackRegistry: NSObject {
   }
 
   static func processFrame(_ frame: RTCVideoFrame, trackId: String) -> RTCVideoFrame {
+    guard hasProcessorsFlag.withLock({ $0 }) else {
+      return frame
+    }
     lock.lock()
     if processorChains.isEmpty {
       lock.unlock()
@@ -199,6 +209,8 @@ final class NitroWebRTCTrackRegistry: NSObject {
     } else {
       audioProcessors.removeValue(forKey: trackId)
     }
+    let nonEmpty = !audioProcessors.isEmpty
+    hasAudioProcessorsFlag.withLock { $0 = nonEmpty }
     lock.unlock()
   }
 
@@ -209,6 +221,9 @@ final class NitroWebRTCTrackRegistry: NSObject {
     channels: Int32,
     trackId: String
   ) {
+    guard hasAudioProcessorsFlag.withLock({ $0 }) else {
+      return
+    }
     lock.lock()
     if audioProcessors.isEmpty {
       lock.unlock()

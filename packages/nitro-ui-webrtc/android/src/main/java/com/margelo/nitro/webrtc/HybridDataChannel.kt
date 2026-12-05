@@ -27,12 +27,17 @@ class HybridDataChannel(
   @Volatile private var _readyState: DataChannelState = WebRTCConverters.toDataChannelState(nativeChannel.state())
   @Volatile private var _bufferedAmount: Long = nativeChannel.bufferedAmount()
 
+  private class PendingTextItem(val text: String, val byteCount: Long)
+  private class PendingBinaryItem(val data: ArrayBuffer, val byteCount: Long)
+
   private var _bufferedAmountLowThreshold: Long = 0L
   private var _previousBufferedAmount: Long = _bufferedAmount
   private var _hasEverAttachedTextListener = false
   private var _hasEverAttachedBinaryListener = false
-  private val _pendingTextMessages = ArrayList<String>()
-  private val _pendingBinaryMessages = ArrayList<ArrayBuffer>()
+  private var _isDrainingTextMessages = false
+  private var _isDrainingBinaryMessages = false
+  private val _pendingTextMessages = ArrayDeque<PendingTextItem>()
+  private val _pendingBinaryMessages = ArrayDeque<PendingBinaryItem>()
   private var _pendingTextBytes = 0L
   private var _pendingBinaryBytes = 0L
   private val _pendingBytes = AtomicLong(0L)
@@ -109,36 +114,50 @@ class HybridDataChannel(
   }
 
   override fun addOnTextMessageListener(listener: Callback<(String) -> Unit>): ListenerSubscription {
-    val buffered: List<String>
+    val shouldDrain: Boolean
     val listenerId: Long
     synchronized(lock) {
+      if (isClosed) {
+        return ListenerSubscription(Callback.native {})
+      }
       listenerId = nextListenerId++
       textListeners[listenerId] = listener
       _hasEverAttachedTextListener = true
-      buffered = _pendingTextMessages.toList()
-      _pendingTextMessages.clear()
-      _pendingTextBytes = 0L
-      _pendingBytes.set(_pendingBinaryBytes)
+      if (!_isDrainingTextMessages && _pendingTextMessages.isNotEmpty()) {
+        _isDrainingTextMessages = true
+        shouldDrain = true
+      } else {
+        shouldDrain = false
+      }
     }
-    buffered.forEach { listener.callAndForget(it) }
+    if (shouldDrain) {
+      drainTextMessages()
+    }
     return ListenerSubscription(Callback.native {
       synchronized(lock) { textListeners.remove(listenerId) }
     })
   }
 
   override fun addOnBinaryMessageListener(listener: Callback<(ArrayBuffer) -> Unit>): ListenerSubscription {
-    val buffered: List<ArrayBuffer>
+    val shouldDrain: Boolean
     val listenerId: Long
     synchronized(lock) {
+      if (isClosed) {
+        return ListenerSubscription(Callback.native {})
+      }
       listenerId = nextListenerId++
       binaryListeners[listenerId] = listener
       _hasEverAttachedBinaryListener = true
-      buffered = _pendingBinaryMessages.toList()
-      _pendingBinaryMessages.clear()
-      _pendingBinaryBytes = 0L
-      _pendingBytes.set(_pendingTextBytes)
+      if (!_isDrainingBinaryMessages && _pendingBinaryMessages.isNotEmpty()) {
+        _isDrainingBinaryMessages = true
+        shouldDrain = true
+      } else {
+        shouldDrain = false
+      }
     }
-    buffered.forEach { listener.callAndForget(it) }
+    if (shouldDrain) {
+      drainBinaryMessages()
+    }
     return ListenerSubscription(Callback.native {
       synchronized(lock) { binaryListeners.remove(listenerId) }
     })
@@ -247,26 +266,100 @@ class HybridDataChannel(
     listeners.forEach { it.callAndForget(mapped) }
   }
 
+  private fun drainTextMessages() {
+    var completedCleanly = false
+    try {
+      while (true) {
+        val nextText: String
+        val listeners: List<Callback<(String) -> Unit>>
+        synchronized(lock) {
+          if (isClosed || _pendingTextMessages.isEmpty()) {
+            _pendingTextMessages.clear()
+            _pendingTextBytes = 0L
+            _pendingBytes.set(_pendingBinaryBytes)
+            _isDrainingTextMessages = false
+            completedCleanly = true
+            return
+          }
+          listeners = textListeners.values.toList()
+          if (listeners.isEmpty()) {
+            _pendingTextMessages.clear()
+            _pendingTextBytes = 0L
+            _pendingBytes.set(_pendingBinaryBytes)
+            _isDrainingTextMessages = false
+            completedCleanly = true
+            return
+          }
+          val item = _pendingTextMessages.removeFirst()
+          _pendingTextBytes = (_pendingTextBytes - item.byteCount).coerceAtLeast(0L)
+          _pendingBytes.set(_pendingTextBytes + _pendingBinaryBytes)
+          nextText = item.text
+        }
+        listeners.forEach {
+          try { it.callAndForget(nextText) } catch (_: Throwable) {}
+        }
+      }
+    } finally {
+      if (!completedCleanly) {
+        synchronized(lock) { _isDrainingTextMessages = false }
+      }
+    }
+  }
+
+  private fun drainBinaryMessages() {
+    var completedCleanly = false
+    try {
+      while (true) {
+        val nextData: ArrayBuffer
+        val listeners: List<Callback<(ArrayBuffer) -> Unit>>
+        synchronized(lock) {
+          if (isClosed || _pendingBinaryMessages.isEmpty()) {
+            _pendingBinaryMessages.clear()
+            _pendingBinaryBytes = 0L
+            _pendingBytes.set(_pendingTextBytes)
+            _isDrainingBinaryMessages = false
+            completedCleanly = true
+            return
+          }
+          listeners = binaryListeners.values.toList()
+          if (listeners.isEmpty()) {
+            _pendingBinaryMessages.clear()
+            _pendingBinaryBytes = 0L
+            _pendingBytes.set(_pendingTextBytes)
+            _isDrainingBinaryMessages = false
+            completedCleanly = true
+            return
+          }
+          val item = _pendingBinaryMessages.removeFirst()
+          _pendingBinaryBytes = (_pendingBinaryBytes - item.byteCount).coerceAtLeast(0L)
+          _pendingBytes.set(_pendingTextBytes + _pendingBinaryBytes)
+          nextData = item.data
+        }
+        listeners.forEach {
+          try { it.callAndForget(nextData) } catch (_: Throwable) {}
+        }
+      }
+    } finally {
+      if (!completedCleanly) {
+        synchronized(lock) { _isDrainingBinaryMessages = false }
+      }
+    }
+  }
+
   internal fun handleMessage(buffer: NativeDataChannel.Buffer) {
     val dup = buffer.data.duplicate()
     val remaining = dup.remaining()
+    val byteCount = remaining.toLong()
     if (buffer.binary) {
-      val activeListeners: List<Callback<(ArrayBuffer) -> Unit>>
-      val shouldBuffer: Boolean
       synchronized(lock) {
         if (isClosed) return
         if (binaryListeners.isEmpty()) {
           if (_hasEverAttachedBinaryListener) return
           if (_pendingBinaryMessages.size >= MAX_BUFFERED_MESSAGES ||
-            (_pendingTextBytes + _pendingBinaryBytes + remaining.toLong()) > MAX_BUFFERED_BYTES
+            (_pendingTextBytes + _pendingBinaryBytes + byteCount) > MAX_BUFFERED_BYTES
           ) {
             return
           }
-          activeListeners = emptyList()
-          shouldBuffer = true
-        } else {
-          activeListeners = binaryListeners.values.toList()
-          shouldBuffer = false
         }
       }
 
@@ -275,42 +368,58 @@ class HybridDataChannel(
       direct.flip()
       val arrayBuffer = ArrayBuffer.wrap(direct)
 
-      if (shouldBuffer) {
-        val lateListeners = synchronized(lock) {
-          if (isClosed) return
-          if (binaryListeners.isEmpty() && !_hasEverAttachedBinaryListener) {
-            if (_pendingBinaryMessages.size < MAX_BUFFERED_MESSAGES &&
-              (_pendingTextBytes + _pendingBinaryBytes + remaining.toLong()) <= MAX_BUFFERED_BYTES
-            ) {
-              _pendingBinaryMessages.add(arrayBuffer)
-              _pendingBinaryBytes += remaining.toLong()
-              _pendingBytes.set(_pendingTextBytes + _pendingBinaryBytes)
-            }
-            return
+      val directListeners: List<Callback<(ArrayBuffer) -> Unit>>?
+      var shouldStartDrain = false
+      synchronized(lock) {
+        if (isClosed) return
+        if (binaryListeners.isEmpty()) {
+          if (!_hasEverAttachedBinaryListener &&
+            _pendingBinaryMessages.size < MAX_BUFFERED_MESSAGES &&
+            (_pendingTextBytes + _pendingBinaryBytes + byteCount) <= MAX_BUFFERED_BYTES
+          ) {
+            _pendingBinaryMessages.addLast(PendingBinaryItem(arrayBuffer, byteCount))
+            _pendingBinaryBytes += byteCount
+            _pendingBytes.set(_pendingTextBytes + _pendingBinaryBytes)
           }
-          binaryListeners.values.toList()
+          return
         }
-        lateListeners.forEach { it.callAndForget(arrayBuffer) }
+        if (_isDrainingBinaryMessages || _pendingBinaryMessages.isNotEmpty()) {
+          _pendingBinaryMessages.addLast(PendingBinaryItem(arrayBuffer, byteCount))
+          _pendingBinaryBytes += byteCount
+          _pendingBytes.set(_pendingTextBytes + _pendingBinaryBytes)
+          if (!_isDrainingBinaryMessages) {
+            _isDrainingBinaryMessages = true
+            shouldStartDrain = true
+          }
+          directListeners = null
+        } else {
+          _isDrainingBinaryMessages = true
+          directListeners = binaryListeners.values.toList()
+        }
+      }
+      if (shouldStartDrain) {
+        drainBinaryMessages()
         return
       }
-      activeListeners.forEach { it.callAndForget(arrayBuffer) }
+      if (directListeners != null) {
+        try {
+          directListeners.forEach {
+            try { it.callAndForget(arrayBuffer) } catch (_: Throwable) {}
+          }
+        } finally {
+          drainBinaryMessages()
+        }
+      }
     } else {
-      val activeListeners: List<Callback<(String) -> Unit>>
-      val shouldBuffer: Boolean
       synchronized(lock) {
         if (isClosed) return
         if (textListeners.isEmpty()) {
           if (_hasEverAttachedTextListener) return
           if (_pendingTextMessages.size >= MAX_BUFFERED_MESSAGES ||
-            (_pendingTextBytes + _pendingBinaryBytes + remaining.toLong()) > MAX_BUFFERED_BYTES
+            (_pendingTextBytes + _pendingBinaryBytes + byteCount) > MAX_BUFFERED_BYTES
           ) {
             return
           }
-          activeListeners = emptyList()
-          shouldBuffer = true
-        } else {
-          activeListeners = textListeners.values.toList()
-          shouldBuffer = false
         }
       }
 
@@ -318,25 +427,48 @@ class HybridDataChannel(
       dup.get(bytes)
       val text = String(bytes, StandardCharsets.UTF_8)
 
-      if (shouldBuffer) {
-        val lateListeners = synchronized(lock) {
-          if (isClosed) return
-          if (textListeners.isEmpty() && !_hasEverAttachedTextListener) {
-            if (_pendingTextMessages.size < MAX_BUFFERED_MESSAGES &&
-              (_pendingTextBytes + _pendingBinaryBytes + remaining.toLong()) <= MAX_BUFFERED_BYTES
-            ) {
-              _pendingTextMessages.add(text)
-              _pendingTextBytes += remaining.toLong()
-              _pendingBytes.set(_pendingTextBytes + _pendingBinaryBytes)
-            }
-            return
+      val directListeners: List<Callback<(String) -> Unit>>?
+      var shouldStartDrain = false
+      synchronized(lock) {
+        if (isClosed) return
+        if (textListeners.isEmpty()) {
+          if (!_hasEverAttachedTextListener &&
+            _pendingTextMessages.size < MAX_BUFFERED_MESSAGES &&
+            (_pendingTextBytes + _pendingBinaryBytes + byteCount) <= MAX_BUFFERED_BYTES
+          ) {
+            _pendingTextMessages.addLast(PendingTextItem(text, byteCount))
+            _pendingTextBytes += byteCount
+            _pendingBytes.set(_pendingTextBytes + _pendingBinaryBytes)
           }
-          textListeners.values.toList()
+          return
         }
-        lateListeners.forEach { it.callAndForget(text) }
+        if (_isDrainingTextMessages || _pendingTextMessages.isNotEmpty()) {
+          _pendingTextMessages.addLast(PendingTextItem(text, byteCount))
+          _pendingTextBytes += byteCount
+          _pendingBytes.set(_pendingTextBytes + _pendingBinaryBytes)
+          if (!_isDrainingTextMessages) {
+            _isDrainingTextMessages = true
+            shouldStartDrain = true
+          }
+          directListeners = null
+        } else {
+          _isDrainingTextMessages = true
+          directListeners = textListeners.values.toList()
+        }
+      }
+      if (shouldStartDrain) {
+        drainTextMessages()
         return
       }
-      activeListeners.forEach { it.callAndForget(text) }
+      if (directListeners != null) {
+        try {
+          directListeners.forEach {
+            try { it.callAndForget(text) } catch (_: Throwable) {}
+          }
+        } finally {
+          drainTextMessages()
+        }
+      }
     }
   }
 

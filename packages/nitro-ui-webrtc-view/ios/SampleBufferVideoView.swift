@@ -14,16 +14,30 @@ internal import WebRTC
 
 /// High-performance hardware compositor video view powered by `AVSampleBufferDisplayLayer`.
 /// - Zero-copy direct scanout for `RTCCVPixelBuffer` frames using `CATransform3D` rotation
-///   (no GPU BGRA copy/rotation pass) when Picture-in-Picture is disabled.
-/// - Metal-accelerated orientation normalization (capped IOSurface BGRA pool) only when iOS
-///   Picture-in-Picture is enabled, plus lazy snapshot rotation in `capturePNGData()`.
+///   (no GPU BGRA copy/rotation pass) whenever rendering inline (even if `enablePiP` is true).
+/// - Metal-accelerated orientation normalization (capped IOSurface BGRA pool) ONLY while iOS
+///   Picture-in-Picture is actively presenting (`isPiPActive == true`), plus lazy snapshot
+///   rotation in `capturePNGData()`.
 /// - Accelerate (`vImageConvert_PlanarToChunky8`) + pooled NV12 conversion for software-decoded
 ///   I420 frames (VP8/VP9/AV1).
-/// - All heavy buffer conversion/rotation/CMSampleBuffer creation runs off the main thread,
-///   while `AVSampleBufferDisplayLayer` enqueue/geometry updates run serialized on the main
-///   thread (with `window != nil && !bounds.isEmpty`, `isReadyForMoreMediaData`, and
-///   `requiresFlushToResumeDecoding` recovery) to prevent cross-thread CoreAnimation races.
-final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureSampleBufferPlaybackDelegate {
+/// - Frame conversion, `CMSampleBuffer` creation, and `AVSampleBufferDisplayLayer` enqueue run
+///   on a dedicated serial `renderQueue` with latest-frame coalescing (zero main-thread per-frame
+///   dispatching); main thread is touched only on layout/window changes, rotation/dimension
+///   changes, and first-frame callbacks.
+final class SampleBufferVideoView:
+  UIView,
+  RTCVideoRenderer,
+  AVPictureInPictureControllerDelegate,
+  AVPictureInPictureSampleBufferPlaybackDelegate
+{
+  private struct CapturedFrame {
+    let pixelBuffer: CVPixelBuffer
+    let rotation: RTCVideoRotation
+    let isUpright: Bool
+  }
+
+  private typealias SnapshotCompletion = (CapturedFrame?) -> Void
+
   private static let sharedCIContext: CIContext = {
     if let device = MTLCreateSystemDefaultDevice() {
       return CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
@@ -32,21 +46,36 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
   }()
 
   private static let maxPoolBufferCount = 12
+  private static let snapshotTimeoutSeconds: TimeInterval = 1.5
+  private static let preAttachReplayMinIntervalSeconds: CFAbsoluteTime = 0.5
 
   let displayLayer = AVSampleBufferDisplayLayer()
 
+  private let renderQueue = DispatchQueue(
+    label: "com.nitroui.webrtc.samplebuffer.render",
+    qos: .userInteractive
+  )
+
   private let lock = NSLock()
   private var isViewVisibleForDisplay = false
+  private var isPiPActive = false
+  private var frameGeneration: UInt64 = 0
+
+  private var pendingFrame: RTCVideoFrame?
+  private var isDrainingRenderQueue = false
 
   private var hasRenderedFirstFrame = false
   private var lastWidth: Int32 = 0
   private var lastHeight: Int32 = 0
   private var lastRotation: Int32 = 0
   private var currentLayerRotation: RTCVideoRotation = ._0
-  private var latestPixelBuffer: CVPixelBuffer?
-  private var latestRotation: RTCVideoRotation = ._0
-  private var latestPixelBufferIsUpright = true
-  private var pipEnabledFlag = false
+
+  // Retained ONLY while not yet attached to a visible window (copied off external pools);
+  // cleared immediately once enqueued onto a visible display layer.
+  private var preAttachReplayFrame: CapturedFrame?
+  private var lastReplayCopyTimestamp: CFAbsoluteTime = 0
+
+  private var pendingSnapshotCompletions: [UUID: SnapshotCompletion] = [:]
 
   private var pipController: AVPictureInPictureController?
   private var pipPossibleObservation: NSKeyValueObservation?
@@ -79,9 +108,6 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
 
   var isPiPEnabled: Bool = false {
     didSet {
-      lock.lock()
-      pipEnabledFlag = isPiPEnabled
-      lock.unlock()
       configurePiP()
       updateLayerGeometryAndTransform()
     }
@@ -125,6 +151,18 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
     NotificationCenter.default.removeObserver(self)
     pipPossibleObservation?.invalidate()
     pipPossibleObservation = nil
+    pipController?.delegate = nil
+
+    lock.lock()
+    pendingFrame = nil
+    preAttachReplayFrame = nil
+    let snapshotWaiters = Array(pendingSnapshotCompletions.values)
+    pendingSnapshotCompletions.removeAll()
+    lock.unlock()
+
+    for waiter in snapshotWaiters {
+      waiter(nil)
+    }
   }
 
   override var bounds: CGRect {
@@ -148,22 +186,48 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
   private func updateDisplayReadinessAndGeometry() {
     updateLayerGeometryAndTransform()
     let nowReady = (window != nil) && !bounds.isEmpty
-    var bufferToReplay: CVPixelBuffer?
+    var replayToEnqueue: CapturedFrame?
+    var replayGeneration: UInt64 = 0
+
     lock.lock()
     let becameReady = nowReady && !isViewVisibleForDisplay
     isViewVisibleForDisplay = nowReady
-    if becameReady {
-      bufferToReplay = latestPixelBuffer
+    if nowReady {
+      replayToEnqueue = preAttachReplayFrame
+      preAttachReplayFrame = nil
+      replayGeneration = frameGeneration
     }
     lock.unlock()
 
-    if becameReady {
-      if displayLayer.status == .failed || displayLayer.requiresFlushToResumeDecoding {
-        displayLayer.flush()
-      }
-      if let bufferToReplay, let sampleBuffer = createSampleBuffer(from: bufferToReplay) {
-        if displayLayer.isReadyForMoreMediaData {
-          displayLayer.enqueue(sampleBuffer)
+    if becameReady || replayToEnqueue != nil {
+      renderQueue.async { [weak self] in
+        guard let self else { return }
+        if self.displayLayer.status == .failed || self.displayLayer.requiresFlushToResumeDecoding {
+          self.displayLayer.flush()
+        }
+        guard let replay = replayToEnqueue else { return }
+
+        self.lock.lock()
+        let isStillValid = (self.frameGeneration == replayGeneration) &&
+          (self.isViewVisibleForDisplay || self.isPiPActive)
+        self.lock.unlock()
+        guard isStillValid else { return }
+
+        guard let sampleBuffer = self.createSampleBuffer(from: replay.pixelBuffer) else { return }
+        if self.displayLayer.isReadyForMoreMediaData {
+          self.displayLayer.enqueue(sampleBuffer)
+          var shouldEmitFirst = false
+          self.lock.lock()
+          if self.frameGeneration == replayGeneration && !self.hasRenderedFirstFrame {
+            self.hasRenderedFirstFrame = true
+            shouldEmitFirst = true
+          }
+          self.lock.unlock()
+          if shouldEmitFirst {
+            DispatchQueue.main.async { [weak self] in
+              self?.onFirstFrameCallback?()
+            }
+          }
         }
       }
     }
@@ -171,7 +235,10 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
 
   @objc private func handleDidEnterBackground() {
     lock.lock()
-    latestPixelBuffer = nil
+    if !isPiPActive {
+      pendingFrame = nil
+      preAttachReplayFrame = nil
+    }
     if let rPool = rotationPool {
       CVPixelBufferPoolFlush(rPool, .excessBuffers)
     }
@@ -183,14 +250,15 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
 
   func resetFrameState() {
     lock.lock()
+    frameGeneration &+= 1
+    pendingFrame = nil
     hasRenderedFirstFrame = false
     lastWidth = 0
     lastHeight = 0
     lastRotation = 0
     currentLayerRotation = ._0
-    latestPixelBuffer = nil
-    latestRotation = ._0
-    latestPixelBufferIsUpright = true
+    preAttachReplayFrame = nil
+    lastReplayCopyTimestamp = 0
     cachedFormatDescription = nil
     cachedFormatWidth = 0
     cachedFormatHeight = 0
@@ -209,10 +277,11 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
     nv12PoolHeight = 0
     lock.unlock()
 
+    renderQueue.async { [weak self] in
+      self?.displayLayer.flushAndRemoveImage()
+    }
     DispatchQueue.main.async { [weak self] in
-      guard let self else { return }
-      self.displayLayer.flushAndRemoveImage()
-      self.updateLayerGeometryAndTransform()
+      self?.updateLayerGeometryAndTransform()
     }
   }
 
@@ -223,7 +292,7 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
   private func updateLayerGeometryAndTransform() {
     lock.lock()
     let rotation = currentLayerRotation
-    let pipActive = pipEnabledFlag
+    let pipActive = isPiPActive
     lock.unlock()
 
     let applyRotation = !pipActive && rotation != ._0
@@ -256,12 +325,38 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
     CATransaction.commit()
   }
 
+  private func setPiPActive(_ active: Bool) {
+    let changed: Bool
+    lock.lock()
+    changed = (isPiPActive != active)
+    isPiPActive = active
+    if !active, let rPool = rotationPool {
+      CVPixelBufferPoolFlush(rPool, .excessBuffers)
+      rotationPool = nil
+      rotationPoolWidth = 0
+      rotationPoolHeight = 0
+    }
+    lock.unlock()
+
+    if changed {
+      if Thread.isMainThread {
+        updateLayerGeometryAndTransform()
+      } else {
+        DispatchQueue.main.async { [weak self] in
+          self?.updateLayerGeometryAndTransform()
+        }
+      }
+    }
+  }
+
   private func configurePiP() {
     guard AVPictureInPictureController.isPictureInPictureSupported() else {
       pipPossibleObservation?.invalidate()
       pipPossibleObservation = nil
+      pipController?.delegate = nil
       pipController = nil
       pendingStartPiP = false
+      setPiPActive(false)
       return
     }
     if isPiPEnabled {
@@ -271,6 +366,7 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
           playbackDelegate: self
         )
         let controller = AVPictureInPictureController(contentSource: contentSource)
+        controller.delegate = self
         controller.canStartPictureInPictureAutomaticallyFromInline = true
         pipPossibleObservation = controller.observe(
           \.isPictureInPicturePossible,
@@ -286,8 +382,10 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
       pendingStartPiP = false
       pipPossibleObservation?.invalidate()
       pipPossibleObservation = nil
+      pipController?.delegate = nil
       pipController?.stopPictureInPicture()
       pipController = nil
+      setPiPActive(false)
     }
   }
 
@@ -342,16 +440,48 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
   }
 
   func capturePNGData() -> Data? {
+    let semaphore = DispatchSemaphore(value: 0)
+    let stateLock = NSLock()
+    var completed = false
+    var captured: CapturedFrame?
+
+    let requestId = UUID()
+    let completion: SnapshotCompletion = { frame in
+      stateLock.lock()
+      let shouldSignal = !completed
+      if shouldSignal {
+        completed = true
+        captured = frame
+      }
+      stateLock.unlock()
+      if shouldSignal {
+        semaphore.signal()
+      }
+    }
+
     lock.lock()
-    let pixelBuffer = latestPixelBuffer
-    let rotation = latestRotation
-    let alreadyUpright = latestPixelBufferIsUpright
+    pendingSnapshotCompletions[requestId] = completion
     lock.unlock()
 
-    guard let pixelBuffer else { return nil }
-    var ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-    if !alreadyUpright && rotation != ._0 {
-      if let orientation = Self.cgImageOrientation(for: rotation) {
+    let waitResult = semaphore.wait(timeout: .now() + Self.snapshotTimeoutSeconds)
+    if waitResult == .timedOut {
+      lock.lock()
+      pendingSnapshotCompletions.removeValue(forKey: requestId)
+      let fallback = preAttachReplayFrame
+      lock.unlock()
+
+      stateLock.lock()
+      if !completed {
+        completed = true
+        captured = fallback
+      }
+      stateLock.unlock()
+    }
+
+    guard let frame = captured else { return nil }
+    var ciImage = CIImage(cvPixelBuffer: frame.pixelBuffer)
+    if !frame.isUpright && frame.rotation != ._0 {
+      if let orientation = Self.cgImageOrientation(for: frame.rotation) {
         ciImage = ciImage.oriented(orientation)
       }
     }
@@ -366,19 +496,107 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
   func setSize(_ size: CGSize) {}
 
   func renderFrame(_ frame: RTCVideoFrame?) {
-    guard let frame, let rawPixelBuffer = extractPixelBuffer(from: frame) else { return }
+    guard let frame else { return }
 
+    let shouldSchedule: Bool
     lock.lock()
-    let pipActive = pipEnabledFlag
+    pendingFrame = frame
+    if !isDrainingRenderQueue {
+      isDrainingRenderQueue = true
+      shouldSchedule = true
+    } else {
+      shouldSchedule = false
+    }
+    lock.unlock()
+
+    if shouldSchedule {
+      renderQueue.async { [weak self] in
+        self?.drainPendingFrames()
+      }
+    }
+  }
+
+  private func drainPendingFrames() {
+    while true {
+      let frame: RTCVideoFrame?
+      lock.lock()
+      if let next = pendingFrame {
+        frame = next
+        pendingFrame = nil
+      } else {
+        isDrainingRenderQueue = false
+        frame = nil
+      }
+      lock.unlock()
+
+      guard let frame else { return }
+      autoreleasepool {
+        processAndEnqueueFrameOnRenderQueue(frame)
+      }
+    }
+  }
+
+  private func processAndEnqueueFrameOnRenderQueue(_ frame: RTCVideoFrame) {
+    let now = CFAbsoluteTimeGetCurrent()
+    lock.lock()
+    let generation = frameGeneration
+    let pipActive = isPiPActive
+    let hasSnapshotsWaiting = !pendingSnapshotCompletions.isEmpty
+    let canEnqueueInitially = isViewVisibleForDisplay || pipActive
+    let shouldCopyReplayInitially = !canEnqueueInitially &&
+      (preAttachReplayFrame == nil || (now - lastReplayCopyTimestamp) >= Self.preAttachReplayMinIntervalSeconds)
     lock.unlock()
 
     let rotation = frame.rotation
+    let rotationDeg = Int32(rotation.rawValue)
+
+    if !canEnqueueInitially && !hasSnapshotsWaiting && !shouldCopyReplayInitially {
+      let rawW = Int32(frame.width)
+      let rawH = Int32(frame.height)
+      let displayWidth: Int32 = (rotation == ._90 || rotation == ._270) ? rawH : rawW
+      let displayHeight: Int32 = (rotation == ._90 || rotation == ._270) ? rawW : rawH
+      var rotationChanged = false
+      var shouldEmitSize = false
+
+      lock.lock()
+      if frameGeneration != generation {
+        lock.unlock()
+        return
+      }
+      if currentLayerRotation != rotation {
+        currentLayerRotation = rotation
+        rotationChanged = true
+      }
+      if displayWidth != lastWidth || displayHeight != lastHeight || rotationDeg != lastRotation {
+        lastWidth = displayWidth
+        lastHeight = displayHeight
+        lastRotation = rotationDeg
+        shouldEmitSize = true
+      }
+      lock.unlock()
+
+      if rotationChanged || shouldEmitSize {
+        DispatchQueue.main.async { [weak self] in
+          guard let self else { return }
+          if rotationChanged {
+            self.updateLayerGeometryAndTransform()
+          }
+          if shouldEmitSize {
+            self.onVideoSizeCallback?(displayWidth, displayHeight, rotationDeg)
+          }
+        }
+      }
+      return
+    }
+
+    guard let rawPixelBuffer = extractPixelBuffer(from: frame) else { return }
+
     let pixelBuffer: CVPixelBuffer
     let bufferIsUpright: Bool
 
-    // Only run the Metal BGRA rotation pass when PiP is active (since AVPictureInPictureController
-    // does not honor CATransform3D on the display layer). Otherwise pass NV12 straight through
-    // and rotate zero-copy via CATransform3D.
+    // Only run the Metal BGRA rotation pass when PiP is actually active (since
+    // AVPictureInPictureController ignores CATransform3D on the display layer).
+    // While inline, always stay on the zero-copy NV12 + CATransform3D fast path.
     if !pipActive || rotation == ._0 {
       pixelBuffer = rawPixelBuffer
       bufferIsUpright = (rotation == ._0)
@@ -394,19 +612,29 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
     let rawH = Int32(CVPixelBufferGetHeight(pixelBuffer))
     let displayWidth: Int32 = (!bufferIsUpright && (rotation == ._90 || rotation == ._270)) ? rawH : rawW
     let displayHeight: Int32 = (!bufferIsUpright && (rotation == ._90 || rotation == ._270)) ? rawW : rawH
-    let rotationDeg = Int32(rotation.rawValue)
 
-    var shouldEmitFirst = false
+    var snapshotWaiters: [SnapshotCompletion] = []
     var shouldEmitSize = false
     var rotationChanged = false
+    var canEnqueue = false
+    var shouldCopyReplay = false
 
     lock.lock()
-    latestPixelBuffer = pixelBuffer
-    latestRotation = rotation
-    latestPixelBufferIsUpright = bufferIsUpright
-    if !hasRenderedFirstFrame {
-      hasRenderedFirstFrame = true
-      shouldEmitFirst = true
+    if frameGeneration != generation {
+      lock.unlock()
+      return
+    }
+    if !pendingSnapshotCompletions.isEmpty {
+      snapshotWaiters = Array(pendingSnapshotCompletions.values)
+      pendingSnapshotCompletions.removeAll()
+    }
+    canEnqueue = isViewVisibleForDisplay || isPiPActive
+    if canEnqueue {
+      preAttachReplayFrame = nil
+    } else {
+      let currentTime = CFAbsoluteTimeGetCurrent()
+      shouldCopyReplay = (preAttachReplayFrame == nil) ||
+        ((currentTime - lastReplayCopyTimestamp) >= Self.preAttachReplayMinIntervalSeconds)
     }
     if currentLayerRotation != rotation {
       currentLayerRotation = rotation
@@ -420,28 +648,138 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
     }
     lock.unlock()
 
-    guard let sampleBuffer = createSampleBuffer(from: pixelBuffer) else { return }
-
-    DispatchQueue.main.async { [weak self] in
-      guard let self else { return }
-      if rotationChanged {
-        self.updateLayerGeometryAndTransform()
-      }
-      if self.window != nil && !self.bounds.isEmpty {
-        if self.displayLayer.status == .failed || self.displayLayer.requiresFlushToResumeDecoding {
-          self.displayLayer.flush()
-        }
-        if self.displayLayer.isReadyForMoreMediaData {
-          self.displayLayer.enqueue(sampleBuffer)
-        }
-      }
-      if shouldEmitSize {
-        self.onVideoSizeCallback?(displayWidth, displayHeight, rotationDeg)
-      }
-      if shouldEmitFirst {
-        self.onFirstFrameCallback?()
+    if !snapshotWaiters.isEmpty {
+      let snapshotBuffer = copyPixelBuffer(pixelBuffer) ?? pixelBuffer
+      let snapshotFrame = CapturedFrame(
+        pixelBuffer: snapshotBuffer,
+        rotation: rotation,
+        isUpright: bufferIsUpright
+      )
+      for waiter in snapshotWaiters {
+        waiter(snapshotFrame)
       }
     }
+
+    var shouldEmitFirst = false
+    if canEnqueue {
+      if let sampleBuffer = createSampleBuffer(from: pixelBuffer) {
+        if displayLayer.status == .failed || displayLayer.requiresFlushToResumeDecoding {
+          displayLayer.flush()
+        }
+        if displayLayer.isReadyForMoreMediaData {
+          displayLayer.enqueue(sampleBuffer)
+          lock.lock()
+          if frameGeneration == generation && !hasRenderedFirstFrame {
+            hasRenderedFirstFrame = true
+            shouldEmitFirst = true
+          }
+          lock.unlock()
+        }
+      }
+    } else if shouldCopyReplay, let copied = copyPixelBuffer(pixelBuffer) {
+      let copyTime = CFAbsoluteTimeGetCurrent()
+      lock.lock()
+      if frameGeneration == generation && !isViewVisibleForDisplay && !isPiPActive {
+        preAttachReplayFrame = CapturedFrame(
+          pixelBuffer: copied,
+          rotation: rotation,
+          isUpright: bufferIsUpright
+        )
+        lastReplayCopyTimestamp = copyTime
+      }
+      lock.unlock()
+    }
+
+    if rotationChanged || shouldEmitSize || shouldEmitFirst {
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        if rotationChanged {
+          self.updateLayerGeometryAndTransform()
+        }
+        if shouldEmitSize {
+          self.onVideoSizeCallback?(displayWidth, displayHeight, rotationDeg)
+        }
+        if shouldEmitFirst {
+          self.onFirstFrameCallback?()
+        }
+      }
+    }
+  }
+
+  private func copyPixelBuffer(_ source: CVPixelBuffer) -> CVPixelBuffer? {
+    let width = CVPixelBufferGetWidth(source)
+    let height = CVPixelBufferGetHeight(source)
+    let pixelFormat = CVPixelBufferGetPixelFormatType(source)
+    guard width > 0, height > 0 else { return nil }
+
+    let attrs: [CFString: Any] = [
+      kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any],
+    ]
+    var copyOut: CVPixelBuffer?
+    let status = CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      width,
+      height,
+      pixelFormat,
+      attrs as CFDictionary,
+      &copyOut
+    )
+    guard status == kCVReturnSuccess, let copy = copyOut else { return nil }
+
+    CVPixelBufferLockBaseAddress(source, .readOnly)
+    CVPixelBufferLockBaseAddress(copy, [])
+    defer {
+      CVPixelBufferUnlockBaseAddress(copy, [])
+      CVPixelBufferUnlockBaseAddress(source, .readOnly)
+    }
+
+    let planeCount = CVPixelBufferGetPlaneCount(source)
+    if planeCount > 0 {
+      guard CVPixelBufferGetPlaneCount(copy) == planeCount else { return nil }
+      for plane in 0..<planeCount {
+        guard let srcBase = CVPixelBufferGetBaseAddressOfPlane(source, plane),
+              let dstBase = CVPixelBufferGetBaseAddressOfPlane(copy, plane) else {
+          return nil
+        }
+        let srcStride = CVPixelBufferGetBytesPerRowOfPlane(source, plane)
+        let dstStride = CVPixelBufferGetBytesPerRowOfPlane(copy, plane)
+        let planeHeight = CVPixelBufferGetHeightOfPlane(source, plane)
+        let copyBytes = min(srcStride, dstStride)
+        if srcStride == dstStride {
+          memcpy(dstBase, srcBase, copyBytes * planeHeight)
+        } else {
+          for row in 0..<planeHeight {
+            memcpy(
+              dstBase.advanced(by: row * dstStride),
+              srcBase.advanced(by: row * srcStride),
+              copyBytes
+            )
+          }
+        }
+      }
+    } else {
+      guard let srcBase = CVPixelBufferGetBaseAddress(source),
+            let dstBase = CVPixelBufferGetBaseAddress(copy) else {
+        return nil
+      }
+      let srcStride = CVPixelBufferGetBytesPerRow(source)
+      let dstStride = CVPixelBufferGetBytesPerRow(copy)
+      let copyBytes = min(srcStride, dstStride)
+      if srcStride == dstStride {
+        memcpy(dstBase, srcBase, copyBytes * height)
+      } else {
+        for row in 0..<height {
+          memcpy(
+            dstBase.advanced(by: row * dstStride),
+            srcBase.advanced(by: row * srcStride),
+            copyBytes
+          )
+        }
+      }
+    }
+
+    CVBufferPropagateAttachments(source, copy)
+    return copy
   }
 
   private static func cgImageOrientation(for rotation: RTCVideoRotation) -> CGImagePropertyOrientation? {
@@ -525,8 +863,6 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
         kCVPixelBufferWidthKey: width,
         kCVPixelBufferHeightKey: height,
         kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any],
-        kCVPixelBufferCGImageCompatibilityKey: true,
-        kCVPixelBufferCGBitmapContextCompatibilityKey: true,
       ]
       CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttrs as CFDictionary, attrs as CFDictionary, &newPool)
       nv12Pool = newPool
@@ -601,20 +937,24 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
       )
       let vErr: vImage_Error = withUnsafePointer(to: &srcCb) { cbPtr in
         withUnsafePointer(to: &srcCr) { crPtr in
-          var srcPlanes: [UnsafePointer<vImage_Buffer>?] = [cbPtr, crPtr]
-          var dstChannels: [UnsafeMutableRawPointer?] = [dstUV, dstUV.advanced(by: 1)]
-          return srcPlanes.withUnsafeMutableBufferPointer { srcBuf in
-            dstChannels.withUnsafeMutableBufferPointer { dstBuf in
-              vImageConvert_PlanarToChunky8(
-                srcBuf.baseAddress!,
-                dstBuf.baseAddress!,
-                2,
-                2,
-                vImagePixelCount(chromaWidth),
-                vImagePixelCount(chromaHeight),
-                dstStrideUV,
-                vImage_Flags(kvImageNoFlags)
-              )
+          var srcPlanes: (UnsafePointer<vImage_Buffer>?, UnsafePointer<vImage_Buffer>?) = (cbPtr, crPtr)
+          var dstChannels: (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) = (dstUV, dstUV.advanced(by: 1))
+          return withUnsafeMutablePointer(to: &srcPlanes) { srcTuplePtr in
+            withUnsafeMutablePointer(to: &dstChannels) { dstTuplePtr in
+              srcTuplePtr.withMemoryRebound(to: UnsafePointer<vImage_Buffer>?.self, capacity: 2) { srcBase in
+                dstTuplePtr.withMemoryRebound(to: UnsafeMutableRawPointer?.self, capacity: 2) { dstBase in
+                  vImageConvert_PlanarToChunky8(
+                    srcBase,
+                    dstBase,
+                    2,
+                    2,
+                    vImagePixelCount(chromaWidth),
+                    vImagePixelCount(chromaHeight),
+                    dstStrideUV,
+                    vImage_Flags(kvImageNoFlags)
+                  )
+                }
+              }
             }
           }
         }
@@ -717,6 +1057,34 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
       )
     }
     return sampleBuffer
+  }
+
+  // MARK: - AVPictureInPictureControllerDelegate
+
+  func pictureInPictureControllerWillStartPictureInPicture(
+    _ pictureInPictureController: AVPictureInPictureController
+  ) {
+    setPiPActive(true)
+  }
+
+  func pictureInPictureControllerDidStartPictureInPicture(
+    _ pictureInPictureController: AVPictureInPictureController
+  ) {
+    setPiPActive(true)
+  }
+
+  func pictureInPictureControllerDidStopPictureInPicture(
+    _ pictureInPictureController: AVPictureInPictureController
+  ) {
+    setPiPActive(false)
+  }
+
+  func pictureInPictureController(
+    _ pictureInPictureController: AVPictureInPictureController,
+    failedToStartPictureInPictureWithError error: Error
+  ) {
+    pendingStartPiP = false
+    setPiPActive(false)
   }
 
   // MARK: - AVPictureInPictureSampleBufferPlaybackDelegate

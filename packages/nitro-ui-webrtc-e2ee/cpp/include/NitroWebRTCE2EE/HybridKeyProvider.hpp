@@ -4,6 +4,7 @@
 #include <NitroWebRTCE2EE/SFrameCrypto.hpp>
 
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -18,7 +19,8 @@ public:
   static constexpr const char* kSharedParticipantId = "__shared__";
   static constexpr size_t kMinKeyBytes = 16;
   static constexpr size_t kMaxRatchetWindowSize = 64;
-  static constexpr size_t kMaxPreviousEpochs = 2;
+  static constexpr size_t kMaxPreviousEpochs = 4;
+  static constexpr uint64_t kMaxSafeKeyIndex = (1ULL << 53) - 1ULL;
 
   struct KeyEpochSnapshot {
     std::shared_ptr<const crypto::DerivedKeyMaterial> current;
@@ -32,6 +34,7 @@ public:
   void setKey(const std::string& participantId, const ArrayBuffer& key, double keyIndex) override;
   ArrayBuffer ratchetSharedKey(double keyIndex) override;
   ArrayBuffer ratchetKey(const std::string& participantId, double keyIndex) override;
+  std::optional<ArrayBuffer> exportSharedKey(const std::optional<double>& keyIndex) override;
   std::optional<ArrayBuffer> exportKey(const std::string& participantId, double keyIndex) override;
   bool hasKey(const std::string& participantId, double keyIndex) override;
   void clearKeys() override;
@@ -46,14 +49,16 @@ public:
       uint64_t keyIndex) const;
 
   /**
-   * Atomically commits a ratcheted key only if the slot has not already advanced past
-   * `nextMaterial->generation` (prevents concurrent multi-track backwards regression).
+   * Atomically commits a ratcheted epoch chain `[baseGen+1, ..., targetGen]` only if the slot
+   * has not already advanced past `targetGen` (prevents concurrent multi-track backwards
+   * regression) and retains up to `kMaxPreviousEpochs` intermediate/prior epochs (newest first).
+   * Returns the number of epochs actually advanced (0 if commit was skipped).
    */
-  bool commitRatchetedKey(
+  uint64_t commitRatchetedKey(
       const std::string& participantId,
       uint64_t keyIndex,
       uint64_t expectedBaseGeneration,
-      std::shared_ptr<const crypto::DerivedKeyMaterial> nextMaterial);
+      const std::vector<std::shared_ptr<const crypto::DerivedKeyMaterial>>& ratchetedChain);
 
   const std::string& ratchetSalt() const { return _ratchetSalt; }
   size_t ratchetWindowSize() const { return _ratchetWindowSize; }
@@ -62,7 +67,7 @@ public:
 private:
   struct KeySlot {
     std::shared_ptr<const crypto::DerivedKeyMaterial> current;
-    std::vector<std::shared_ptr<const crypto::DerivedKeyMaterial>> previous;
+    std::deque<std::shared_ptr<const crypto::DerivedKeyMaterial>> previous;
   };
 
   std::string resolveParticipantKey(const std::string& participantId) const;

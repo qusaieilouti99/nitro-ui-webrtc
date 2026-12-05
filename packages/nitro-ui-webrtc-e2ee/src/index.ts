@@ -1,7 +1,11 @@
 export {
   EncryptedDataChannel,
   type DataChannelLike,
+  type EncryptedDataChannelOptions,
   type EncryptedMessageEvent,
+  type FrameCryptorInput,
+  type FrameCryptorPair,
+  type SendBinaryResult,
   type SendTextResult,
 } from './EncryptedDataChannel'
 export {

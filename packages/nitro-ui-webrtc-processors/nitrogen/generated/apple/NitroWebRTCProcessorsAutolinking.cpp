@@ -8,7 +8,6 @@
 #include <NitroWebRTCProcessors/NitroWebRTCProcessorsAutolinking.hpp>
 #include <NitroModules/HybridClassRegistry.hpp>
 
-#include <NitroWebRTCProcessors/private/HybridAudioProcessorSpecSwift.hpp>
 #include <NitroWebRTCProcessors/private/HybridVideoProcessorSpecSwift.hpp>
 
 namespace margelo::nitro::webrtcprocessors {
@@ -16,7 +15,6 @@ namespace margelo::nitro::webrtcprocessors {
     using namespace margelo::nitro;
     using namespace margelo::nitro::webrtcprocessors;
 
-    HybridClassRegistry::registerHybridClass("webrtcprocessors.AudioProcessor", HybridAudioProcessorSpecSwift::Class::get());
     HybridClassRegistry::registerHybridClass("webrtcprocessors.VideoProcessor", HybridVideoProcessorSpecSwift::Class::get());
   }
 } // namespace margelo::nitro::webrtcprocessors

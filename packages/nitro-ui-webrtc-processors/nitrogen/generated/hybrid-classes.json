@@ -1,20 +1,6 @@
 {
   "version": 2,
   "classes": {
-    "AudioProcessor": {
-      "android": {
-        "implementation": {
-          "className": "HybridAudioProcessor"
-        },
-        "language": "kotlin"
-      },
-      "apple": {
-        "implementation": {
-          "className": "HybridAudioProcessor"
-        },
-        "language": "swift"
-      }
-    },
     "VideoProcessor": {
       "android": {
         "implementation": {

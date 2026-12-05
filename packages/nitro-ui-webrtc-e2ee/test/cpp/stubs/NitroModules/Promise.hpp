@@ -1,8 +1,7 @@
 #pragma once
 
 #include <exception>
-#include <functional>
-#include <optional>
+#include <future>
 #include <utility>
 
 namespace margelo::nitro {
@@ -11,36 +10,50 @@ template <typename T>
 class Promise {
 public:
   static Promise<T> resolved(T value) {
-    Promise<T> p;
-    p._value = std::move(value);
-    return p;
+    std::promise<T> p;
+    p.set_value(std::move(value));
+    return Promise<T>(p.get_future().share());
   }
 
   static Promise<T> rejected(std::exception_ptr err) {
-    Promise<T> p;
-    p._error = std::move(err);
-    return p;
+    std::promise<T> p;
+    p.set_exception(std::move(err));
+    return Promise<T>(p.get_future().share());
   }
 
   template <typename Fn>
   static Promise<T> async(Fn&& fn) {
-    try {
-      return resolved(fn());
-    } catch (...) {
-      return rejected(std::current_exception());
-    }
+    auto fut = std::async(std::launch::async, [f = std::forward<Fn>(fn)]() mutable -> T {
+      return f();
+    });
+    return Promise<T>(fut.share());
   }
 
   T awaitValue() {
-    if (_error) std::rethrow_exception(_error);
-    return std::move(*_value);
+    return _future.get();
   }
 
-  bool isRejected() const noexcept { return static_cast<bool>(_error); }
+  void wait() const {
+    if (_future.valid()) {
+      _future.wait();
+    }
+  }
+
+  bool isRejected() const {
+    if (!_future.valid()) return false;
+    _future.wait();
+    try {
+      (void)_future.get();
+      return false;
+    } catch (...) {
+      return true;
+    }
+  }
 
 private:
-  std::optional<T> _value;
-  std::exception_ptr _error;
+  explicit Promise(std::shared_future<T> future) : _future(std::move(future)) {}
+
+  std::shared_future<T> _future;
 };
 
 } // namespace margelo::nitro

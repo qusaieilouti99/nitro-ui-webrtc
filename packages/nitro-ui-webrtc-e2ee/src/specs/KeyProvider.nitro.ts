@@ -28,6 +28,7 @@ export declare class KeyProvider extends HybridObject {
   setKey(participantId: string, key: ArrayBuffer, keyIndex: number): void
   ratchetSharedKey(keyIndex: number): ArrayBuffer
   ratchetKey(participantId: string, keyIndex: number): ArrayBuffer
+  exportSharedKey(keyIndex?: number): ArrayBuffer | undefined
   exportKey(participantId: string, keyIndex: number): ArrayBuffer | undefined
   hasKey(participantId: string, keyIndex: number): boolean
   clearKeys(): void

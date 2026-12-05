@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
+import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.TextureView
@@ -23,6 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal class RTCVideoHostView(context: Context) : FrameLayout(context), VideoSink {
   private val lifecycleLock = Any()
+  private val mainHandler = Handler(Looper.getMainLooper())
 
   private var currentMode: AndroidRenderMode = AndroidRenderMode.TEXTURE
   private var isMirrored = false
@@ -193,7 +195,7 @@ internal class RTCVideoHostView(context: Context) : FrameLayout(context), VideoS
           renderer.setMirror(isMirrored)
 
           val tv = TextureView(context).apply {
-            isOpaque = false
+            isOpaque = true
             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
               override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                 renderer.createEglSurface(surface)
@@ -267,6 +269,15 @@ internal class RTCVideoHostView(context: Context) : FrameLayout(context), VideoS
       surfaceRenderer = null
     }
 
+    val releaseRenderers = {
+      if (oldEglRenderer != null || oldSurfaceRenderer != null) {
+        WebRTCEngine.renderExecutor.execute {
+          try { oldEglRenderer?.release() } catch (_: Throwable) {}
+          try { oldSurfaceRenderer?.release() } catch (_: Throwable) {}
+        }
+      }
+    }
+
     if (oldTextureView != null || oldSurfaceRenderer != null) {
       runOnUiThread {
         // Remove ONLY our internal video child so React child overlays remain intact.
@@ -277,11 +288,11 @@ internal class RTCVideoHostView(context: Context) : FrameLayout(context), VideoS
         if (oldSurfaceRenderer != null) {
           removeView(oldSurfaceRenderer)
         }
+        releaseRenderers()
       }
+    } else {
+      releaseRenderers()
     }
-
-    try { oldEglRenderer?.release() } catch (_: Throwable) {}
-    try { oldSurfaceRenderer?.release() } catch (_: Throwable) {}
   }
 
   private fun updateTextureAspectRatio() {
@@ -321,7 +332,7 @@ internal class RTCVideoHostView(context: Context) : FrameLayout(context), VideoS
     if (Looper.myLooper() == Looper.getMainLooper()) {
       block()
     } else {
-      post(block)
+      mainHandler.post(block)
     }
   }
 }

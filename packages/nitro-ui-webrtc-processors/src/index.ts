@@ -1,9 +1,7 @@
 import { VideoProcessor } from './specs/VideoProcessor.nitro'
 import type { VideoFilterType } from './specs/types/VideoProcessorTypes'
 
-export { AudioProcessor } from './specs/AudioProcessor.nitro'
 export { VideoProcessor } from './specs/VideoProcessor.nitro'
-export type { AudioFilterType } from './specs/types/AudioProcessorTypes'
 export type { VideoFilterType } from './specs/types/VideoProcessorTypes'
 
 export type VideoTrackOrId = string | { readonly id: string }

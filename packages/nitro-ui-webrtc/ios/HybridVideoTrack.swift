@@ -69,7 +69,9 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
     lock.unlock()
 
     if let capturerToStop {
-      capturerToStop.stopCapture()
+      WebRTCEngine.shared.captureQueue.async {
+        capturerToStop.stopCapture()
+      }
     }
     stopHandler?()
     if shouldUnregister {

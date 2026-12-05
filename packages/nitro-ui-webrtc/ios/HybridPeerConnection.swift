@@ -21,11 +21,17 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
 
   private var nextListenerId: UInt64 = 1
   private var hasIceCandidateListener = false
+  private var isDrainingIceCandidates = false
   private var pendingIceCandidates: [IceCandidate?] = []
+  private var pendingIceCandidatesHead = 0
   private var hasTrackListener = false
+  private var isDrainingTrackEvents = false
   private var pendingTrackEvents: [TrackEvent] = []
+  private var pendingTrackEventsHead = 0
   private var hasDataChannelListener = false
+  private var isDrainingDataChannels = false
   private var pendingDataChannels: [any HybridDataChannelSpec] = []
+  private var pendingDataChannelsHead = 0
   private var receiverStreamIds: [String: [String]] = [:]
 
   private var iceCandidateListeners: [UInt64: any Callback<(IceCandidate?), Void>] = [:]
@@ -81,11 +87,17 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   var memorySize: Int {
     lock.lock()
     let pendingBytes =
-      (pendingIceCandidates.count * 256) +
-      (pendingTrackEvents.count * 4096) +
-      (pendingDataChannels.count * 2048)
+      ((pendingIceCandidates.count - pendingIceCandidatesHead) * 256) +
+      ((pendingTrackEvents.count - pendingTrackEventsHead) * 4096) +
+      ((pendingDataChannels.count - pendingDataChannelsHead) * 2048)
     lock.unlock()
     return Self.baseMemoryBytes + pendingBytes
+  }
+
+  private func isClosedLocked() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return isClosed
   }
 
   var connectionState: PeerConnectionState {
@@ -123,52 +135,83 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   }
 
   func createOffer(options: OfferOptions?) throws -> any Promise<SessionDescription> {
+    if isClosedLocked() {
+      return Promise___NitroWebRTC__SessionDescription.rejected(
+        with: RuntimeError("PeerConnection is closed.")
+      )
+    }
     let promise = Promise___NitroWebRTC__SessionDescription.pending()
     let constraints = WebRTCConverters.toMediaConstraints(offerOptions: options)
-    nativePeerConnection.offer(for: constraints) { sdp, error in
-      if let error {
-        promise.reject(error: RuntimeError(error.localizedDescription))
-      } else if let sdp {
-        promise.resolve(result: WebRTCConverters.toSessionDescription(sdp))
-      } else {
-        promise.reject(error: RuntimeError("createOffer() returned nil SDP."))
+    WebRTCEngine.shared.signalingQueue.async { [weak self] in
+      guard let self, !self.isClosedLocked() else {
+        promise.reject(error: RuntimeError("PeerConnection is closed."))
+        return
+      }
+      self.nativePeerConnection.offer(for: constraints) { sdp, error in
+        if let error {
+          promise.reject(error: RuntimeError(error.localizedDescription))
+        } else if let sdp {
+          promise.resolve(result: WebRTCConverters.toSessionDescription(sdp))
+        } else {
+          promise.reject(error: RuntimeError("createOffer() returned nil SDP."))
+        }
       }
     }
     return promise
   }
 
   func createAnswer(options: AnswerOptions?) throws -> any Promise<SessionDescription> {
+    if isClosedLocked() {
+      return Promise___NitroWebRTC__SessionDescription.rejected(
+        with: RuntimeError("PeerConnection is closed.")
+      )
+    }
     let promise = Promise___NitroWebRTC__SessionDescription.pending()
     let constraints = WebRTCConverters.toMediaConstraints(answerOptions: options)
-    nativePeerConnection.answer(for: constraints) { sdp, error in
-      if let error {
-        promise.reject(error: RuntimeError(error.localizedDescription))
-      } else if let sdp {
-        promise.resolve(result: WebRTCConverters.toSessionDescription(sdp))
-      } else {
-        promise.reject(error: RuntimeError("createAnswer() returned nil SDP."))
+    WebRTCEngine.shared.signalingQueue.async { [weak self] in
+      guard let self, !self.isClosedLocked() else {
+        promise.reject(error: RuntimeError("PeerConnection is closed."))
+        return
+      }
+      self.nativePeerConnection.answer(for: constraints) { sdp, error in
+        if let error {
+          promise.reject(error: RuntimeError(error.localizedDescription))
+        } else if let sdp {
+          promise.resolve(result: WebRTCConverters.toSessionDescription(sdp))
+        } else {
+          promise.reject(error: RuntimeError("createAnswer() returned nil SDP."))
+        }
       }
     }
     return promise
   }
 
   func setLocalDescription(description: SessionDescription?) throws -> any Promise<Void> {
+    if isClosedLocked() {
+      return Promise_void.rejected(with: RuntimeError("PeerConnection is closed."))
+    }
     let promise = Promise_void.pending()
-    if let description {
-      let native = WebRTCConverters.toNativeSessionDescription(description)
-      nativePeerConnection.setLocalDescription(native) { error in
-        if let error {
-          promise.reject(error: RuntimeError(error.localizedDescription))
-        } else {
-          promise.resolve(result: ())
-        }
+    let native = description.map { WebRTCConverters.toNativeSessionDescription($0) }
+    WebRTCEngine.shared.signalingQueue.async { [weak self] in
+      guard let self, !self.isClosedLocked() else {
+        promise.reject(error: RuntimeError("PeerConnection is closed."))
+        return
       }
-    } else {
-      nativePeerConnection.setLocalDescriptionWithCompletionHandler { error in
-        if let error {
-          promise.reject(error: RuntimeError(error.localizedDescription))
-        } else {
-          promise.resolve(result: ())
+      if let native {
+        self.nativePeerConnection.setLocalDescription(native) { error in
+          if let error {
+            promise.reject(error: RuntimeError(error.localizedDescription))
+          } else {
+            promise.resolve(result: ())
+          }
+        }
+      } else {
+        self.nativePeerConnection.setLocalDescriptionWithCompletionHandler { error in
+          if let error {
+            promise.reject(error: RuntimeError(error.localizedDescription))
+          } else {
+            promise.resolve(result: ())
+          }
         }
       }
     }
@@ -176,54 +219,87 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   }
 
   func setRemoteDescription(description: SessionDescription) throws -> any Promise<Void> {
+    if isClosedLocked() {
+      return Promise_void.rejected(with: RuntimeError("PeerConnection is closed."))
+    }
     let promise = Promise_void.pending()
     let native = WebRTCConverters.toNativeSessionDescription(description)
-    nativePeerConnection.setRemoteDescription(native) { error in
-      if let error {
-        promise.reject(error: RuntimeError(error.localizedDescription))
-      } else {
-        promise.resolve(result: ())
+    WebRTCEngine.shared.signalingQueue.async { [weak self] in
+      guard let self, !self.isClosedLocked() else {
+        promise.reject(error: RuntimeError("PeerConnection is closed."))
+        return
+      }
+      self.nativePeerConnection.setRemoteDescription(native) { error in
+        if let error {
+          promise.reject(error: RuntimeError(error.localizedDescription))
+        } else {
+          promise.resolve(result: ())
+        }
       }
     }
     return promise
   }
 
   func addIceCandidate(candidate: IceCandidate) throws -> any Promise<Void> {
+    if isClosedLocked() {
+      return Promise_void.rejected(with: RuntimeError("PeerConnection is closed."))
+    }
     let promise = Promise_void.pending()
     let native = WebRTCConverters.toNativeIceCandidate(candidate)
-    nativePeerConnection.add(native) { error in
-      if let error {
-        promise.reject(error: RuntimeError(error.localizedDescription))
-      } else {
-        promise.resolve(result: ())
+    WebRTCEngine.shared.signalingQueue.async { [weak self] in
+      guard let self, !self.isClosedLocked() else {
+        promise.reject(error: RuntimeError("PeerConnection is closed."))
+        return
+      }
+      self.nativePeerConnection.add(native) { error in
+        if let error {
+          promise.reject(error: RuntimeError(error.localizedDescription))
+        } else {
+          promise.resolve(result: ())
+        }
       }
     }
     return promise
   }
 
   func restartIce() throws {
-    nativePeerConnection.restartIce()
+    if isClosedLocked() { return }
+    WebRTCEngine.shared.signalingQueue.async { [weak self] in
+      guard let self, !self.isClosedLocked() else { return }
+      self.nativePeerConnection.restartIce()
+    }
   }
 
   func getStats(track: (any HybridMediaStreamTrackSpec)?) throws -> any Promise<RTCStatsReport> {
-    let promise = Promise___NitroWebRTC__RTCStatsReport.pending()
-    if let track {
-      let nativeId = track.id
-      if let sender = nativePeerConnection.senders.first(where: { $0.track?.trackId == nativeId }) {
-        nativePeerConnection.statistics(for: sender) { report in
-          promise.resolve(result: WebRTCConverters.toStatsReport(report))
-        }
-        return promise
-      }
-      if let receiver = nativePeerConnection.receivers.first(where: { $0.track?.trackId == nativeId }) {
-        nativePeerConnection.statistics(for: receiver) { report in
-          promise.resolve(result: WebRTCConverters.toStatsReport(report))
-        }
-        return promise
-      }
+    if isClosedLocked() {
+      return Promise___NitroWebRTC__RTCStatsReport.rejected(
+        with: RuntimeError("PeerConnection is closed.")
+      )
     }
-    nativePeerConnection.statistics { report in
-      promise.resolve(result: WebRTCConverters.toStatsReport(report))
+    let promise = Promise___NitroWebRTC__RTCStatsReport.pending()
+    let nativeId = track?.id
+    WebRTCEngine.shared.signalingQueue.async { [weak self] in
+      guard let self, !self.isClosedLocked() else {
+        promise.reject(error: RuntimeError("PeerConnection is closed."))
+        return
+      }
+      if let nativeId {
+        if let sender = self.nativePeerConnection.senders.first(where: { $0.track?.trackId == nativeId }) {
+          self.nativePeerConnection.statistics(for: sender) { report in
+            promise.resolve(result: WebRTCConverters.toStatsReport(report))
+          }
+          return
+        }
+        if let receiver = self.nativePeerConnection.receivers.first(where: { $0.track?.trackId == nativeId }) {
+          self.nativePeerConnection.statistics(for: receiver) { report in
+            promise.resolve(result: WebRTCConverters.toStatsReport(report))
+          }
+          return
+        }
+      }
+      self.nativePeerConnection.statistics { report in
+        promise.resolve(result: WebRTCConverters.toStatsReport(report))
+      }
     }
     return promise
   }
@@ -335,18 +411,27 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   }
 
   func addOnIceCandidateListener(listener: any Callback<(IceCandidate?), Void>) throws -> ListenerSubscription {
-    let buffered: [IceCandidate?]
+    let shouldDrain: Bool
+    let id: UInt64
     lock.lock()
-    let id = nextListenerId
+    if isClosed {
+      lock.unlock()
+      return ListenerSubscription(remove: Callback_void.native {})
+    }
+    id = nextListenerId
     nextListenerId += 1
     iceCandidateListeners[id] = listener
     hasIceCandidateListener = true
-    buffered = pendingIceCandidates
-    pendingIceCandidates.removeAll()
+    if !isDrainingIceCandidates && pendingIceCandidatesHead < pendingIceCandidates.count {
+      isDrainingIceCandidates = true
+      shouldDrain = true
+    } else {
+      shouldDrain = false
+    }
     lock.unlock()
 
-    for candidate in buffered {
-      listener.callAndForget(candidate)
+    if shouldDrain {
+      drainIceCandidates()
     }
 
     return ListenerSubscription(remove: Callback_void.native { [weak self] in
@@ -358,18 +443,27 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   }
 
   func addOnTrackListener(listener: any Callback<(TrackEvent), Void>) throws -> ListenerSubscription {
-    let buffered: [TrackEvent]
+    let shouldDrain: Bool
+    let id: UInt64
     lock.lock()
-    let id = nextListenerId
+    if isClosed {
+      lock.unlock()
+      return ListenerSubscription(remove: Callback_void.native {})
+    }
+    id = nextListenerId
     nextListenerId += 1
     trackListeners[id] = listener
     hasTrackListener = true
-    buffered = pendingTrackEvents
-    pendingTrackEvents.removeAll()
+    if !isDrainingTrackEvents && pendingTrackEventsHead < pendingTrackEvents.count {
+      isDrainingTrackEvents = true
+      shouldDrain = true
+    } else {
+      shouldDrain = false
+    }
     lock.unlock()
 
-    for event in buffered {
-      listener.callAndForget(event)
+    if shouldDrain {
+      drainTrackEvents()
     }
 
     return ListenerSubscription(remove: Callback_void.native { [weak self] in
@@ -381,18 +475,27 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   }
 
   func addOnDataChannelListener(listener: any Callback<(any HybridDataChannelSpec), Void>) throws -> ListenerSubscription {
-    let buffered: [any HybridDataChannelSpec]
+    let shouldDrain: Bool
+    let id: UInt64
     lock.lock()
-    let id = nextListenerId
+    if isClosed {
+      lock.unlock()
+      return ListenerSubscription(remove: Callback_void.native {})
+    }
+    id = nextListenerId
     nextListenerId += 1
     dataChannelListeners[id] = listener
     hasDataChannelListener = true
-    buffered = pendingDataChannels
-    pendingDataChannels.removeAll()
+    if !isDrainingDataChannels && pendingDataChannelsHead < pendingDataChannels.count {
+      isDrainingDataChannels = true
+      shouldDrain = true
+    } else {
+      shouldDrain = false
+    }
     lock.unlock()
 
-    for channel in buffered {
-      listener.callAndForget(channel)
+    if shouldDrain {
+      drainDataChannels()
     }
 
     return ListenerSubscription(remove: Callback_void.native { [weak self] in
@@ -490,8 +593,11 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     _iceConnectionState = .closed
     _signalingState = .closed
     pendingIceCandidates.removeAll()
+    pendingIceCandidatesHead = 0
     pendingTrackEvents.removeAll()
+    pendingTrackEventsHead = 0
     pendingDataChannels.removeAll()
+    pendingDataChannelsHead = 0
     receiverStreamIds.removeAll()
     iceCandidateListeners.removeAll()
     trackListeners.removeAll()
@@ -584,24 +690,79 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     emitIceCandidate(WebRTCConverters.toIceCandidate(candidate))
   }
 
+  private func drainIceCandidates() {
+    while true {
+      let nextCandidate: IceCandidate?
+      let listeners: [any Callback<(IceCandidate?), Void>]
+      lock.lock()
+      if isClosed || pendingIceCandidatesHead >= pendingIceCandidates.count {
+        pendingIceCandidates.removeAll()
+        pendingIceCandidatesHead = 0
+        isDrainingIceCandidates = false
+        lock.unlock()
+        return
+      }
+      listeners = Array(iceCandidateListeners.values)
+      if listeners.isEmpty {
+        pendingIceCandidates.removeAll()
+        pendingIceCandidatesHead = 0
+        isDrainingIceCandidates = false
+        lock.unlock()
+        return
+      }
+      nextCandidate = pendingIceCandidates[pendingIceCandidatesHead]
+      pendingIceCandidatesHead += 1
+      if pendingIceCandidatesHead >= pendingIceCandidates.count {
+        pendingIceCandidates.removeAll()
+        pendingIceCandidatesHead = 0
+      }
+      lock.unlock()
+
+      for listener in listeners {
+        listener.callAndForget(nextCandidate)
+      }
+    }
+  }
+
   private func emitIceCandidate(_ candidate: IceCandidate?) {
+    let directListeners: [any Callback<(IceCandidate?), Void>]?
     lock.lock()
     if isClosed {
       lock.unlock()
       return
     }
-    let listeners = Array(iceCandidateListeners.values)
-    if listeners.isEmpty && !hasIceCandidateListener {
-      if pendingIceCandidates.count < Self.maxPendingIceCandidates {
-        pendingIceCandidates.append(candidate)
+    if iceCandidateListeners.isEmpty {
+      if !hasIceCandidateListener {
+        let pendingCount = pendingIceCandidates.count - pendingIceCandidatesHead
+        if pendingCount < Self.maxPendingIceCandidates {
+          pendingIceCandidates.append(candidate)
+        }
       }
       lock.unlock()
       return
     }
-    lock.unlock()
-    for listener in listeners {
-      listener.callAndForget(candidate)
+    if isDrainingIceCandidates || pendingIceCandidatesHead < pendingIceCandidates.count {
+      pendingIceCandidates.append(candidate)
+      let shouldStartDrain = !isDrainingIceCandidates
+      if shouldStartDrain {
+        isDrainingIceCandidates = true
+      }
+      lock.unlock()
+      if shouldStartDrain {
+        drainIceCandidates()
+      }
+      return
     }
+    isDrainingIceCandidates = true
+    directListeners = Array(iceCandidateListeners.values)
+    lock.unlock()
+
+    if let directListeners {
+      for listener in directListeners {
+        listener.callAndForget(candidate)
+      }
+    }
+    drainIceCandidates()
   }
 
   func handleNegotiationNeeded() {
@@ -617,25 +778,80 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     }
   }
 
+  private func drainDataChannels() {
+    while true {
+      let nextChannel: any HybridDataChannelSpec
+      let listeners: [any Callback<(any HybridDataChannelSpec), Void>]
+      lock.lock()
+      if isClosed || pendingDataChannelsHead >= pendingDataChannels.count {
+        pendingDataChannels.removeAll()
+        pendingDataChannelsHead = 0
+        isDrainingDataChannels = false
+        lock.unlock()
+        return
+      }
+      listeners = Array(dataChannelListeners.values)
+      if listeners.isEmpty {
+        pendingDataChannels.removeAll()
+        pendingDataChannelsHead = 0
+        isDrainingDataChannels = false
+        lock.unlock()
+        return
+      }
+      nextChannel = pendingDataChannels[pendingDataChannelsHead]
+      pendingDataChannelsHead += 1
+      if pendingDataChannelsHead >= pendingDataChannels.count {
+        pendingDataChannels.removeAll()
+        pendingDataChannelsHead = 0
+      }
+      lock.unlock()
+
+      for listener in listeners {
+        listener.callAndForget(nextChannel)
+      }
+    }
+  }
+
   func handleDataChannel(_ channel: RTCDataChannel) {
     guard let wrapped = try? HybridDataChannel(nativeChannel: channel) else { return }
+    let directListeners: [any Callback<(any HybridDataChannelSpec), Void>]?
     lock.lock()
     if isClosed {
       lock.unlock()
       return
     }
-    let listeners = Array(dataChannelListeners.values)
-    if listeners.isEmpty && !hasDataChannelListener {
-      if pendingDataChannels.count < Self.maxPendingDataChannels {
-        pendingDataChannels.append(wrapped)
+    if dataChannelListeners.isEmpty {
+      if !hasDataChannelListener {
+        let pendingCount = pendingDataChannels.count - pendingDataChannelsHead
+        if pendingCount < Self.maxPendingDataChannels {
+          pendingDataChannels.append(wrapped)
+        }
       }
       lock.unlock()
       return
     }
-    lock.unlock()
-    for listener in listeners {
-      listener.callAndForget(wrapped)
+    if isDrainingDataChannels || pendingDataChannelsHead < pendingDataChannels.count {
+      pendingDataChannels.append(wrapped)
+      let shouldStartDrain = !isDrainingDataChannels
+      if shouldStartDrain {
+        isDrainingDataChannels = true
+      }
+      lock.unlock()
+      if shouldStartDrain {
+        drainDataChannels()
+      }
+      return
     }
+    isDrainingDataChannels = true
+    directListeners = Array(dataChannelListeners.values)
+    lock.unlock()
+
+    if let directListeners {
+      for listener in directListeners {
+        listener.callAndForget(wrapped)
+      }
+    }
+    drainDataChannels()
   }
 
   func handleAddReceiver(_ receiver: RTCRtpReceiver, streams: [RTCMediaStream]) {
@@ -650,6 +866,40 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     }
     receiverStreamIds[receiver.receiverId] = ids
     lock.unlock()
+  }
+
+  private func drainTrackEvents() {
+    while true {
+      let nextEvent: TrackEvent
+      let listeners: [any Callback<(TrackEvent), Void>]
+      lock.lock()
+      if isClosed || pendingTrackEventsHead >= pendingTrackEvents.count {
+        pendingTrackEvents.removeAll()
+        pendingTrackEventsHead = 0
+        isDrainingTrackEvents = false
+        lock.unlock()
+        return
+      }
+      listeners = Array(trackListeners.values)
+      if listeners.isEmpty {
+        pendingTrackEvents.removeAll()
+        pendingTrackEventsHead = 0
+        isDrainingTrackEvents = false
+        lock.unlock()
+        return
+      }
+      nextEvent = pendingTrackEvents[pendingTrackEventsHead]
+      pendingTrackEventsHead += 1
+      if pendingTrackEventsHead >= pendingTrackEvents.count {
+        pendingTrackEvents.removeAll()
+        pendingTrackEventsHead = 0
+      }
+      lock.unlock()
+
+      for listener in listeners {
+        listener.callAndForget(nextEvent)
+      }
+    }
   }
 
   func handleTrack(transceiver: RTCRtpTransceiver) {
@@ -681,22 +931,43 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
       transceiver: wrappedTransceiver,
       streamIds: streamIds
     )
+    let directListeners: [any Callback<(TrackEvent), Void>]?
     lock.lock()
     if isClosed {
       lock.unlock()
       return
     }
-    let listeners = Array(trackListeners.values)
-    if listeners.isEmpty && !hasTrackListener {
-      if pendingTrackEvents.count < Self.maxPendingTrackEvents {
-        pendingTrackEvents.append(event)
+    if trackListeners.isEmpty {
+      if !hasTrackListener {
+        let pendingCount = pendingTrackEvents.count - pendingTrackEventsHead
+        if pendingCount < Self.maxPendingTrackEvents {
+          pendingTrackEvents.append(event)
+        }
       }
       lock.unlock()
       return
     }
-    lock.unlock()
-    for listener in listeners {
-      listener.callAndForget(event)
+    if isDrainingTrackEvents || pendingTrackEventsHead < pendingTrackEvents.count {
+      pendingTrackEvents.append(event)
+      let shouldStartDrain = !isDrainingTrackEvents
+      if shouldStartDrain {
+        isDrainingTrackEvents = true
+      }
+      lock.unlock()
+      if shouldStartDrain {
+        drainTrackEvents()
+      }
+      return
     }
+    isDrainingTrackEvents = true
+    directListeners = Array(trackListeners.values)
+    lock.unlock()
+
+    if let directListeners {
+      for listener in directListeners {
+        listener.callAndForget(event)
+      }
+    }
+    drainTrackEvents()
   }
 }

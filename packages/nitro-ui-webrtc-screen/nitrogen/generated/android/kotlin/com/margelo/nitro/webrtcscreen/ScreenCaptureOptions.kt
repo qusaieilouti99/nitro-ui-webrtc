@@ -28,9 +28,6 @@ data class ScreenCaptureOptions(
   val fps: Double?,
   @DoNotStrip
   @Keep
-  val captureAudio: Boolean?,
-  @DoNotStrip
-  @Keep
   val appGroupId: String?,
   @DoNotStrip
   @Keep
@@ -42,7 +39,6 @@ data class ScreenCaptureOptions(
     return (this.width == null && other.width == null || this.width != null && other.width != null && this.width.toBits() == other.width.toBits())
       && (this.height == null && other.height == null || this.height != null && other.height != null && this.height.toBits() == other.height.toBits())
       && (this.fps == null && other.fps == null || this.fps != null && other.fps != null && this.fps.toBits() == other.fps.toBits())
-      && (this.captureAudio == null && other.captureAudio == null || this.captureAudio != null && other.captureAudio != null && this.captureAudio == other.captureAudio)
       && (this.appGroupId == null && other.appGroupId == null || this.appGroupId != null && other.appGroupId != null && this.appGroupId == other.appGroupId)
       && (this.broadcastExtensionBundleId == null && other.broadcastExtensionBundleId == null || this.broadcastExtensionBundleId != null && other.broadcastExtensionBundleId != null && this.broadcastExtensionBundleId == other.broadcastExtensionBundleId)
   }
@@ -51,7 +47,6 @@ data class ScreenCaptureOptions(
     var result = (if (this.width != null) this.width.hashCode() else 0)
     result = 31 * result + (if (this.height != null) this.height.hashCode() else 0)
     result = 31 * result + (if (this.fps != null) this.fps.hashCode() else 0)
-    result = 31 * result + (if (this.captureAudio != null) this.captureAudio.hashCode() else 0)
     result = 31 * result + (if (this.appGroupId != null) this.appGroupId.hashCode() else 0)
     result = 31 * result + (if (this.broadcastExtensionBundleId != null) this.broadcastExtensionBundleId.hashCode() else 0)
     return result
@@ -65,8 +60,8 @@ data class ScreenCaptureOptions(
     @Keep
     @Suppress("unused")
     @JvmStatic
-    private fun fromCpp(width: Double?, height: Double?, fps: Double?, captureAudio: Boolean?, appGroupId: String?, broadcastExtensionBundleId: String?): ScreenCaptureOptions {
-      return ScreenCaptureOptions(width, height, fps, captureAudio, appGroupId, broadcastExtensionBundleId)
+    private fun fromCpp(width: Double?, height: Double?, fps: Double?, appGroupId: String?, broadcastExtensionBundleId: String?): ScreenCaptureOptions {
+      return ScreenCaptureOptions(width, height, fps, appGroupId, broadcastExtensionBundleId)
     }
   }
 }

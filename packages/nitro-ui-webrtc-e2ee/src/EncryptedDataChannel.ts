@@ -20,6 +20,8 @@ export interface EncryptedMessageEvent {
   verified: boolean
   /** Decrypted UTF-8 text payload when verified. */
   text?: string
+  /** Decrypted binary payload when verified (present on decrypted binary/SFrame frames). */
+  data?: ArrayBuffer
   /** First 20 wire bytes formatted as hex so UIs can visualize ciphertext vs plaintext. */
   wireHexPreview: string
   /** Total bytes received on the wire. */
@@ -33,6 +35,29 @@ export interface SendTextResult {
   wireHexPreview: string
   wireBytes: number
   encrypted: boolean
+}
+
+export type SendBinaryResult = SendTextResult
+
+export interface FrameCryptorPair {
+  encryptor: FrameCryptor
+  decryptor: FrameCryptor
+}
+
+export type FrameCryptorInput = FrameCryptor | FrameCryptorPair
+
+export interface EncryptedDataChannelOptions {
+  /** Initial E2EE enabled state. Defaults to `true`. */
+  enabled?: boolean
+}
+
+function isFrameCryptorPair(input: FrameCryptorInput): input is FrameCryptorPair {
+  return (
+    typeof input === 'object' &&
+    input !== null &&
+    'encryptor' in input &&
+    'decryptor' in input
+  )
 }
 
 type TextEncoderLike = { encode(input: string): Uint8Array }
@@ -207,21 +232,41 @@ function toHexPreview(buffer: ArrayBuffer, maxBytes: number = 20): string {
  * High-level E2EE DataChannel wrapper combining any `nitro-ui-webrtc` `DataChannel`
  * with the shared C++20 `FrameCryptor` (SFrame + AES-256-GCM + HKDF auto-ratcheting).
  *
+ * Accepts either a single `FrameCryptor` (shared-key / unidirectional) or a bidirectional
+ * `{ encryptor, decryptor }` pair so per-direction SFrame keys never require double-wrapping
+ * a `DataChannel`.
+ *
  * Supports live toggling of `enabled` mid-call so peers can switch between plaintext
  * and authenticated AES-256-GCM while rejecting unencrypted plaintext downgrade attacks
  * whenever local E2EE is enabled.
  */
 export class EncryptedDataChannel {
   private readonly channel: DataChannelLike
-  private readonly cryptor: FrameCryptor
+  private readonly encryptor: FrameCryptor
+  private readonly decryptor: FrameCryptor
   private counter = 1
   private _enabled = true
 
-  constructor(channel: DataChannelLike, cryptor: FrameCryptor, enabled: boolean = true) {
+  constructor(
+    channel: DataChannelLike,
+    cryptorOrPair: FrameCryptorInput,
+    options: boolean | EncryptedDataChannelOptions = true
+  ) {
     this.channel = channel
-    this.cryptor = cryptor
-    this._enabled = enabled
-    this.cryptor.enabled = enabled
+    if (isFrameCryptorPair(cryptorOrPair)) {
+      this.encryptor = cryptorOrPair.encryptor
+      this.decryptor = cryptorOrPair.decryptor
+    } else {
+      this.encryptor = cryptorOrPair
+      this.decryptor = cryptorOrPair
+    }
+    const initialEnabled =
+      typeof options === 'boolean' ? options : (options.enabled ?? true)
+    this._enabled = initialEnabled
+    this.encryptor.enabled = initialEnabled
+    if (this.decryptor !== this.encryptor) {
+      this.decryptor.enabled = initialEnabled
+    }
   }
 
   get enabled(): boolean {
@@ -230,7 +275,10 @@ export class EncryptedDataChannel {
 
   set enabled(value: boolean) {
     this._enabled = value
-    this.cryptor.enabled = value
+    this.encryptor.enabled = value
+    if (this.decryptor !== this.encryptor) {
+      this.decryptor.enabled = value
+    }
   }
 
   /** Sends text encrypted with C++20 SFrame AES-256-GCM when enabled, or plaintext when disabled. */
@@ -246,7 +294,32 @@ export class EncryptedDataChannel {
       }
     }
     const plain = encodeUtf8(text)
-    const encrypted = this.cryptor.encryptFrame(plain, this.counter++)
+    const encrypted = this.encryptor.encryptFrame(plain, this.counter++)
+    const wireHexPreview = toHexPreview(encrypted)
+    const wireBytes = encrypted.byteLength
+    const sent = this.channel.sendBinary(encrypted)
+    return {
+      sent,
+      wireHexPreview,
+      wireBytes,
+      encrypted: true,
+    }
+  }
+
+  /** Sends binary data encrypted with C++20 SFrame when enabled, or raw binary when disabled. */
+  sendBinary(data: ArrayBuffer): SendBinaryResult {
+    if (!this._enabled) {
+      const wireHexPreview = toHexPreview(data)
+      const wireBytes = data.byteLength
+      const sent = this.channel.sendBinary(data)
+      return {
+        sent,
+        wireHexPreview,
+        wireBytes,
+        encrypted: false,
+      }
+    }
+    const encrypted = this.encryptor.encryptFrame(data, this.counter++)
     const wireHexPreview = toHexPreview(encrypted)
     const wireBytes = encrypted.byteLength
     const sent = this.channel.sendBinary(encrypted)
@@ -274,7 +347,35 @@ export class EncryptedDataChannel {
       }
     }
     const plain = encodeUtf8(text)
-    const encrypted = await this.cryptor.encryptFrameAsync(plain, this.counter++)
+    const encrypted = await this.encryptor.encryptFrameAsync(plain, this.counter++)
+    const wireHexPreview = toHexPreview(encrypted)
+    const wireBytes = encrypted.byteLength
+    const sent = this.channel.sendBinary(encrypted)
+    return {
+      sent,
+      wireHexPreview,
+      wireBytes,
+      encrypted: true,
+    }
+  }
+
+  /**
+   * Asynchronous off-UI-thread variant of `sendBinary` using `FrameCryptor.encryptFrameAsync`
+   * so large binary payloads never block NitroUI's Main/UI thread.
+   */
+  async sendBinaryAsync(data: ArrayBuffer): Promise<SendBinaryResult> {
+    if (!this._enabled) {
+      const wireHexPreview = toHexPreview(data)
+      const wireBytes = data.byteLength
+      const sent = this.channel.sendBinary(data)
+      return {
+        sent,
+        wireHexPreview,
+        wireBytes,
+        encrypted: false,
+      }
+    }
+    const encrypted = await this.encryptor.encryptFrameAsync(data, this.counter++)
     const wireHexPreview = toHexPreview(encrypted)
     const wireBytes = encrypted.byteLength
     const sent = this.channel.sendBinary(encrypted)
@@ -320,15 +421,11 @@ export class EncryptedDataChannel {
         })
         return
       }
+      let plain: ArrayBuffer
+      let text: string
       try {
-        const plain = this.cryptor.decryptFrame(data)
-        listener({
-          wireEncrypted: true,
-          verified: true,
-          text: decodeUtf8(plain),
-          wireHexPreview: hex,
-          wireBytes: data.byteLength,
-        })
+        plain = this.decryptor.decryptFrame(data)
+        text = decodeUtf8(plain)
       } catch (err) {
         listener({
           wireEncrypted: true,
@@ -337,7 +434,16 @@ export class EncryptedDataChannel {
           wireBytes: data.byteLength,
           error: err instanceof Error ? err.message : String(err),
         })
+        return
       }
+      listener({
+        wireEncrypted: true,
+        verified: true,
+        text,
+        data: plain,
+        wireHexPreview: hex,
+        wireBytes: data.byteLength,
+      })
     })
 
     return {

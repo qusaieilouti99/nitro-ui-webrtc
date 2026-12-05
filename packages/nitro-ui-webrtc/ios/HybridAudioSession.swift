@@ -24,7 +24,28 @@ final class HybridAudioSession: HybridAudioSessionSpec {
   private static var allowBluetooth = true
   private static var isSessionActive = false
 
+  #if os(iOS)
+  private static let cachedUserInterfaceIdiom: UIUserInterfaceIdiom = {
+    if Thread.isMainThread {
+      return UIDevice.current.userInterfaceIdiom
+    }
+    return DispatchQueue.main.sync {
+      UIDevice.current.userInterfaceIdiom
+    }
+  }()
+
+  private static let isPad: Bool = cachedUserInterfaceIdiom == .pad
+  private static let isPhone: Bool = cachedUserInterfaceIdiom == .phone
+
+  private static func ensureDeviceIdiomCached() {
+    _ = isPad
+  }
+  #endif
+
   static func configure(config: AudioSessionConfig) throws -> any Promise<Void> {
+    #if os(iOS)
+    ensureDeviceIdiomCached()
+    #endif
     return Promise_void.parallel(WebRTCEngine.shared.audioQueue) {
       let avSession = AVAudioSession.sharedInstance()
       let rtcSession = RTCAudioSession.sharedInstance()
@@ -75,6 +96,9 @@ final class HybridAudioSession: HybridAudioSessionSpec {
   }
 
   static func setActive(active: Bool) throws -> any Promise<Void> {
+    #if os(iOS)
+    ensureDeviceIdiomCached()
+    #endif
     return Promise_void.parallel(WebRTCEngine.shared.audioQueue) {
       let avSession = AVAudioSession.sharedInstance()
       let rtcSession = RTCAudioSession.sharedInstance()
@@ -174,6 +198,9 @@ final class HybridAudioSession: HybridAudioSessionSpec {
   static func addOnRouteChangeListener(
     listener: any Callback<([AudioRoute]), Void>
   ) throws -> ListenerSubscription {
+    #if os(iOS)
+    ensureDeviceIdiomCached()
+    #endif
     lock.lock()
     let id = nextListenerId
     nextListenerId += 1
@@ -306,7 +333,7 @@ final class HybridAudioSession: HybridAudioSessionSpec {
       return true
     }
     #if os(iOS)
-    return UIDevice.current.userInterfaceIdiom == .phone
+    return isPhone && !isPad
     #else
     return false
     #endif

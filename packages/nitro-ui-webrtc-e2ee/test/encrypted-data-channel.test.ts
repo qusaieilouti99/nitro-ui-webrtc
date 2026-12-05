@@ -187,6 +187,89 @@ describe('EncryptedDataChannel', () => {
     expect(receivedD[0].error).toContain('authentication tag mismatch')
   })
 
+  test('supports bidirectional { encryptor, decryptor } pair for text & binary without double-wrapping', async () => {
+    const [chA, chB] = createMockChannelPair()
+    const cryptorAtoB_enc = createMockCryptor(0x31)
+    const cryptorAtoB_dec = createMockCryptor(0x31)
+    const cryptorBtoA_enc = createMockCryptor(0x74)
+    const cryptorBtoA_dec = createMockCryptor(0x74)
+
+    const peerA = new EncryptedDataChannel(chA, {
+      encryptor: cryptorAtoB_enc,
+      decryptor: cryptorBtoA_dec,
+    })
+    const peerB = new EncryptedDataChannel(
+      chB,
+      {
+        encryptor: cryptorBtoA_enc,
+        decryptor: cryptorAtoB_dec,
+      },
+      { enabled: true }
+    )
+
+    const receivedAtA: EncryptedMessageEvent[] = []
+    const receivedAtB: EncryptedMessageEvent[] = []
+    peerA.addOnMessageListener((evt) => receivedAtA.push(evt))
+    peerB.addOnMessageListener((evt) => receivedAtB.push(evt))
+
+    // Bidirectional sync + async text
+    const txA = peerA.sendText('from A to B')
+    expect(txA.sent).toBe(true)
+    expect(txA.encrypted).toBe(true)
+    expect(receivedAtB.length).toBe(1)
+    expect(receivedAtB[0].verified).toBe(true)
+    expect(receivedAtB[0].text).toBe('from A to B')
+
+    const txB = await peerB.sendTextAsync('from B to A 🔐')
+    expect(txB.sent).toBe(true)
+    expect(txB.encrypted).toBe(true)
+    expect(receivedAtA.length).toBe(1)
+    expect(receivedAtA[0].verified).toBe(true)
+    expect(receivedAtA[0].text).toBe('from B to A 🔐')
+
+    // Bidirectional sync + async binary
+    const binA = new Uint8Array([0x00, 0x01, 0xfe, 0xff, 0x42])
+    const binTxA = peerA.sendBinary(binA.buffer)
+    expect(binTxA.sent).toBe(true)
+    expect(binTxA.encrypted).toBe(true)
+    expect(receivedAtB.length).toBe(2)
+    expect(receivedAtB[1].verified).toBe(true)
+    expect(new Uint8Array(receivedAtB[1].data!)).toEqual(binA)
+
+    const binB = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x00, 0x99])
+    const binTxB = await peerB.sendBinaryAsync(binB.buffer)
+    expect(binTxB.sent).toBe(true)
+    expect(binTxB.encrypted).toBe(true)
+    expect(receivedAtA.length).toBe(2)
+    expect(receivedAtA[1].verified).toBe(true)
+    expect(new Uint8Array(receivedAtA[1].data!)).toEqual(binB)
+
+    // Toggling enabled updates BOTH encryptor and decryptor
+    peerA.enabled = false
+    expect(cryptorAtoB_enc.enabled).toBe(false)
+    expect(cryptorBtoA_dec.enabled).toBe(false)
+    peerA.enabled = true
+    expect(cryptorAtoB_enc.enabled).toBe(true)
+    expect(cryptorBtoA_dec.enabled).toBe(true)
+
+    // Options object `{ enabled: false }` initializes both cryptors disabled
+    const [chC] = createMockChannelPair()
+    const encC = createMockCryptor(0x11)
+    const decC = createMockCryptor(0x22)
+    const peerC = new EncryptedDataChannel(chC, { encryptor: encC, decryptor: decC }, { enabled: false })
+    expect(peerC.enabled).toBe(false)
+    expect(encC.enabled).toBe(false)
+    expect(decC.enabled).toBe(false)
+
+    // Raw binary send while disabled passes through unencrypted
+    const rawBinRes = peerC.sendBinary(binA.buffer)
+    expect(rawBinRes.encrypted).toBe(false)
+    expect(rawBinRes.wireBytes).toBe(binA.byteLength)
+    const rawBinAsyncRes = await peerC.sendBinaryAsync(binB.buffer)
+    expect(rawBinAsyncRes.encrypted).toBe(false)
+    expect(rawBinAsyncRes.wireBytes).toBe(binB.byteLength)
+  })
+
   test('exports RFC 9605 SFrame 1.0 cipher suite types for KeyProviderOptions', () => {
     const defaultSuite: SFrameCipherSuite = 'AES_256_GCM_SHA512_128'
     const aes128Suite: SFrameCipherSuite = 'AES_128_GCM_SHA256_128'
