@@ -82,7 +82,7 @@ jobs:
           set -euo pipefail
           sw_vers
           swiftc --version
-          swiftc -c -parse-as-library -O -g -swift-version 5 \
+          swiftc -c -parse-as-library -O -g -swift-version 6 \
             -module-name NitroWebRTCE2EECrypto \
             packages/nitro-ui-webrtc-e2ee/apple/SFrameAppleCrypto.swift \
             -o /tmp/SFrameAppleCrypto.o

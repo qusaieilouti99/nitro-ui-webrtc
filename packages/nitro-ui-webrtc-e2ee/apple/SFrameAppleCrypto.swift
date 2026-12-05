@@ -1,19 +1,20 @@
 import CryptoKit
 import Foundation
 
-// Non-nil 1-byte sentinel so zero-length slices (e.g., empty plaintext, AAD, salt, or info)
-// never pass a nil `baseAddress` into CryptoKit on older iOS 16–18 / macOS 13–15 runtimes.
-private let kEmptySentinel: UnsafePointer<UInt8> = {
+// Non-nil 1-byte sentinel stored as Sendable `UInt` bitPattern so zero-length slices
+// (empty plaintext, AAD, salt, or info) never pass a nil `baseAddress` into CryptoKit on
+// older iOS 16–18 / macOS 13–15 runtimes while remaining Swift 6 strict-concurrency clean.
+private let kEmptySentinelAddress: UInt = {
   let ptr = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
   ptr.initialize(to: 0)
-  return UnsafePointer(ptr)
+  return UInt(bitPattern: ptr)
 }()
 
 @inline(__always)
 private func makeReadBuffer(_ ptr: UnsafePointer<UInt8>?, _ len: UInt) -> UnsafeRawBufferPointer? {
   guard let count = Int(exactly: len) else { return nil }
   if count == 0 {
-    return UnsafeRawBufferPointer(start: kEmptySentinel, count: 0)
+    return UnsafeRawBufferPointer(start: UnsafeRawPointer(bitPattern: kEmptySentinelAddress), count: 0)
   }
   guard let ptr else { return nil }
   return UnsafeRawBufferPointer(start: ptr, count: count)
