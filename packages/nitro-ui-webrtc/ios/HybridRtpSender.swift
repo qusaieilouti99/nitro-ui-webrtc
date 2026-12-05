@@ -7,6 +7,7 @@ final class HybridRtpSender: HybridRtpSenderSpec {
   private weak var peerConnection: RTCPeerConnection?
   private let stateLock = NSLock()
   private weak var ownerPeerConnection: HybridPeerConnection?
+  private var _requiresFrameEncryption: Bool
   /// Strongly retains the canonical `HybridMediaStreamTrackSpec` wrapper while attached
   /// so a local camera capturer stays alive even if JS drops its own track reference.
   private var retainedTrack: (any HybridMediaStreamTrackSpec)?
@@ -20,6 +21,7 @@ final class HybridRtpSender: HybridRtpSenderSpec {
     self.nativeSender = nativeSender
     self.peerConnection = peerConnection
     self.ownerPeerConnection = ownerPeerConnection
+    self._requiresFrameEncryption = ownerPeerConnection?.requiresFrameEncryption ?? false
     self.retainedTrack = initialTrack
     try super.init()
   }
@@ -29,6 +31,7 @@ final class HybridRtpSender: HybridRtpSenderSpec {
     if ownerPeerConnection == nil {
       ownerPeerConnection = owner
     }
+    _requiresFrameEncryption = owner.requiresFrameEncryption
     stateLock.unlock()
   }
 
@@ -55,6 +58,12 @@ final class HybridRtpSender: HybridRtpSenderSpec {
 
   var supportsNativeFrameTransform: Bool {
     return nativeSender.responds(to: NSSelectorFromString("setNativeFrameTransformerPointer:"))
+  }
+
+  var requiresFrameEncryption: Bool {
+    stateLock.lock()
+    defer { stateLock.unlock() }
+    return ownerPeerConnection?.requiresFrameEncryption ?? _requiresFrameEncryption
   }
 
   func replaceTrack(track: (any HybridMediaStreamTrackSpec)?) throws -> any Promise<Void> {

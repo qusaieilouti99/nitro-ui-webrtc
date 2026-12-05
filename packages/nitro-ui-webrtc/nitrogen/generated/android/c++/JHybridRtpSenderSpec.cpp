@@ -32,6 +32,7 @@ namespace margelo::nitro::webrtc {
       clazz.registerHybridProperty("track", &JHybridRtpSenderSpec::getTrack);
       clazz.registerHybridProperty("supportsNativeFrameEncryption", &JHybridRtpSenderSpec::getSupportsNativeFrameEncryption);
       clazz.registerHybridProperty("supportsNativeFrameTransform", &JHybridRtpSenderSpec::getSupportsNativeFrameTransform);
+      clazz.registerHybridProperty("requiresFrameEncryption", &JHybridRtpSenderSpec::getRequiresFrameEncryption);
       clazz.registerHybridMethod("replaceTrack", &JHybridRtpSenderSpec::replaceTrack);
       clazz.registerHybridMethod("getParameters", &JHybridRtpSenderSpec::getParameters);
       clazz.registerHybridMethod("setParameters", &JHybridRtpSenderSpec::setParameters);
@@ -93,6 +94,11 @@ namespace margelo::nitro::webrtc {
   }
   jboolean JHybridRtpSenderSpec::getSupportsNativeFrameTransform() {
     static const auto __method = CxxPart::getClass()->getNonvirtualMethod<jboolean()>("getSupportsNativeFrameTransform");
+    auto __result = __method(_javaPart, CxxPart::getClass());
+    return __result;
+  }
+  jboolean JHybridRtpSenderSpec::getRequiresFrameEncryption() {
+    static const auto __method = CxxPart::getClass()->getNonvirtualMethod<jboolean()>("getRequiresFrameEncryption");
     auto __result = __method(_javaPart, CxxPart::getClass());
     return __result;
   }

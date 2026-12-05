@@ -25,6 +25,13 @@ export declare class RtpReceiver extends HybridObject {
    */
   readonly supportsNativeFrameTransform: boolean
 
+  /**
+   * True when the owning `PeerConnection` was created with `requireFrameEncryption: true`.
+   * Chromium's `require_frame_encryption` gate checks `FrameDecryptorInterface` (not
+   * `FrameTransformerInterface`), so E2EE helpers use `setNativeFrameDecryptor` when true.
+   */
+  readonly requiresFrameEncryption: boolean
+
   getStats(): Promise<RTCStatsReport>
 
   /**

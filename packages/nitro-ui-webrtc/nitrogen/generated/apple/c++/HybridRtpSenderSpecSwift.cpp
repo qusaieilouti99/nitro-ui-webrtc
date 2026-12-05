@@ -34,6 +34,10 @@ namespace margelo::nitro::webrtc {
     return _swiftPart.getSupportsNativeFrameTransform();
   }
 
+  bool HybridRtpSenderSpecSwift::getRequiresFrameEncryption() {
+    return _swiftPart.getRequiresFrameEncryption();
+  }
+
   // Methods
 
   Promise<void> HybridRtpSenderSpecSwift::replaceTrack(const swift::Optional<::NitroWebRTC::HybridMediaStreamTrackSpec_cxx>& track) {
@@ -96,6 +100,7 @@ namespace margelo::nitro::webrtc {
       clazz.registerHybridProperty("track", &HybridRtpSenderSpecSwift::getTrack);
       clazz.registerHybridProperty("supportsNativeFrameEncryption", &HybridRtpSenderSpecSwift::getSupportsNativeFrameEncryption);
       clazz.registerHybridProperty("supportsNativeFrameTransform", &HybridRtpSenderSpecSwift::getSupportsNativeFrameTransform);
+      clazz.registerHybridProperty("requiresFrameEncryption", &HybridRtpSenderSpecSwift::getRequiresFrameEncryption);
       clazz.registerHybridMethod("replaceTrack", &HybridRtpSenderSpecSwift::replaceTrack);
       clazz.registerHybridMethod("getParameters", &HybridRtpSenderSpecSwift::getParameters);
       clazz.registerHybridMethod("setParameters", &HybridRtpSenderSpecSwift::setParameters);

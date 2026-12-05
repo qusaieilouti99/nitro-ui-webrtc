@@ -37,6 +37,7 @@ public:
   static constexpr size_t kMaxRatchetWindowSize = 64;
   static constexpr size_t kMaxPreviousEpochs = 4;
   static constexpr uint64_t kMaxSafeKeyIndex = (1ULL << 53) - 1ULL;
+  static constexpr uint64_t kCounterSubspaceMask = (1ULL << 29) - 1ULL;
 
   struct KeyEpochSnapshot {
     std::shared_ptr<const crypto::DerivedKeyMaterial> current;
@@ -47,11 +48,15 @@ public:
   struct DerivedKeyWithCounter {
     std::shared_ptr<const crypto::DerivedKeyMaterial> material;
     /**
-     * Shared strictly-monotonic counter for `(participantId, keyIndex)`.
-     * Used in per-participant mode (`sharedKeyMode == false`) so multiple cryptors
-     * sharing a key slot never collide.
+     * Shared strictly-monotonic counter for `(participantId, keyIndex)` inside the slot's
+     * CSPRNG-allocated 29-bit subspace `[counterBase, counterMax]`.
+     * Used in per-participant mode (`sharedKeyMode == false`) so multiple cryptors sharing a
+     * key slot never collide AND reloading the same key after `clearKeys()` or app relaunch
+     * never reuses (key, nonce) pairs from frame 0.
      */
     std::shared_ptr<std::atomic<uint64_t>> counter;
+    uint64_t counterBase = 0;
+    uint64_t counterMax = (1ULL << 53) - 1ULL;
   };
 
   explicit HybridKeyProvider(const KeyProviderOptions& options);
@@ -107,8 +112,11 @@ private:
     std::shared_ptr<const crypto::DerivedKeyMaterial> current;
     std::deque<std::shared_ptr<const crypto::DerivedKeyMaterial>> previous;
     std::shared_ptr<std::atomic<uint64_t>> counter;
+    uint64_t counterBase = 0;
+    uint64_t counterMax = (1ULL << 53) - 1ULL;
   };
 
+  uint32_t allocateSessionPrefix24Locked(const std::string& participantId);
   std::string resolveParticipantKey(const std::string& participantId) const;
 
   const std::string _ratchetSalt;

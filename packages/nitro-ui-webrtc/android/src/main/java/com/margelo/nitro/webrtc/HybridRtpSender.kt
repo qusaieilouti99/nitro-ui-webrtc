@@ -21,6 +21,8 @@ class HybridRtpSender(
     ownerPc?.let { WeakReference(it) }
 
   private val pcNativeLock: Any = ownerPc?.pcNativeLock ?: Any()
+  @Volatile
+  private var cachedRequiresFrameEncryption: Boolean = ownerPc?.requiresFrameEncryption ?: false
 
   /// Strongly retains the canonical `HybridMediaStreamTrackSpec` wrapper while attached
   /// so a local camera capturer stays alive even if JS drops its own track reference.
@@ -36,6 +38,7 @@ class HybridRtpSender(
     nativeSender = freshSender
     if (ownerPc != null) {
       ownerPcRef = WeakReference(ownerPc)
+      cachedRequiresFrameEncryption = ownerPc.requiresFrameEncryption
     }
   }
 
@@ -76,6 +79,9 @@ class HybridRtpSender(
 
   override val supportsNativeFrameTransform: Boolean
     get() = transformerBridgeMethod != null
+
+  override val requiresFrameEncryption: Boolean
+    get() = ownerPcRef?.get()?.requiresFrameEncryption ?: cachedRequiresFrameEncryption
 
   override fun replaceTrack(track: HybridMediaStreamTrackSpec?): Promise<Unit> {
     return Promise.parallel(WebRTCEngine.signalingExecutor) {

@@ -5,6 +5,7 @@ export interface RtpSenderLike {
   readonly id?: string
   readonly supportsNativeFrameEncryption: boolean
   readonly supportsNativeFrameTransform?: boolean
+  readonly requiresFrameEncryption?: boolean
   setNativeFrameEncryptor(nativePointer: Int64): void
   setNativeFrameTransformer?(handle: Int64): void
 }
@@ -13,6 +14,7 @@ export interface RtpReceiverLike {
   readonly id?: string
   readonly supportsNativeFrameDecryption: boolean
   readonly supportsNativeFrameTransform?: boolean
+  readonly requiresFrameEncryption?: boolean
   setNativeFrameDecryptor(nativePointer: Int64): void
   setNativeFrameTransformer?(handle: Int64): void
 }
@@ -33,6 +35,26 @@ const retainedReceiverCryptors = new Map<symbol, FrameCryptor>()
 // newer attachment on detach().
 const activeSenderTokens = new WeakMap<RtpSenderLike, symbol>()
 const activeReceiverTokens = new WeakMap<RtpReceiverLike, symbol>()
+// Automatically release retained cryptors if a sender/receiver is garbage collected after
+// PeerConnection.close() without the caller invoking attachment.detach().
+const senderFinalizer =
+  typeof FinalizationRegistry === 'function'
+    ? new FinalizationRegistry<symbol>((token) => {
+        const cryptor = retainedSenderCryptors.get(token)
+        if (retainedSenderCryptors.delete(token) && cryptor) {
+          retainForGracePeriod(cryptor)
+        }
+      })
+    : undefined
+const receiverFinalizer =
+  typeof FinalizationRegistry === 'function'
+    ? new FinalizationRegistry<symbol>((token) => {
+        const cryptor = retainedReceiverCryptors.get(token)
+        if (retainedReceiverCryptors.delete(token) && cryptor) {
+          retainForGracePeriod(cryptor)
+        }
+      })
+    : undefined
 // Brief 250ms grace retention on detach for v1 Chromium binaries without native retain/release.
 const detachingGraceRefs = new Set<object>()
 const DETACH_GRACE_PERIOD_MS = 250
@@ -71,6 +93,14 @@ export function _getRetainedMediaCryptorCount(): { senders: number; receivers: n
 export function isNativeMediaEncryptionSupported(
   target: RtpSenderLike | RtpReceiverLike
 ): boolean {
+  // When `requireFrameEncryption: true` was set on the PeerConnection, Chromium's
+  // `require_frame_encryption` gate only accepts FrameEncryptorInterface/FrameDecryptorInterface.
+  if (target.requiresFrameEncryption === true) {
+    if ('supportsNativeFrameEncryption' in target) {
+      return target.supportsNativeFrameEncryption === true
+    }
+    return target.supportsNativeFrameDecryption === true
+  }
   if (target.supportsNativeFrameTransform === true) {
     return true
   }
@@ -95,7 +125,11 @@ export function attachFrameCryptor(
   sender: RtpSenderLike,
   cryptor: FrameCryptor
 ): MediaCryptorAttachment {
+  // Chromium's `require_frame_encryption` gate inspects FrameEncryptorInterface (never
+  // FrameTransformerInterface). Always attach via FrameEncryptor when requireFrameEncryption
+  // is enabled; otherwise prefer Chromium M159's FrameTransformerInterface when available.
   const useFrameTransformer =
+    sender.requiresFrameEncryption !== true &&
     sender.supportsNativeFrameTransform === true &&
     typeof sender.setNativeFrameTransformer === 'function'
 
@@ -117,6 +151,7 @@ export function attachFrameCryptor(
 
   const previousToken = activeSenderTokens.get(sender)
   if (previousToken !== undefined) {
+    senderFinalizer?.unregister(previousToken)
     const previous = retainedSenderCryptors.get(previousToken)
     retainedSenderCryptors.delete(previousToken)
     if (previous && previous !== cryptor) {
@@ -127,12 +162,14 @@ export function attachFrameCryptor(
   const token = Symbol('nitro-webrtc-sender-cryptor')
   activeSenderTokens.set(sender, token)
   retainedSenderCryptors.set(token, cryptor)
+  senderFinalizer?.register(sender, token, token)
 
   let detached = false
   return {
     detach() {
       if (detached) return
       detached = true
+      senderFinalizer?.unregister(token)
       if (activeSenderTokens.get(sender) === token) {
         activeSenderTokens.delete(sender)
         try {
@@ -168,7 +205,11 @@ export function attachFrameDecryptor(
   receiver: RtpReceiverLike,
   cryptor: FrameCryptor
 ): MediaCryptorAttachment {
+  // Chromium's `require_frame_encryption` gate inspects FrameDecryptorInterface (never
+  // FrameTransformerInterface). Always attach via FrameDecryptor when requireFrameEncryption
+  // is enabled; otherwise prefer Chromium M159's FrameTransformerInterface when available.
   const useFrameTransformer =
+    receiver.requiresFrameEncryption !== true &&
     receiver.supportsNativeFrameTransform === true &&
     typeof receiver.setNativeFrameTransformer === 'function'
 
@@ -190,6 +231,7 @@ export function attachFrameDecryptor(
 
   const previousToken = activeReceiverTokens.get(receiver)
   if (previousToken !== undefined) {
+    receiverFinalizer?.unregister(previousToken)
     const previous = retainedReceiverCryptors.get(previousToken)
     retainedReceiverCryptors.delete(previousToken)
     if (previous && previous !== cryptor) {
@@ -200,12 +242,14 @@ export function attachFrameDecryptor(
   const token = Symbol('nitro-webrtc-receiver-cryptor')
   activeReceiverTokens.set(receiver, token)
   retainedReceiverCryptors.set(token, cryptor)
+  receiverFinalizer?.register(receiver, token, token)
 
   let detached = false
   return {
     detach() {
       if (detached) return
       detached = true
+      receiverFinalizer?.unregister(token)
       if (activeReceiverTokens.get(receiver) === token) {
         activeReceiverTokens.delete(receiver)
         try {

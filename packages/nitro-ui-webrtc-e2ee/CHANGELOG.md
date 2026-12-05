@@ -10,7 +10,7 @@ First public release. Optional end-to-end encryption for `nitro-ui-webrtc` media
 - **Media.** `attachFrameCryptor(sender, cryptor)` and `attachFrameDecryptor(receiver, cryptor)` encrypt audio and video frames natively, on Chromium's own threads. Frames never pass through JavaScript.
 - **DataChannels.** `EncryptedDataChannel` seals text and binary messages, tells you whether each incoming message was verified, and exposes a hex preview of the bytes on the wire.
 - **Fails closed.** A frame that cannot be decrypted or encrypted is dropped. It is never passed through in the clear.
-- **Replay and abuse limits.** A 128-frame replay window per stream, and a fixed budget on ratchet searches so forged frames cannot force unbounded key derivation.
+- **Replay and abuse limits.** A 1024-frame replay window keyed strictly on authenticated SFrame metadata (immune to SSRC rewriting), and a fixed budget on ratchet searches so forged frames cannot force unbounded key derivation.
 - **Platform crypto.** Apple CryptoKit on iOS, mbedTLS on Android, and OpenSSL for the host test suite. No hand-written ciphers.
 
 ### Platform notes

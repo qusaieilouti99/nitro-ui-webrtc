@@ -64,7 +64,14 @@ final class HybridRtpTransceiver: HybridRtpTransceiverSpec {
   }
 
   var receiver: any HybridRtpReceiverSpec {
-    return try! WebRTCConverters.wrapReceiver(nativeTransceiver.receiver, peerConnection: peerConnection)
+    ownerLock.lock()
+    let owner = ownerPeerConnection
+    ownerLock.unlock()
+    return try! WebRTCConverters.wrapReceiver(
+      nativeTransceiver.receiver,
+      peerConnection: peerConnection,
+      ownerPeerConnection: owner
+    )
   }
 
   func setCodecPreferences(codecs: [RtpCodecCapability]) throws {

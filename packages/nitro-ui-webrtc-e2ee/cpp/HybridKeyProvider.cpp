@@ -148,9 +148,14 @@ void HybridKeyProvider::setKey(
   const auto keyOwner = resolveParticipantKey(participantId);
   std::lock_guard<std::mutex> lock(_mutex);
   auto& slot = _rings[keyOwner][idx];
-  if (!slot.counter) {
-    slot.counter = std::make_shared<std::atomic<uint64_t>>(0);
-  }
+  // Always allocate a fresh CSPRNG 24-bit counter prefix when a slot is initialized or reloaded
+  // so rejoin, app relaunch, or `clearKeys()` + `setKey()` with an unchanged key never reuses
+  // AES-GCM (key, nonce) pairs from frame 0.
+  const uint32_t prefix24 = allocateSessionPrefix24Locked(keyOwner);
+  const uint64_t counterBase = static_cast<uint64_t>(prefix24) << 29;
+  slot.counterBase = counterBase;
+  slot.counterMax = counterBase | kCounterSubspaceMask;
+  slot.counter = std::make_shared<std::atomic<uint64_t>>(counterBase);
   const uint64_t nextGen = slot.current ? (slot.current->generation + 1) : 1;
   auto derived = std::make_shared<crypto::DerivedKeyMaterial>(
       crypto::deriveSFrameMaterial(std::span<const uint8_t>(ptr, size), idx, _cipherSuite, nextGen));
@@ -239,12 +244,15 @@ HybridKeyProvider::DerivedKeyWithCounter HybridKeyProvider::getDerivedKeyWithCou
   if (ringIt == _rings.end()) return {};
   auto keyIt = ringIt->second.find(keyIndex);
   if (keyIt == ringIt->second.end() || !keyIt->second.current) return {};
-  return DerivedKeyWithCounter{keyIt->second.current, keyIt->second.counter};
+  return DerivedKeyWithCounter{
+      keyIt->second.current,
+      keyIt->second.counter,
+      keyIt->second.counterBase,
+      keyIt->second.counterMax};
 }
 
-uint32_t HybridKeyProvider::allocateSharedSessionPrefix24(const std::string& participantId) {
+uint32_t HybridKeyProvider::allocateSessionPrefix24Locked(const std::string& participantId) {
   constexpr size_t kMaxTrackedLocalPrefixes = 4096;
-  std::lock_guard<std::mutex> lock(_mutex);
   if (_usedSharedPrefixes.size() >= kMaxTrackedLocalPrefixes) {
     _usedSharedPrefixes.clear();
   }
@@ -255,6 +263,11 @@ uint32_t HybridKeyProvider::allocateSharedSessionPrefix24(const std::string& par
     }
   }
   return derivePrefix24(participantId, 0xFFFFu);
+}
+
+uint32_t HybridKeyProvider::allocateSharedSessionPrefix24(const std::string& participantId) {
+  std::lock_guard<std::mutex> lock(_mutex);
+  return allocateSessionPrefix24Locked(participantId);
 }
 
 HybridKeyProvider::KeyEpochSnapshot HybridKeyProvider::getKeyEpochSnapshot(

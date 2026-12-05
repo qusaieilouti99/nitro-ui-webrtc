@@ -60,6 +60,7 @@ namespace margelo::nitro::webrtc {
     swift::Optional<::NitroWebRTC::HybridMediaStreamTrackSpec_cxx> getTrack();
     bool getSupportsNativeFrameDecryption();
     bool getSupportsNativeFrameTransform();
+    bool getRequiresFrameEncryption();
     // Methods
     Promise<::NitroWebRTC::RTCStatsReport> getStats();
     void setNativeFrameDecryptor(int64_t nativePointer);

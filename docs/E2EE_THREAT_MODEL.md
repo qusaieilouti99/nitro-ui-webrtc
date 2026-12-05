@@ -133,12 +133,12 @@ There are two ways to arrange keys:
 
 ### Replay protection
 
-The receiver keeps a 128-frame sliding window for each stream. A stream is identified by key generation, key id, SSRC and media type.
+The receiver keeps a 1024-frame sliding window for each authenticated stream. A stream is identified strictly by authenticated SFrame metadata: key generation, key id, the 24-bit counter prefix (`counter >> 29`) and the AAD-bound media type — never by the unauthenticated RTP SSRC.
 
-- A frame whose counter was already accepted is rejected.
-- A frame older than the window is rejected.
-- Keying the window by SSRC lets simulcast layers and multiple tracks, which interleave their counters, each keep their own window.
-- At most 16 SSRCs per media type and 64 windows in total are tracked per cryptor. Beyond that, existing windows are evicted to make room, so an attacker cannot grow memory by inventing SSRCs.
+- A frame whose counter was already accepted is rejected, even if an SFU rewrites or reassigns SSRCs.
+- A frame older than the 1024-frame window is rejected.
+- The 1024-frame window absorbs simulcast layer interleaving, while keying on the authenticated counter prefix ensures recreating a sender cryptor with a fresh CSPRNG prefix never blacks out the receiver.
+- At most 16 windows per media type and 64 windows in total are tracked per cryptor, keeping memory bounded.
 
 Replay protection is per receiving cryptor and lives in memory. It resets when the cryptor is recreated.
 
@@ -222,9 +222,9 @@ They run in CI on Linux and macOS under AddressSanitizer and UndefinedBehaviorSa
 
 Frames are encrypted natively, on the engine's own threads. They never enter JavaScript.
 
-On the bundled Chromium M159 engine, cryptors attach through `FrameTransformerInterface`. The transformer receives each encoded frame together with exact metadata: codec, keyframe flag, SSRC and timestamp. The cryptor uses that to choose the right framing for the codec and to key its replay windows.
+On the bundled Chromium M159 engine, cryptors attach through `FrameTransformerInterface` for standard H.264 and Opus calls (`requireFrameEncryption: false`). The transformer receives each encoded frame together with exact codec and keyframe metadata and fails closed (drops the frame) if a non-H.264 video codec appears on a standard codec-specific RTP packetizer.
 
-An engine that only provides the older `FrameEncryptorInterface` and `FrameDecryptorInterface` hooks is also supported. In that mode the cryptor does not receive codec metadata and detects H.264 from the payload. `attachFrameCryptor()` and `attachFrameDecryptor()` pick the transformer when the sender or receiver reports `supportsNativeFrameTransform`, and fall back otherwise. If neither hook exists they throw, so you find out at attach time and not by sending plaintext.
+When a `PeerConnection` is created with `requireFrameEncryption: true` (for "never unencrypted" calls or for VP8, VP9, AV1 and H.265 with generic packetization), `attachFrameCryptor()` and `attachFrameDecryptor()` automatically route through `FrameEncryptorInterface` and `FrameDecryptorInterface`, which Chromium's `require_frame_encryption` gate checks. Older engines that only expose `FrameEncryptorInterface`/`FrameDecryptorInterface` use the same path. If neither hook exists they throw, so you find out at attach time and not by sending plaintext.
 
 ### Relationship to upstream SFrame work
 

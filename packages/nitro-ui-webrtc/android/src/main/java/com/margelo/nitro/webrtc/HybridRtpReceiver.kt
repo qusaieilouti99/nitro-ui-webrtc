@@ -20,6 +20,8 @@ class HybridRtpReceiver(
     ownerPc?.let { WeakReference(it) }
 
   private val pcNativeLock: Any = ownerPc?.pcNativeLock ?: Any()
+  @Volatile
+  private var cachedRequiresFrameEncryption: Boolean = ownerPc?.requiresFrameEncryption ?: false
 
   private val cachedId: String = nativeReceiver.id()
 
@@ -30,6 +32,7 @@ class HybridRtpReceiver(
     nativeReceiver = freshReceiver
     if (ownerPc != null) {
       ownerPcRef = WeakReference(ownerPc)
+      cachedRequiresFrameEncryption = ownerPc.requiresFrameEncryption
     }
   }
 
@@ -66,6 +69,9 @@ class HybridRtpReceiver(
 
   override val supportsNativeFrameTransform: Boolean
     get() = transformerBridgeMethod != null
+
+  override val requiresFrameEncryption: Boolean
+    get() = ownerPcRef?.get()?.requiresFrameEncryption ?: cachedRequiresFrameEncryption
 
   override fun getStats(): Promise<RTCStatsReport> {
     val owner = ownerPcRef?.get()

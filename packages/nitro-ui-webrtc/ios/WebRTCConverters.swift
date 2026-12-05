@@ -516,14 +516,22 @@ enum WebRTCConverters {
 
   static func wrapReceiver(
     _ nativeReceiver: RTCRtpReceiver,
-    peerConnection: RTCPeerConnection?
+    peerConnection: RTCPeerConnection?,
+    ownerPeerConnection: HybridPeerConnection? = nil
   ) throws -> HybridRtpReceiver {
     wrapperCacheLock.lock()
     defer { wrapperCacheLock.unlock() }
     if let existing = wrapperCache.object(forKey: nativeReceiver) as? HybridRtpReceiver {
+      if let ownerPeerConnection {
+        existing.attachOwnerPeerConnection(ownerPeerConnection)
+      }
       return existing
     }
-    let wrapped = try HybridRtpReceiver(nativeReceiver: nativeReceiver, peerConnection: peerConnection)
+    let wrapped = try HybridRtpReceiver(
+      nativeReceiver: nativeReceiver,
+      peerConnection: peerConnection,
+      ownerPeerConnection: ownerPeerConnection
+    )
     wrapperCache.setObject(wrapped, forKey: nativeReceiver)
     return wrapped
   }

@@ -22,13 +22,27 @@ typedef struct NitroHandleTable {
   size_t count;
   size_t capacity;
   int64_t next_token;
+  int64_t min_token;
+  int64_t max_token;
 } NitroHandleTable;
 
+/* Disjoint opaque token spaces so a cryptor handle can never collide with a
+ * transformer handle even if passed to the wrong setter. */
+#define NITRO_CRYPTOR_TOKEN_MIN 0x10000001LL
+#define NITRO_CRYPTOR_TOKEN_MAX 0x1FFFFFFFLL
+#define NITRO_TRANSFORMER_TOKEN_MIN 0x20000001LL
+#define NITRO_TRANSFORMER_TOKEN_MAX 0x2FFFFFFFLL
+
 static pthread_mutex_t g_registry_mutex = PTHREAD_MUTEX_INITIALIZER;
-static NitroHandleTable g_cryptor_table = {NULL, 0, 0, 1};
-static NitroHandleTable g_transformer_table = {NULL, 0, 0, 1};
+static NitroHandleTable g_cryptor_table = {
+    NULL, 0, 0, NITRO_CRYPTOR_TOKEN_MIN, NITRO_CRYPTOR_TOKEN_MIN, NITRO_CRYPTOR_TOKEN_MAX};
+static NitroHandleTable g_transformer_table = {
+    NULL, 0, 0, NITRO_TRANSFORMER_TOKEN_MIN, NITRO_TRANSFORMER_TOKEN_MIN, NITRO_TRANSFORMER_TOKEN_MAX};
 
 static size_t table_find_index_locked(const NitroHandleTable* table, int64_t token) {
+  if (token < table->min_token || token > table->max_token) {
+    return SIZE_MAX;
+  }
   for (size_t i = 0; i < table->count; ++i) {
     if (table->entries[i].token == token) {
       return i;
@@ -58,13 +72,13 @@ static int64_t table_register_locked(NitroHandleTable* table, int64_t raw_ptr) {
   }
 
   int64_t token = table->next_token;
-  if (token <= 0) {
-    token = 1;
+  if (token < table->min_token || token > table->max_token) {
+    token = table->min_token;
   }
   while (table_find_index_locked(table, token) != SIZE_MAX) {
-    token = (token == INT64_MAX) ? 1 : (token + 1);
+    token = (token >= table->max_token) ? table->min_token : (token + 1);
   }
-  table->next_token = (token == INT64_MAX) ? 1 : (token + 1);
+  table->next_token = (token >= table->max_token) ? table->min_token : (token + 1);
 
   table->entries[table->count].token = token;
   table->entries[table->count].raw_ptr = raw_ptr;

@@ -22,6 +22,7 @@ class HybridPeerConnection private constructor(
 ) : HybridPeerConnectionSpec() {
   internal val instanceId: Long = nextInstanceId.getAndIncrement()
   internal val pcNativeLock = Any()
+  internal val requiresFrameEncryption: Boolean = configuration.requireFrameEncryption == true
 
   private val lock = Any()
   @Volatile private var isClosed = false
@@ -225,10 +226,13 @@ class HybridPeerConnection private constructor(
                 description
               }
               // Race-free fallback: if Chromium emitted `onTrack` without a paired `onAddTrack`,
-              // flush those tracks with empty `streamIds` before resolving.
+              // flush those tracks onto `signalingExecutor`, then resolve after all queued
+              // `emitTrackEvent` tasks on the single-threaded serial executor complete.
               flushPendingTracksWithoutStreams()
             }
-            promise.resolve(Unit)
+            WebRTCEngine.signalingExecutor.execute {
+              promise.resolve(Unit)
+            }
           }
           override fun onCreateFailure(error: String?) {}
           override fun onSetFailure(error: String?) {
@@ -941,55 +945,60 @@ class HybridPeerConnection private constructor(
   }
 
   private fun emitTrackEvent(transceiver: NativeRtpTransceiver, streamIds: Array<String>) {
-    val event = synchronized(pcNativeLock) {
-      if (isClosedOrDisposed()) return
-      if (!WebRTCConverters.isTransceiverAlive(transceiver)) return
-      val nativeReceiver = try { transceiver.receiver } catch (_: Throwable) { return }
-      if (!WebRTCConverters.isReceiverAlive(nativeReceiver)) return
-      val nativeTrack = try { nativeReceiver.track() } catch (_: Throwable) { return } ?: return
-      if (!WebRTCConverters.isTrackAlive(nativeTrack)) return
-      TrackEvent(
-        track = WebRTCConverters.wrapTrack(nativeTrack, ownerPcId = instanceId),
-        receiver = WebRTCConverters.wrapReceiver(nativeReceiver, this),
-        transceiver = WebRTCConverters.wrapTransceiver(transceiver, this),
-        streamIds = streamIds
-      )
-    }
-    val directListeners: List<Callback<(TrackEvent) -> Unit>>?
-    var shouldStartDrain = false
-    synchronized(lock) {
-      if (isClosedOrDisposed()) return
-      if (trackListeners.isEmpty()) {
-        if (!hasTrackListener && pendingTrackEvents.size < MAX_PENDING_TRACK_EVENTS) {
+    // Hop off WebRTC's signaling thread before acquiring `pcNativeLock` so JS-thread calls
+    // that hold `pcNativeLock` across proxied WebRTC calls (e.g. `getSenders()`, `addTrack()`)
+    // can NEVER ABBA-deadlock with an observer callback arriving from WebRTC's signaling thread.
+    WebRTCEngine.signalingExecutor.execute {
+      val event = synchronized(pcNativeLock) {
+        if (isClosedOrDisposed()) return@execute
+        if (!WebRTCConverters.isTransceiverAlive(transceiver)) return@execute
+        val nativeReceiver = try { transceiver.receiver } catch (_: Throwable) { return@execute }
+        if (!WebRTCConverters.isReceiverAlive(nativeReceiver)) return@execute
+        val nativeTrack = try { nativeReceiver.track() } catch (_: Throwable) { return@execute } ?: return@execute
+        if (!WebRTCConverters.isTrackAlive(nativeTrack)) return@execute
+        TrackEvent(
+          track = WebRTCConverters.wrapTrack(nativeTrack, ownerPcId = instanceId),
+          receiver = WebRTCConverters.wrapReceiver(nativeReceiver, this),
+          transceiver = WebRTCConverters.wrapTransceiver(transceiver, this),
+          streamIds = streamIds
+        )
+      }
+      val directListeners: List<Callback<(TrackEvent) -> Unit>>?
+      var shouldStartDrain = false
+      synchronized(lock) {
+        if (isClosedOrDisposed()) return@execute
+        if (trackListeners.isEmpty()) {
+          if (!hasTrackListener && pendingTrackEvents.size < MAX_PENDING_TRACK_EVENTS) {
+            pendingTrackEvents.addLast(event)
+            recomputePendingMemoryLocked()
+          }
+          return@execute
+        }
+        if (isDrainingTrackEvents || pendingTrackEvents.isNotEmpty()) {
           pendingTrackEvents.addLast(event)
           recomputePendingMemoryLocked()
-        }
-        return
-      }
-      if (isDrainingTrackEvents || pendingTrackEvents.isNotEmpty()) {
-        pendingTrackEvents.addLast(event)
-        recomputePendingMemoryLocked()
-        if (!isDrainingTrackEvents) {
+          if (!isDrainingTrackEvents) {
+            isDrainingTrackEvents = true
+            shouldStartDrain = true
+          }
+          directListeners = null
+        } else {
           isDrainingTrackEvents = true
-          shouldStartDrain = true
+          directListeners = trackListeners.values.toList()
         }
-        directListeners = null
-      } else {
-        isDrainingTrackEvents = true
-        directListeners = trackListeners.values.toList()
       }
-    }
-    if (shouldStartDrain) {
-      drainTrackEvents()
-      return
-    }
-    if (directListeners != null) {
-      try {
-        directListeners.forEach {
-          try { it.callAndForget(event) } catch (_: Throwable) {}
-        }
-      } finally {
+      if (shouldStartDrain) {
         drainTrackEvents()
+        return@execute
+      }
+      if (directListeners != null) {
+        try {
+          directListeners.forEach {
+            try { it.callAndForget(event) } catch (_: Throwable) {}
+          }
+        } finally {
+          drainTrackEvents()
+        }
       }
     }
   }

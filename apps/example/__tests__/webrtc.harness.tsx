@@ -200,12 +200,30 @@ describe('nitro-ui-webrtc native loopback harness', () => {
     // Verify Chromium M159 FrameTransformerInterface bridge attachment & clean detach
     expect(tx.sender.supportsNativeFrameTransform).toBe(true)
     expect(tx.receiver.supportsNativeFrameTransform).toBe(true)
+    expect(tx.sender.requiresFrameEncryption).toBe(false)
+    expect(tx.receiver.requiresFrameEncryption).toBe(false)
     expect(isNativeMediaEncryptionSupported(tx.sender)).toBe(true)
     expect(isNativeMediaEncryptionSupported(tx.receiver)).toBe(true)
     const attachment = attachFrameCryptor(tx.sender, encA)
     attachment.detach()
     const rxAttachment = attachFrameDecryptor(tx.receiver, decA)
     rxAttachment.detach()
+
+    // Verify `requireFrameEncryption: true` propagates to sender/receiver so attach helpers
+    // route through FrameEncryptorInterface/FrameDecryptorInterface (Chromium's required gate).
+    const strictPc = new PeerConnection({ iceServers: [], requireFrameEncryption: true })
+    openConnections.push(strictPc)
+    const strictTx = strictPc.addTransceiver('video', { direction: 'sendrecv' })
+    expect(strictTx.sender.requiresFrameEncryption).toBe(true)
+    expect(strictTx.receiver.requiresFrameEncryption).toBe(true)
+    expect(isNativeMediaEncryptionSupported(strictTx.sender)).toBe(true)
+    expect(isNativeMediaEncryptionSupported(strictTx.receiver)).toBe(true)
+    const strictEncAttach = attachFrameCryptor(strictTx.sender, encA)
+    const strictDecAttach = attachFrameDecryptor(strictTx.receiver, decA)
+    strictEncAttach.detach()
+    strictDecAttach.detach()
+    strictPc.close()
+    openConnections.pop()
 
     const secureA = new EncryptedDataChannel(localChannel, { encryptor: encA, decryptor: decA })
     const secureB = new EncryptedDataChannel(remoteChannel!, { encryptor: encB, decryptor: decB })

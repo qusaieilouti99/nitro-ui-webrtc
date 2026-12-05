@@ -13,4 +13,10 @@ endif()
 target_link_libraries(NitroWebRTCE2EE NitroWebRTC)
 if(TARGET mbedcrypto)
   target_link_libraries(NitroWebRTCE2EE mbedcrypto)
+else()
+  message(FATAL_ERROR
+    "nitro-ui-webrtc-e2ee on Android requires the `mbedcrypto` CMake target (mbedTLS 3.6.5) "
+    "provided by `nitro-networking` (>=0.3.0). Install `nitro-networking` in your NitroUI app "
+    "and re-run `nitro-ui prepare`."
+  )
 endif()

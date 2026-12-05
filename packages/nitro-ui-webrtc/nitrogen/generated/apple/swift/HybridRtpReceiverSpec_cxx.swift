@@ -147,6 +147,11 @@ public final class HybridRtpReceiverSpec_cxx {
     return value
   }
 
+  public final func getRequiresFrameEncryption() -> Bool {
+    let value = __implementation.requiresFrameEncryption
+    return value
+  }
+
   // Methods
 
   public final func getStats(__outResult: UnsafeMutableRawPointer) -> bridge.Result_void {

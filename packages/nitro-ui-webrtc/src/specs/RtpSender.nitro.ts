@@ -25,6 +25,13 @@ export declare class RtpSender extends HybridObject {
    */
   readonly supportsNativeFrameTransform: boolean
 
+  /**
+   * True when the owning `PeerConnection` was created with `requireFrameEncryption: true`.
+   * Chromium's `require_frame_encryption` gate checks `FrameEncryptorInterface` (not
+   * `FrameTransformerInterface`), so E2EE helpers use `setNativeFrameEncryptor` when true.
+   */
+  readonly requiresFrameEncryption: boolean
+
   replaceTrack(track?: MediaStreamTrack): Promise<void>
   getParameters(): RtpSendParameters
   setParameters(parameters: RtpSendParameters): Promise<void>

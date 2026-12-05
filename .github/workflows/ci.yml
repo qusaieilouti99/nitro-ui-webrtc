@@ -19,6 +19,16 @@ jobs:
           bun run specs
           git status --short packages/*/nitrogen
           test -z "$(git status --porcelain packages/*/nitrogen)"
+      - name: Verify iOS and Android Chromium engine versions match
+        run: |
+          IOS_VER=$(grep -oE 'exact:\s*"[0-9]+\.[0-9]+\.[0-9]+"' packages/nitro-ui-webrtc/Package.swift | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+          ANDROID_VER=$(grep -oE 'nitroWebRtcVersion\s*=\s*"[0-9]+\.[0-9]+\.[0-9]+"' packages/nitro-ui-webrtc/android/build.gradle | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+          echo "iOS engine version:     $IOS_VER"
+          echo "Android engine version: $ANDROID_VER"
+          if [ -z "$IOS_VER" ] || [ -z "$ANDROID_VER" ] || [ "$IOS_VER" != "$ANDROID_VER" ]; then
+            echo "::error::Chromium engine version mismatch between Package.swift ($IOS_VER) and build.gradle ($ANDROID_VER)"
+            exit 1
+          fi
       - run: bun run typecheck
       - run: bun run test
       - run: bun run prepare:example

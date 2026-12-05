@@ -9,6 +9,7 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   private static let maxPendingDataChannels = 64
 
   private let nativePeerConnection: RTCPeerConnection
+  let requiresFrameEncryption: Bool
   private var delegateProxy: PeerConnectionDelegateProxy?
 
   private let lock = NSLock()
@@ -65,6 +66,7 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
       throw RuntimeError("Failed to create Chromium RTCPeerConnection.")
     }
     self.nativePeerConnection = pc
+    self.requiresFrameEncryption = configuration.requireFrameEncryption ?? false
     try super.init()
 
     let proxy = PeerConnectionDelegateProxy(owner: self)
@@ -474,7 +476,11 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
 
   func getReceivers() throws -> [any HybridRtpReceiverSpec] {
     return try nativePeerConnection.receivers.map {
-      try WebRTCConverters.wrapReceiver($0, peerConnection: nativePeerConnection)
+      try WebRTCConverters.wrapReceiver(
+        $0,
+        peerConnection: nativePeerConnection,
+        ownerPeerConnection: self
+      )
     }
   }
 
@@ -1093,7 +1099,8 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     guard let wrappedTrack = try? WebRTCConverters.wrapTrack(nativeTrack),
           let wrappedReceiver = try? WebRTCConverters.wrapReceiver(
             transceiver.receiver,
-            peerConnection: nativePeerConnection
+            peerConnection: nativePeerConnection,
+            ownerPeerConnection: self
           ),
           let wrappedTransceiver = try? WebRTCConverters.wrapTransceiver(
             transceiver,

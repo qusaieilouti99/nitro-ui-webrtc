@@ -881,18 +881,18 @@ void testConcurrentRetainReleaseVsDestroyTsan() {
             << successfulTxRetains.load() << " transformer retains, TSan/ASan clean)\n";
 }
 
-void testSsrcKeyedReplayWindowsAndCounterModes() {
-  // 1. SSRC-keyed replay isolation for simulcast streams sharing one receiver cryptor
+void testAuthenticatedReplayWindowsAndCounterModes() {
+  // 1. Authenticated-prefix replay protection (1024-frame window, SSRC-independent!)
   {
     auto senderKeys = std::make_shared<HybridKeyProvider>(
-        KeyProviderOptions("ssrc-salt", 8.0, false, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+        KeyProviderOptions("replay-salt", 8.0, false, SFrameCipherSuite::AES_256_GCM_SHA512_128));
     auto receiverKeys = std::make_shared<HybridKeyProvider>(
-        KeyProviderOptions("ssrc-salt", 8.0, false, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+        KeyProviderOptions("replay-salt", 8.0, false, SFrameCipherSuite::AES_256_GCM_SHA512_128));
     senderKeys->setKey("alice", makeKey(0x41), 0);
     receiverKeys->setKey("alice", makeKey(0x41), 0);
 
     // Two distinct senders sharing the same per-participant keyProvider ("alice", keyIndex=0):
-    // MUST draw unique compact monotonic counters (1, 2, 3...) with zero nonce collision!
+    // MUST draw strictly monotonic unique counters inside the slot's random 24-bit prefix subspace!
     HybridFrameCryptor senderLayerA("alice", senderKeys);
     HybridFrameCryptor senderLayerB("alice", senderKeys);
     HybridFrameCryptor receiver("alice", receiverKeys);
@@ -903,70 +903,118 @@ void testSsrcKeyedReplayWindowsAndCounterModes() {
 
     const std::vector<uint8_t> vp8 = {0x90, 0x80, 0x01, 0x02, 0x03, 0x04};
     auto firstB = encryptV2(sbB, /*VIDEO*/ 1, vp8);
-    // Verify per-participant counter starts compact (1-byte SFrame header for counter=1, kid=0)
     crypto::SFrameHeader hdrFirst{};
     assert(crypto::parseSFrameHeader(firstB, hdrFirst));
-    assert(hdrFirst.headerLength == 1);
-    assert(hdrFirst.frameCounter == 1);
+    const uint64_t prefix = hdrFirst.frameCounter >> 29;
+    assert(prefix >= 1 && prefix <= 0xFFFFFFULL);
+    assert((hdrFirst.frameCounter & ((1ULL << 29) - 1ULL)) == 1ULL);
 
-    // Encrypt 180 frames on simulcast layer A (SSRC 0x11111111) -> counters 2..181
+    // Encrypt 600 frames on simulcast layer A (SSRC 0x11111111) -> counters base+2..base+601
     std::vector<uint8_t> out;
-    for (int i = 0; i < 180; ++i) {
+    std::vector<uint8_t> earlyPktA;
+    for (int i = 0; i < 600; ++i) {
       auto pktA = encryptV2(sbA, /*VIDEO*/ 1, vp8);
+      if (i == 0) earlyPktA = pktA;
       crypto::SFrameHeader hdrA{};
       assert(crypto::parseSFrameHeader(pktA, hdrA));
-      assert(hdrA.frameCounter == static_cast<uint64_t>(i + 2));
+      assert(hdrA.frameCounter == hdrFirst.frameCounter + static_cast<uint64_t>(i + 1));
       assert(decryptV2(rb, /*VIDEO*/ 1, pktA, out, {}, /*ssrc=*/0x11111111u));
       assert(out == vp8);
     }
 
-    // Layer B's counter=1 (180 frames behind Layer A!) MUST STILL DECRYPT on SSRC 0x22222222
-    // because replay windows are keyed per (mediaType, ssrc)!
+    // Security check (Medium #4): SFU changing SSRC to replay an already-seen packet MUST FAIL!
+    assert(!decryptV2(rb, /*VIDEO*/ 1, earlyPktA, out, {}, /*ssrc=*/0x99999999u));
+
+    // Layer B's counter=base+1 (600 frames behind Layer A!) MUST STILL DECRYPT inside the
+    // 1024-frame replay window regardless of SSRC!
     assert(decryptV2(rb, /*VIDEO*/ 1, firstB, out, {}, /*ssrc=*/0x22222222u));
     assert(out == vp8);
 
-    // Replaying Layer B's exact packet on SSRC 0x22222222 MUST be rejected!
+    // Replaying Layer B's exact packet on EITHER the same or a forged SSRC MUST be rejected!
     assert(!decryptV2(rb, /*VIDEO*/ 1, firstB, out, {}, /*ssrc=*/0x22222222u));
+    assert(!decryptV2(rb, /*VIDEO*/ 1, firstB, out, {}, /*ssrc=*/0x33333333u));
 
-    // Exercise > 16 SSRCs (verifying bounded per-mediaType SSRC map never breaks audio stream)
+    // Audio stream has its own mediaType replay window (bound in AAD)
     const std::vector<uint8_t> opus = {0xF8, 0xAA, 0xBB, 0xCC};
     auto audioPkt = encryptV2(sbA, /*AUDIO*/ 0, opus);
     assert(decryptV2(rb, /*AUDIO*/ 0, audioPkt, out, {}, /*ssrc=*/0xAAAA0001u));
     assert(out == opus);
-    for (uint32_t s = 0; s < 24; ++s) {
-      auto pkt = encryptV2(sbA, /*VIDEO*/ 1, vp8);
-      assert(decryptV2(rb, /*VIDEO*/ 1, pkt, out, {}, /*ssrc=*/0x30000000u + s));
-    }
-    // Audio SSRC replay state must still reject replay of audioPkt (video SSRC churn did not evict audio!)
-    assert(!decryptV2(rb, /*AUDIO*/ 0, audioPkt, out, {}, /*ssrc=*/0xAAAA0001u));
+    assert(!decryptV2(rb, /*AUDIO*/ 0, audioPkt, out, {}, /*ssrc=*/0xBBBB0002u));
+
+    // Medium #5: clearKeys() + setKey() with the exact same key allocates a FRESH 24-bit prefix
+    // so (key, nonce) pairs are NEVER reused from frame 0, AND receiver decrypts without blackout!
+    senderKeys->clearKeys();
+    senderKeys->setKey("alice", makeKey(0x41), 0);
+    auto afterReload = encryptV2(sbA, /*VIDEO*/ 1, vp8);
+    crypto::SFrameHeader hdrReload{};
+    assert(crypto::parseSFrameHeader(afterReload, hdrReload));
+    const uint64_t reloadPrefix = hdrReload.frameCounter >> 29;
+    assert(reloadPrefix >= 1 && reloadPrefix <= 0xFFFFFFULL);
+    assert(reloadPrefix != prefix);
+    assert(decryptV2(rb, /*VIDEO*/ 1, afterReload, out, {}, /*ssrc=*/0x11111111u));
+    assert(out == vp8);
+    assert(!decryptV2(rb, /*VIDEO*/ 1, afterReload, out, {}, /*ssrc=*/0x11111111u));
+
+    // Low (Counter escape): huge requested frameCounter on encryptFrame() MUST stay inside the
+    // subspace and NEVER poison subsequent media frames!
+    ArrayBuffer hugeReqCt = senderLayerA.encryptFrame(
+        ArrayBuffer::copy(opus), static_cast<double>((1ULL << 53) - 10ULL));
+    crypto::SFrameHeader hdrHuge{};
+    assert(crypto::parseSFrameHeader(
+        std::span<const uint8_t>(hugeReqCt.data(), hugeReqCt.size()), hdrHuge));
+    assert((hdrHuge.frameCounter >> 29) == reloadPrefix);
+    // Subsequent media frame must still succeed!
+    auto nextMedia = encryptV2(sbA, /*VIDEO*/ 1, vp8);
+    assert(decryptV2(rb, /*VIDEO*/ 1, nextMedia, out, {}, /*ssrc=*/0x11111111u));
+    assert(out == vp8);
   }
 
-  // 2. Shared-key mode: distinct 24-bit prefixes (bits 29..52) across cryptors
+  // 2. Shared-key mode: distinct 24-bit prefixes across recreated cryptors NEVER black out receiver!
   {
     auto sharedKp = std::make_shared<HybridKeyProvider>(
         KeyProviderOptions("shared-prefix-salt", 8.0, true, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+    auto receiverKp = std::make_shared<HybridKeyProvider>(
+        KeyProviderOptions("shared-prefix-salt", 8.0, true, SFrameCipherSuite::AES_256_GCM_SHA512_128));
     sharedKp->setSharedKey(makeKey(0x7A), 0);
+    receiverKp->setSharedKey(makeKey(0x7A), 0);
 
-    HybridFrameCryptor sender1("peer-1", sharedKp);
-    HybridFrameCryptor sender2("peer-2", sharedKp);
-    const std::vector<uint8_t> msg = {'h', 'i'};
+    HybridFrameCryptor receiver("peer-rx", receiverKp);
+    const auto* rb = resolveToken(receiver.getNativeDecryptorHandle());
+    const std::vector<uint8_t> opus = {0xF8, 0x11, 0x22, 0x33};
+    std::vector<uint8_t> out;
 
-    auto ct1 = sender1.encryptFrame(ArrayBuffer::copy(msg), 1.0);
-    auto ct2 = sender2.encryptFrame(ArrayBuffer::copy(msg), 1.0);
+    // Recreate sender cryptors 12 times on the exact same key & SSRC (guarantees both higher and
+    // lower 24-bit prefixes occur!): receiver MUST decrypt every single one without blackout!
+    uint64_t prevPrefix = 0;
+    for (int i = 0; i < 12; ++i) {
+      HybridFrameCryptor recreatedSender("peer-tx", sharedKp);
+      const auto* sb = resolveToken(recreatedSender.getNativeEncryptorHandle());
+      auto pkt = encryptV2(sb, /*AUDIO*/ 0, opus);
+      crypto::SFrameHeader hdr{};
+      assert(crypto::parseSFrameHeader(pkt, hdr));
+      const uint64_t pfx = hdr.frameCounter >> 29;
+      assert(pfx >= 1 && pfx <= 0xFFFFFFULL);
+      assert(pfx != prevPrefix);
+      prevPrefix = pfx;
+      assert(decryptV2(rb, /*AUDIO*/ 0, pkt, out, {}, /*ssrc=*/0));
+      assert(out == opus);
+    }
 
-    crypto::SFrameHeader h1{}, h2{};
-    assert(crypto::parseSFrameHeader(std::span<const uint8_t>(ct1.data(), ct1.size()), h1));
-    assert(crypto::parseSFrameHeader(std::span<const uint8_t>(ct2.data(), ct2.size()), h2));
-    const uint64_t prefix1 = h1.frameCounter >> 29;
-    const uint64_t prefix2 = h2.frameCounter >> 29;
-    assert(prefix1 >= 1 && prefix1 <= 0xFFFFFFULL);
-    assert(prefix2 >= 1 && prefix2 <= 0xFFFFFFULL);
-    assert(prefix1 != prefix2);
-    assert(h1.frameCounter <= ((1ULL << 53) - 1ULL));
-    assert(h2.frameCounter <= ((1ULL << 53) - 1ULL));
+    // HEVC slice NALs (IDR_W_RADL = 0x26 0x01, TRAIL_R = 0x02 0x01) must NOT be H.264-wrapped
+    // on the legacy FrameEncryptor path!
+    HybridFrameCryptor hevcSender("peer-hevc", sharedKp);
+    const auto* hsb = resolveToken(hevcSender.getNativeEncryptorHandle());
+    const std::vector<uint8_t> hevcIdrSlice = {0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0xAF, 0x01, 0x02};
+    const std::vector<uint8_t> hevcTrailSlice = {0x00, 0x00, 0x00, 0x01, 0x02, 0x01, 0xD0, 0x03, 0x04};
+    for (const auto& frame : {hevcIdrSlice, hevcTrailSlice}) {
+      auto wire = encryptV2(hsb, /*VIDEO*/ 1, frame);
+      assert(!(wire.size() >= 6 && wire[0] == 0 && wire[1] == 0 && wire[2] == 0 && wire[3] == 1 && wire[5] == 0xEE));
+      assert(decryptV2(rb, /*VIDEO*/ 1, wire, out));
+      assert(out == frame);
+    }
   }
 
-  std::cout << "PASS: SSRC-keyed replay windows (simulcast + bounded eviction) & per-participant/shared counter modes\n";
+  std::cout << "PASS: Authenticated-prefix 1024-frame replay protection, SSRC-replay defense, reload nonce safety, and counter-escape guard\n";
 }
 
 void testEncodedFrameTransformerBridgeCodecs() {
@@ -1070,8 +1118,9 @@ void testEncodedFrameTransformerBridgeCodecs() {
     assert(plain == h264Delta);
   }
 
-  // 3. VP8, VP9, AV1, H265: pure SFrame 1.0 payload framing (NO H.264 Annex-B wrapping even if
-  //    payload starts with bytes resembling an Annex-B start code!)
+  // 3. Non-H.264 video codecs (VP8, VP9, AV1, H265) on standard-packetizer FrameTransformer path
+  //    MUST fail closed (DROP) rather than emitting raw SFrame bytes into codec-specific RTP
+  //    packetizers. Non-H.264 video E2EE requires `requireFrameEncryption: true` (FrameEncryptor path).
   struct CodecCase {
     NitroEncodedVideoCodec codec;
     uint32_t ssrc;
@@ -1080,7 +1129,6 @@ void testEncodedFrameTransformerBridgeCodecs() {
   const CodecCase videoCases[] = {
       {NITRO_VIDEO_CODEC_VP8, 0x2001u, {0x90, 0x80, 0x01, 0xAA, 0xBB, 0xCC, 0xDD}},
       {NITRO_VIDEO_CODEC_VP9, 0x2002u, {0x82, 0x49, 0x83, 0x42, 0x00, 0x77, 0x88}},
-      // Intentionally starts with 00 00 00 01 65 to prove exact codec metadata skips H.264 sniffing!
       {NITRO_VIDEO_CODEC_AV1, 0x2003u, {0x00, 0x00, 0x00, 0x01, 0x65, 0x12, 0x00, 0x0A, 0x0B}},
       {NITRO_VIDEO_CODEC_H265, 0x2004u, {0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x0C, 0x01, 0xFF}},
   };
@@ -1092,13 +1140,8 @@ void testEncodedFrameTransformerBridgeCodecs() {
     meta.ssrc = vc.ssrc;
 
     std::vector<uint8_t> wire, plain;
-    assert(runTransform(encTx, meta, vc.payload, wire) == NITRO_ENCODED_TRANSFORM_MODIFIED);
-    // Must be pure RFC 9605 SFrame packet (starts with valid SFrame header, NOT Annex-B 00 00 00 01)
-    assert(!(wire.size() >= 4 && wire[0] == 0 && wire[1] == 0 && wire[2] == 0 && wire[3] == 1));
-    crypto::SFrameHeader hdr{};
-    assert(crypto::parseSFrameHeader(wire, hdr));
-    assert(runTransform(decTx, meta, wire, plain) == NITRO_ENCODED_TRANSFORM_MODIFIED);
-    assert(plain == vc.payload);
+    assert(runTransform(encTx, meta, vc.payload, wire) == NITRO_ENCODED_TRANSFORM_DROP);
+    assert(runTransform(decTx, meta, vc.payload, plain) == NITRO_ENCODED_TRANSFORM_DROP);
   }
 
   // 4. OPUS audio: pure SFrame 1.0 payload framing + cross-media isolation
@@ -1150,7 +1193,7 @@ void testEncodedFrameTransformerBridgeCodecs() {
   decTx->release(decTx->context);
   assert(activeTransformerRegistryCount() == baseTxHandles);
 
-  std::cout << "PASS: M159 NitroEncodedFrameTransformerBridge (H264, VP8, VP9, AV1, H265, OPUS + passthrough + retain/release)\n";
+  std::cout << "PASS: M159 NitroEncodedFrameTransformerBridge (H264 + OPUS encrypt/decrypt, fail-closed non-H264 video, passthrough, retain/release)\n";
 }
 
 } // namespace
@@ -1166,7 +1209,7 @@ int main() {
   testMultiStepRatchetRetainsIntermediateEpochsAnd64BitKeyIdAndExportSharedKey();
   testConcurrentMultiThreadedStressTsan();
   testConcurrentRetainReleaseVsDestroyTsan();
-  testSsrcKeyedReplayWindowsAndCounterModes();
+  testAuthenticatedReplayWindowsAndCounterModes();
   testEncodedFrameTransformerBridgeCodecs();
   std::cout << "ALL HYBRID FRAME CRYPTOR INTEGRATION TESTS PASSED!\n";
   return 0;

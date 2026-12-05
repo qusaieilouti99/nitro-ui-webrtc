@@ -42,7 +42,13 @@
   },
   "peerDependencies": {
     "nitro-core": ">=1.0.0-alpha.0",
+    "nitro-networking": ">=0.3.0",
     "nitro-ui-webrtc": ">=0.1.0 <1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "nitro-networking": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "nitro-core": "catalog:",

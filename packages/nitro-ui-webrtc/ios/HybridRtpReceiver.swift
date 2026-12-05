@@ -5,11 +5,29 @@ internal import WebRTC
 final class HybridRtpReceiver: HybridRtpReceiverSpec {
   let nativeReceiver: RTCRtpReceiver
   private weak var peerConnection: RTCPeerConnection?
+  private let stateLock = NSLock()
+  private weak var ownerPeerConnection: HybridPeerConnection?
+  private var _requiresFrameEncryption: Bool
 
-  init(nativeReceiver: RTCRtpReceiver, peerConnection: RTCPeerConnection?) throws {
+  init(
+    nativeReceiver: RTCRtpReceiver,
+    peerConnection: RTCPeerConnection?,
+    ownerPeerConnection: HybridPeerConnection? = nil
+  ) throws {
     self.nativeReceiver = nativeReceiver
     self.peerConnection = peerConnection
+    self.ownerPeerConnection = ownerPeerConnection
+    self._requiresFrameEncryption = ownerPeerConnection?.requiresFrameEncryption ?? false
     try super.init()
+  }
+
+  func attachOwnerPeerConnection(_ owner: HybridPeerConnection) {
+    stateLock.lock()
+    if ownerPeerConnection == nil {
+      ownerPeerConnection = owner
+    }
+    _requiresFrameEncryption = owner.requiresFrameEncryption
+    stateLock.unlock()
   }
 
   var id: String {
@@ -29,6 +47,12 @@ final class HybridRtpReceiver: HybridRtpReceiverSpec {
 
   var supportsNativeFrameTransform: Bool {
     return nativeReceiver.responds(to: NSSelectorFromString("setNativeFrameTransformerPointer:"))
+  }
+
+  var requiresFrameEncryption: Bool {
+    stateLock.lock()
+    defer { stateLock.unlock() }
+    return ownerPeerConnection?.requiresFrameEncryption ?? _requiresFrameEncryption
   }
 
   func getStats() throws -> any Promise<RTCStatsReport> {

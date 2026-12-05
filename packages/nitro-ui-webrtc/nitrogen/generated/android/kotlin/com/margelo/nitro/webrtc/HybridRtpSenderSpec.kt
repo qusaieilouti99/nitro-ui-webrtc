@@ -44,6 +44,10 @@ abstract class HybridRtpSenderSpec: HybridObject() {
   @get:Keep
   abstract val supportsNativeFrameTransform: Boolean
 
+  @get:DoNotStrip
+  @get:Keep
+  abstract val requiresFrameEncryption: Boolean
+
   // Methods
   @DoNotStrip
   @Keep

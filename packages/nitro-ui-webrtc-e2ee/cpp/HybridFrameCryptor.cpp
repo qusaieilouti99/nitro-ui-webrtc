@@ -22,8 +22,9 @@ constexpr int kMediaTypeData = 2;
 constexpr uint8_t kEncryptedNalMarker = 0xEE;
 constexpr uint64_t kMaxSafeCounter = (1ULL << 53) - 1ULL;
 constexpr uint64_t kSharedCounterSubspaceMask = (1ULL << 29) - 1ULL;
-constexpr size_t kReplayWindowBits = 128;
-constexpr size_t kMaxReplaySsrcsPerMediaType = 16;
+constexpr size_t kReplayWindowWords = 16;
+constexpr size_t kReplayWindowBits = kReplayWindowWords * 64; // 1024-frame sliding window
+constexpr size_t kMaxReplayWindowsPerMediaType = 16;
 constexpr size_t kMaxReplayWindows = 64;
 // Sliding-window ratchet DoS budget: max 8 ratchet searches per 5,000 ms window.
 // NEVER cleared by ordinary successful decrypts.
@@ -72,9 +73,14 @@ bool looksLikeHevcNal(const uint8_t* data, size_t size, size_t nalPos) noexcept 
   const uint8_t b1 = data[nalPos + 1];
   if ((b0 & 0x80) != 0) return false;
   const uint8_t hevcType = static_cast<uint8_t>((b0 >> 1) & 0x3F);
-  // HEVC VPS (32 -> 0x40), SPS (33 -> 0x42), PPS (34 -> 0x44) with layer_id=0, tid>=1 (b1 in 0x01..0x07).
-  if ((hevcType == 32 || hevcType == 33 || hevcType == 34) && (b0 & 0x01) == 0 &&
-      (b1 & 0xF8) == 0 && (b1 & 0x07) >= 1) {
+  // Single-layer HEVC (nuh_layer_id == 0, temporal_id_plus1 >= 1):
+  // - VPS (32 -> 0x40), SPS (33 -> 0x42), PPS (34 -> 0x44)
+  // - TRAIL_N (0 -> 0x00), TRAIL_R (1 -> 0x02), IDR_W_RADL (19 -> 0x26), CRA_NUT (21 -> 0x2A)
+  // None of these collide with valid WebRTC H.264 NAL headers (0x67, 0x68, 0x65, 0x41, 0x21, 0x01, 0x06, 0x09).
+  const bool isHevcType =
+      hevcType == 0 || hevcType == 1 || hevcType == 19 || hevcType == 21 ||
+      (hevcType >= 32 && hevcType <= 34);
+  if (isHevcType && (b0 & 0x01) == 0 && (b1 & 0xF8) == 0 && (b1 & 0x07) >= 1) {
     return true;
   }
   return false;
@@ -279,10 +285,15 @@ std::array<uint8_t, 3> buildMediaExtraAad(int mediaType) noexcept {
   };
 }
 
+// Replay windows are keyed strictly on cryptographically authenticated SFrame metadata
+// (key epoch generation, keyId, mediaType bound in AAD, and the authenticated 24-bit
+// counter prefix `counter >> 29`), NEVER on unauthenticated RTP SSRC headers.
+// Keying by `counterPrefix` prevents receiver blackouts when a sender cryptor is recreated
+// with a fresh CSPRNG prefix while keeping a 1024-frame window per stream for simulcast.
 struct ReplayKey {
   uint64_t generation;
   uint64_t keyId;
-  uint32_t ssrc;
+  uint32_t counterPrefix;
   uint8_t mediaType;
 
   bool operator==(const ReplayKey& o) const noexcept = default;
@@ -292,7 +303,7 @@ struct ReplayKeyHash {
   size_t operator()(const ReplayKey& k) const noexcept {
     size_t h = std::hash<uint64_t>{}(k.generation);
     h ^= std::hash<uint64_t>{}(k.keyId) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-    h ^= std::hash<uint32_t>{}(k.ssrc) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    h ^= std::hash<uint32_t>{}(k.counterPrefix) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
     h ^= static_cast<size_t>(k.mediaType) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
     return h;
   }
@@ -301,8 +312,8 @@ struct ReplayKeyHash {
 struct ReplayWindow {
   bool initialized = false;
   uint64_t maxCounter = 0;
-  uint64_t bitmapLo = 0; // bit d = (maxCounter - d) seen, for 0 <= d < 64
-  uint64_t bitmapHi = 0; // bit (d-64) = (maxCounter - d) seen, for 64 <= d < 128
+  // bit `d` (word `d / 64`, bit `d % 64`) = whether `(maxCounter - d)` has been seen, 0 <= d < 1024.
+  std::array<uint64_t, kReplayWindowWords> words{};
   uint64_t lastUsedSeq = 0;
 
   bool isReplay(uint64_t counter) const noexcept {
@@ -316,10 +327,9 @@ struct ReplayWindow {
     if (diff >= kReplayWindowBits) {
       return true;
     }
-    if (diff < 64) {
-      return ((bitmapLo >> diff) & 1ULL) != 0;
-    }
-    return ((bitmapHi >> (diff - 64)) & 1ULL) != 0;
+    const size_t wordIdx = static_cast<size_t>(diff / 64);
+    const size_t bitIdx = static_cast<size_t>(diff % 64);
+    return ((words[wordIdx] >> bitIdx) & 1ULL) != 0;
   }
 
   // Returns false if `counter` was already seen or too old; otherwise marks it seen and returns true.
@@ -327,22 +337,30 @@ struct ReplayWindow {
     if (!initialized) {
       initialized = true;
       maxCounter = counter;
-      bitmapLo = 1ULL;
-      bitmapHi = 0ULL;
+      words.fill(0ULL);
+      words[0] = 1ULL;
       lastUsedSeq = accessSeq;
       return true;
     }
     if (counter > maxCounter) {
       const uint64_t shift = counter - maxCounter;
       if (shift >= kReplayWindowBits) {
-        bitmapLo = 1ULL;
-        bitmapHi = 0ULL;
-      } else if (shift >= 64) {
-        bitmapHi = bitmapLo << (shift - 64);
-        bitmapLo = 1ULL;
+        words.fill(0ULL);
+        words[0] = 1ULL;
       } else {
-        bitmapHi = (bitmapHi << shift) | (bitmapLo >> (64 - shift));
-        bitmapLo = (bitmapLo << shift) | 1ULL;
+        const size_t wordShift = static_cast<size_t>(shift / 64);
+        const size_t bitShift = static_cast<size_t>(shift % 64);
+        for (size_t i = kReplayWindowWords; i-- > 0;) {
+          uint64_t val = 0ULL;
+          if (i >= wordShift) {
+            val = words[i - wordShift] << bitShift;
+            if (bitShift != 0 && i > wordShift) {
+              val |= words[i - wordShift - 1] >> (64 - bitShift);
+            }
+          }
+          words[i] = val;
+        }
+        words[0] |= 1ULL;
       }
       maxCounter = counter;
       lastUsedSeq = accessSeq;
@@ -352,16 +370,13 @@ struct ReplayWindow {
     if (diff >= kReplayWindowBits) {
       return false;
     }
-    if (diff < 64) {
-      const uint64_t bit = 1ULL << diff;
-      if ((bitmapLo & bit) != 0) return false;
-      bitmapLo |= bit;
-      lastUsedSeq = accessSeq;
-      return true;
+    const size_t wordIdx = static_cast<size_t>(diff / 64);
+    const size_t bitIdx = static_cast<size_t>(diff % 64);
+    const uint64_t bit = 1ULL << bitIdx;
+    if ((words[wordIdx] & bit) != 0) {
+      return false;
     }
-    const uint64_t bit = 1ULL << (diff - 64);
-    if ((bitmapHi & bit) != 0) return false;
-    bitmapHi |= bit;
+    words[wordIdx] |= bit;
     lastUsedSeq = accessSeq;
     return true;
   }
@@ -385,26 +400,36 @@ uint64_t validateRequestedCounter(double frameCounter) {
   return static_cast<uint64_t>(frameCounter);
 }
 
-// Atomically allocates the next strictly monotonic counter (>= minRequested, <= maxNatural / kMaxSafeCounter).
-// Returns false on exhaustion (never wraps!).
+// Atomically allocates the next strictly monotonic counter strictly inside `[counterBase, maxNatural]`.
+// Clamps any out-of-subspace JS `minRequested` hint so `encryptFrame()` can never escape past
+// `maxNatural` and poison subsequent media frames. Returns false on exhaustion (never wraps!).
 bool allocateAtomicCounter(
     std::atomic<uint64_t>& counter,
     uint64_t minRequested,
+    uint64_t counterBase,
     uint64_t maxNatural,
     uint64_t& outCounter) noexcept {
+  const uint64_t upperBound = std::min(maxNatural, kMaxSafeCounter);
+  uint64_t effectiveMin = 0;
+  if (minRequested > 0) {
+    if (minRequested >= counterBase && minRequested <= upperBound) {
+      effectiveMin = minRequested;
+    } else if (minRequested <= (upperBound - counterBase)) {
+      effectiveMin = counterBase + minRequested;
+    }
+    // Out-of-subspace hints (> upperBound) are ignored rather than escaping the subspace.
+  }
+
   uint64_t current = counter.load(std::memory_order_relaxed);
   while (true) {
-    if (minRequested > kMaxSafeCounter) {
-      return false;
-    }
     uint64_t next = 0;
-    if (minRequested > current) {
-      next = minRequested;
-      if (next > kMaxSafeCounter) {
+    if (effectiveMin > current) {
+      next = effectiveMin;
+      if (next > upperBound) {
         return false;
       }
     } else {
-      if (current >= maxNatural || current >= kMaxSafeCounter) {
+      if (current >= upperBound) {
         return false;
       }
       next = current + 1;
@@ -746,20 +771,25 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
       uint64_t minRequested,
       uint64_t& outCounter) noexcept {
     if (!sharedKeyMode && keyEntry.counter) {
-      return allocateAtomicCounter(*keyEntry.counter, minRequested, kMaxSafeCounter, outCounter);
+      return allocateAtomicCounter(
+          *keyEntry.counter, minRequested, keyEntry.counterBase, keyEntry.counterMax, outCounter);
     }
     return allocateAtomicCounter(
-        sharedSessionCounter, minRequested, sharedCounterMax, outCounter);
+        sharedSessionCounter, minRequested, sharedCounterBase, sharedCounterMax, outCounter);
+  }
+
+  static uint32_t replayPrefixForCounter(uint64_t counter) noexcept {
+    return static_cast<uint32_t>(counter >> 29);
   }
 
   bool isReplayCandidate(
       uint64_t generation,
       uint64_t kid,
       uint8_t mediaType,
-      uint32_t ssrc,
       uint64_t counter) {
     std::lock_guard<std::mutex> lock(replayMutex);
-    auto it = replayWindows.find(ReplayKey{generation, kid, ssrc, mediaType});
+    auto it = replayWindows.find(
+        ReplayKey{generation, kid, replayPrefixForCounter(counter), mediaType});
     if (it == replayWindows.end()) {
       return false;
     }
@@ -770,14 +800,13 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
       uint64_t generation,
       uint64_t kid,
       uint8_t mediaType,
-      uint32_t ssrc,
       uint64_t counter) {
     std::lock_guard<std::mutex> lock(replayMutex);
-    const ReplayKey key{generation, kid, ssrc, mediaType};
+    const ReplayKey key{generation, kid, replayPrefixForCounter(counter), mediaType};
     auto it = replayWindows.find(key);
     if (it == replayWindows.end()) {
-      // Enforce per-mediaType SSRC cap (kMaxReplaySsrcsPerMediaType = 16) so simulcast/multi-SSRC
-      // streams stay bounded without evicting streams from other media types.
+      // Enforce per-mediaType window cap (kMaxReplayWindowsPerMediaType = 16) so churn on one
+      // media type never evicts replay windows from another media type.
       size_t sameMediaCount = 0;
       auto oldestSameMedia = replayWindows.end();
       for (auto cur = replayWindows.begin(); cur != replayWindows.end(); ++cur) {
@@ -791,7 +820,7 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
           }
         }
       }
-      if (sameMediaCount >= kMaxReplaySsrcsPerMediaType && oldestSameMedia != replayWindows.end()) {
+      if (sameMediaCount >= kMaxReplayWindowsPerMediaType && oldestSameMedia != replayWindows.end()) {
         replayWindows.erase(oldestSameMedia);
       }
 
@@ -833,7 +862,6 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
   // mutating failure counters, triggering ratchets, or consuming ratchet search budget.
   bool tryDecryptInUnsealGraceInto(
       uint8_t mediaType,
-      uint32_t ssrc,
       const crypto::SFrameHeader& header,
       std::span<const uint8_t> packet,
       std::span<const uint8_t> extraAad,
@@ -847,7 +875,7 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
 
     auto tryMaterial = [&](const std::shared_ptr<const crypto::DerivedKeyMaterial>& mat) -> bool {
       if (!mat) return false;
-      if (isReplayCandidate(mat->generation, header.keyId, mediaType, ssrc, header.frameCounter)) {
+      if (isReplayCandidate(mat->generation, header.keyId, mediaType, header.frameCounter)) {
         return false;
       }
       size_t written = 0;
@@ -855,7 +883,7 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
         return false;
       }
       if (!acceptReplayCounter(
-              mat->generation, header.keyId, mediaType, ssrc, header.frameCounter)) {
+              mat->generation, header.keyId, mediaType, header.frameCounter)) {
         if (written > 0 && outData) {
           crypto::secureZero(outData, written);
         }
@@ -876,11 +904,10 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     return false;
   }
 
-  // Shared zero-allocation decrypt helper with epoch grace window, SSRC-keyed replay protection,
-  // and sliding-window ratchet DoS guard.
+  // Shared zero-allocation decrypt helper with epoch grace window, authenticated-prefix replay
+  // protection, and sliding-window ratchet DoS guard.
   bool decryptPacketInto(
       uint8_t mediaType,
-      uint32_t ssrc,
       const crypto::SFrameHeader& header,
       std::span<const uint8_t> packet,
       std::span<const uint8_t> extraAad,
@@ -910,7 +937,7 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
 
     auto tryMaterial = [&](const std::shared_ptr<const crypto::DerivedKeyMaterial>& mat) -> bool {
       if (!mat) return false;
-      if (isReplayCandidate(mat->generation, header.keyId, mediaType, ssrc, header.frameCounter)) {
+      if (isReplayCandidate(mat->generation, header.keyId, mediaType, header.frameCounter)) {
         return false;
       }
       size_t written = 0;
@@ -918,7 +945,7 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
         return false;
       }
       if (!acceptReplayCounter(
-              mat->generation, header.keyId, mediaType, ssrc, header.frameCounter)) {
+              mat->generation, header.keyId, mediaType, header.frameCounter)) {
         if (written > 0 && outData) {
           crypto::secureZero(outData, written);
         }
@@ -967,7 +994,7 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
       if (crypto::sframeDecryptInto(
               *candidate, header, packet, outData, outCapacity, written, extraAad)) {
         if (!acceptReplayCounter(
-                candidate->generation, header.keyId, mediaType, ssrc, header.frameCounter)) {
+                candidate->generation, header.keyId, mediaType, header.frameCounter)) {
           if (written > 0 && outData) {
             crypto::secureZero(outData, written);
           }
@@ -1113,6 +1140,7 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     if ((!inData && inSize > 0) || !outData || !outWritten) return -1;
     (void)aad;
     (void)aadSize;
+    (void)ssrc;
 
     if (!enabled.load(std::memory_order_acquire)) {
       const int64_t graceUntil = unsealGraceUntilMs.load(std::memory_order_acquire);
@@ -1133,7 +1161,6 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
           size_t written = 0;
           if (tryDecryptInUnsealGraceInto(
                   static_cast<uint8_t>(mediaType & 0xFF),
-                  ssrc,
                   graceHeader,
                   candidatePacket,
                   buildMediaExtraAad(mediaType),
@@ -1175,7 +1202,6 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     bool capacityTooSmall = false;
     if (!decryptPacketInto(
             static_cast<uint8_t>(mediaType & 0xFF),
-            ssrc,
             header,
             packet,
             extraAad,
@@ -1196,7 +1222,12 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     return 0;
   }
 
-  // Chromium M159+ `webrtc::FrameTransformerInterface` outbound transform (exact codec metadata).
+  // Chromium M159+ `webrtc::FrameTransformerInterface` outbound transform.
+  // Used when `requireFrameEncryption` is false (standard RTP packetizers): supports H.264
+  // (Annex-B SPS/PPS preservation + RBSP-escaped ciphertext) and Opus audio. Non-H.264 video
+  // codecs (VP8, VP9, AV1, H.265) require `requireFrameEncryption: true` so Chromium switches
+  // to generic frame packetization and routes through `FrameEncryptorInterface`; on this
+  // transformer path they fail closed (DROP) rather than feeding ciphertext to codec parsers.
   int transformEncrypt(
       const NitroEncodedFrameMetadata& metadata,
       const uint8_t* inData,
@@ -1223,8 +1254,11 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
                  isH264AnnexB(inData, inSize)) {
         wrapH264 = true;
         nalHeader = (metadata.is_keyframe != 0 || frameHasH264Idr(inData, inSize)) ? 0x65 : 0x41;
+      } else {
+        // Fail closed for non-H.264 video on standard RTP packetizers (VP8/VP9/AV1/H.265 require
+        // `requireFrameEncryption: true`, which uses Chromium's generic packetizer + FrameEncryptor).
+        return NITRO_ENCODED_TRANSFORM_DROP;
       }
-      // VP8, VP9, AV1, H265: wrapH264 stays false -> pure RFC 9605 SFrame 1.0 payload framing.
     }
 
     const int rc = encryptPayloadCore(
@@ -1238,7 +1272,7 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     return rc;
   }
 
-  // Chromium M159+ `webrtc::FrameTransformerInterface` inbound transform (exact codec + SSRC metadata).
+  // Chromium M159+ `webrtc::FrameTransformerInterface` inbound transform.
   int transformDecrypt(
       const NitroEncodedFrameMetadata& metadata,
       const uint8_t* inData,
@@ -1250,15 +1284,16 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     *outWritten = 0;
 
     const int mediaType = metadata.media_type;
-    const uint32_t ssrc = metadata.ssrc;
-    const bool unwrapH264 =
+    const bool isUnsupportedVideoCodec =
         (mediaType == NITRO_ENCODED_MEDIA_VIDEO) &&
-        (metadata.video_codec == NITRO_VIDEO_CODEC_H264 ||
-         metadata.video_codec == NITRO_VIDEO_CODEC_UNKNOWN);
+        (metadata.video_codec != NITRO_VIDEO_CODEC_H264 &&
+         metadata.video_codec != NITRO_VIDEO_CODEC_UNKNOWN);
+    const bool unwrapH264 =
+        (mediaType == NITRO_ENCODED_MEDIA_VIDEO) && !isUnsupportedVideoCodec;
 
     if (!enabled.load(std::memory_order_acquire)) {
       const int64_t graceUntil = unsealGraceUntilMs.load(std::memory_order_acquire);
-      if (graceUntil > 0 && steadyNowMs() < graceUntil && inSize > 0) {
+      if (graceUntil > 0 && steadyNowMs() < graceUntil && inSize > 0 && !isUnsupportedVideoCodec) {
         std::vector<uint8_t> unescaped;
         std::span<const uint8_t> candidatePacket(inData, inSize);
         if (unwrapH264) {
@@ -1275,7 +1310,6 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
           size_t written = 0;
           if (tryDecryptInUnsealGraceInto(
                   static_cast<uint8_t>(mediaType & 0xFF),
-                  ssrc,
                   graceHeader,
                   candidatePacket,
                   buildMediaExtraAad(mediaType),
@@ -1291,6 +1325,11 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
       return NITRO_ENCODED_TRANSFORM_PASSTHROUGH;
     }
 
+    if (isUnsupportedVideoCodec) {
+      decryptionFailures.fetch_add(1, std::memory_order_relaxed);
+      return NITRO_ENCODED_TRANSFORM_DROP;
+    }
+
     std::vector<uint8_t> unescaped;
     std::span<const uint8_t> packet(inData, inSize);
     if (unwrapH264) {
@@ -1298,7 +1337,7 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
       if (loc.found && loc.payloadOffset < inSize) {
         unescaped = rbspUnescape(inData + loc.payloadOffset, inSize - loc.payloadOffset);
         packet = std::span<const uint8_t>(unescaped.data(), unescaped.size());
-      } else if (metadata.video_codec == NITRO_VIDEO_CODEC_H264) {
+      } else {
         decryptionFailures.fetch_add(1, std::memory_order_relaxed);
         return NITRO_ENCODED_TRANSFORM_DROP;
       }
@@ -1316,7 +1355,6 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     bool capacityTooSmall = false;
     if (!decryptPacketInto(
             static_cast<uint8_t>(mediaType & 0xFF),
-            ssrc,
             header,
             packet,
             extraAad,
@@ -1372,7 +1410,6 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     bool capacityTooSmall = false;
     if (!decryptPacketInto(
             static_cast<uint8_t>(kMediaTypeData),
-            /*ssrc=*/0,
             header,
             packet,
             {},
@@ -1548,22 +1585,34 @@ Promise<ArrayBuffer> HybridFrameCryptor::decryptFrameAsync(const ArrayBuffer& ci
 
 int64_t HybridFrameCryptor::getNativeEncryptorHandle() {
   const int64_t handle = _core->opaqueHandle.load(std::memory_order_acquire);
-  return handle != 0 ? handle : reinterpret_cast<int64_t>(&_core->bridge);
+  if (handle == 0) {
+    throw std::runtime_error("FrameCryptor native bridge handle is not registered.");
+  }
+  return handle;
 }
 
 int64_t HybridFrameCryptor::getNativeDecryptorHandle() {
   const int64_t handle = _core->opaqueHandle.load(std::memory_order_acquire);
-  return handle != 0 ? handle : reinterpret_cast<int64_t>(&_core->bridge);
+  if (handle == 0) {
+    throw std::runtime_error("FrameCryptor native bridge handle is not registered.");
+  }
+  return handle;
 }
 
 int64_t HybridFrameCryptor::getNativeEncryptorTransformerHandle() {
   const int64_t handle = _core->encryptTransformerHandle.load(std::memory_order_acquire);
-  return handle != 0 ? handle : reinterpret_cast<int64_t>(&_core->encryptTransformerBridge);
+  if (handle == 0) {
+    throw std::runtime_error("FrameCryptor native encrypt transformer handle is not registered.");
+  }
+  return handle;
 }
 
 int64_t HybridFrameCryptor::getNativeDecryptorTransformerHandle() {
   const int64_t handle = _core->decryptTransformerHandle.load(std::memory_order_acquire);
-  return handle != 0 ? handle : reinterpret_cast<int64_t>(&_core->decryptTransformerBridge);
+  if (handle == 0) {
+    throw std::runtime_error("FrameCryptor native decrypt transformer handle is not registered.");
+  }
+  return handle;
 }
 
 FrameCryptorStats HybridFrameCryptor::getStats() {

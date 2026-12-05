@@ -184,7 +184,7 @@ A plaintext message that arrives while encryption is on is delivered with `verif
 ## Security properties
 
 - **Fails closed.** A frame that cannot be decrypted is dropped. A frame that cannot be encrypted, because of a missing key or an exhausted counter, is dropped. Nothing falls back to plaintext.
-- **Replay protection.** Each stream has a 128-frame sliding window, kept per key, SSRC and media type.
+- **Replay protection.** Each stream has a 1024-frame sliding window keyed strictly on authenticated SFrame metadata (key generation, key id, counter prefix and media type — never on unauthenticated SSRCs).
 - **Bound to its media type.** An audio frame cannot be replayed as video, or a DataChannel message as media.
 - **Bounded ratchet search.** A receiver tries at most 8 ratchet searches every 5 seconds, so forged frames cannot make it derive keys without limit.
 - **Platform crypto.** AES-GCM and HKDF come from Apple CryptoKit on iOS and mbedTLS on Android.

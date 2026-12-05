@@ -73,6 +73,7 @@ namespace margelo::nitro::webrtc {
     jni::local_ref<JOptional<JHybridMediaStreamTrackSpecJavaPart>> getTrack();
     jboolean getSupportsNativeFrameDecryption();
     jboolean getSupportsNativeFrameTransform();
+    jboolean getRequiresFrameEncryption();
 
   public:
     // Methods

@@ -394,6 +394,113 @@ internal object WebRTCConverters {
     }
   }
 
+  private val trackLifecycleLockField: Field? by lazy {
+    try {
+      NativeMediaStreamTrack::class.java
+        .getDeclaredField("lifecycleLock")
+        .apply { isAccessible = true }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private val senderLifecycleLockField: Field? by lazy {
+    try {
+      NativeRtpSender::class.java
+        .getDeclaredField("lifecycleLock")
+        .apply { isAccessible = true }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private val receiverLifecycleLockField: Field? by lazy {
+    try {
+      NativeRtpReceiver::class.java
+        .getDeclaredField("lifecycleLock")
+        .apply { isAccessible = true }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private val transceiverLifecycleLockField: Field? by lazy {
+    try {
+      NativeRtpTransceiver::class.java
+        .getDeclaredField("lifecycleLock")
+        .apply { isAccessible = true }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private val lifecycleLockClass: Class<*>? by lazy {
+    try {
+      Class.forName("org.webrtc.NativeLifecycleLock")
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private val lifecycleLockIsDisposedMethod: Method? by lazy {
+    try {
+      lifecycleLockClass
+        ?.getDeclaredMethod("isDisposed")
+        ?.apply { isAccessible = true }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private val lifecycleLockGetNativePointerMethod: Method? by lazy {
+    try {
+      lifecycleLockClass
+        ?.getDeclaredMethod("getNativePointer")
+        ?.apply { isAccessible = true }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private val lifecycleLockNativePointerField: Field? by lazy {
+    try {
+      lifecycleLockClass
+        ?.getDeclaredField("nativePointer")
+        ?.apply { isAccessible = true }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private fun readLifecycleLockPtr(target: Any, lockField: Field?): Long {
+    val lockObj = try {
+      lockField?.get(target)
+    } catch (_: Throwable) {
+      null
+    } ?: return 0L
+    val isDisposed = try {
+      (lifecycleLockIsDisposedMethod?.invoke(lockObj) as? Boolean) == true
+    } catch (_: Throwable) {
+      false
+    }
+    if (isDisposed) return 0L
+    val ptrMethod = lifecycleLockGetNativePointerMethod
+    if (ptrMethod != null) {
+      try {
+        val value = ptrMethod.invoke(lockObj) as? Long
+        if (value != null) return value
+      } catch (_: Throwable) {
+        return 0L
+      }
+    }
+    val ptrField = lifecycleLockNativePointerField ?: return 0L
+    return try {
+      ptrField.getLong(lockObj)
+    } catch (_: Throwable) {
+      0L
+    }
+  }
+
   private fun nativeTrackPtr(track: NativeMediaStreamTrack): Long {
     val field = nativeTrackField
     if (field != null) {
@@ -402,6 +509,9 @@ internal object WebRTCConverters {
       } catch (_: Throwable) {
         0L
       }
+    }
+    if (trackLifecycleLockField != null) {
+      return readLifecycleLockPtr(track, trackLifecycleLockField)
     }
     val method = nativeTrackMethod ?: return 0L
     return try {
@@ -420,6 +530,9 @@ internal object WebRTCConverters {
         0L
       }
     }
+    if (senderLifecycleLockField != null) {
+      return readLifecycleLockPtr(sender, senderLifecycleLockField)
+    }
     val method = nativeSenderMethod ?: return 0L
     return try {
       (method.invoke(sender) as? Long) ?: 0L
@@ -437,6 +550,9 @@ internal object WebRTCConverters {
         0L
       }
     }
+    if (receiverLifecycleLockField != null) {
+      return readLifecycleLockPtr(receiver, receiverLifecycleLockField)
+    }
     val method = nativeReceiverMethod ?: return 0L
     return try {
       (method.invoke(receiver) as? Long) ?: 0L
@@ -446,12 +562,15 @@ internal object WebRTCConverters {
   }
 
   private fun nativeTransceiverPtr(transceiver: NativeRtpTransceiver): Long {
-    val field = nativeTransceiverField ?: return 0L
-    return try {
-      field.getLong(transceiver)
-    } catch (_: Throwable) {
-      0L
+    val field = nativeTransceiverField
+    if (field != null) {
+      return try {
+        field.getLong(transceiver)
+      } catch (_: Throwable) {
+        0L
+      }
     }
+    return readLifecycleLockPtr(transceiver, transceiverLifecycleLockField)
   }
 
   internal fun isTrackAlive(track: NativeMediaStreamTrack?): Boolean {
