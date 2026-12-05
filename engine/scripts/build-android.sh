@@ -39,7 +39,7 @@ python3 tools_webrtc/android/build_aar.py \
   --build-dir "$WORK_DIR/src/out_android" \
   --output "$OUT_DIR/libwebrtc.aar" \
   --arch arm64-v8a armeabi-v7a x86_64 \
-  --extra-gn-args 'is_java_debug=false rtc_include_tests=false rtc_build_examples=false rtc_use_h264=true'
+  --extra-gn-args 'is_java_debug=false rtc_include_tests=false rtc_build_examples=false'
 
 # Bundle consumer ProGuard / R8 keep rules inside libwebrtc.aar so release minification
 # never strips JNI callbacks or WebRTC public classes.
