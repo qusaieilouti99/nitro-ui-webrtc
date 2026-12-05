@@ -109,7 +109,9 @@ final class HybridMediaDevices: HybridMediaDevicesSpec {
           let audioConstraints = RTCMediaConstraints(mandatoryConstraints: mandatory, optionalConstraints: nil)
           let source = factory.audioSource(with: audioConstraints)
           let track = factory.audioTrack(with: source, trackId: "audio-\(UUID().uuidString)")
-          resultAudio = try HybridAudioTrack(nativeTrack: track, isLocal: true)
+          let hybridAudio = try HybridAudioTrack(nativeTrack: track, isLocal: true)
+          WebRTCConverters.registerCanonicalAudioTrack(hybridAudio)
+          resultAudio = hybridAudio
         }
 
         if wantVideo {
@@ -132,7 +134,7 @@ final class HybridMediaDevices: HybridMediaDevicesSpec {
 
           #if targetEnvironment(simulator)
           // iOS Simulator has no physical AVCaptureDevice; return a valid live track cleanly.
-          resultVideo = try HybridVideoTrack(
+          let hybridVideo = try HybridVideoTrack(
             nativeTrack: nativeVideoTrack,
             capturer: nil,
             capturerDelegateProxy: nil,
@@ -143,6 +145,8 @@ final class HybridMediaDevices: HybridMediaDevicesSpec {
             fps: targetFps,
             isLocal: true
           )
+          WebRTCConverters.registerCanonicalVideoTrack(hybridVideo)
+          resultVideo = hybridVideo
           promise.resolve(result: UserMediaResult(audioTrack: resultAudio, videoTrack: resultVideo))
           return
           #else
@@ -180,6 +184,7 @@ final class HybridMediaDevices: HybridMediaDevicesSpec {
                 fps: selection.fps,
                 isLocal: true
               )
+              WebRTCConverters.registerCanonicalVideoTrack(hybridVideo)
               promise.resolve(result: UserMediaResult(audioTrack: resultAudio, videoTrack: hybridVideo))
             } catch {
               capturer.stopCapture()
@@ -203,15 +208,21 @@ final class HybridMediaDevices: HybridMediaDevicesSpec {
     guard let nativeTrack = NitroWebRTCTrackRegistry.track(forId: trackId) as? RTCVideoTrack else {
       return nil
     }
-    let hasStopHandler = NitroWebRTCTrackRegistry.hasStopHandler(trackId: trackId)
-    let onStop: (() -> Void)? = hasStopHandler ? {
-      NitroWebRTCTrackRegistry.invokeStopHandler(trackId: trackId)
-    } : nil
-    return try HybridVideoTrack(
-      nativeTrack: nativeTrack,
-      isLocal: hasStopHandler,
-      onStop: onStop
-    )
+    return try WebRTCConverters.getOrRegisterVideoTrack(for: nativeTrack) {
+      let hasStopHandler = NitroWebRTCTrackRegistry.hasStopHandler(trackId: trackId)
+      let metadata = NitroWebRTCTrackRegistry.externalTrackMetadata(trackId: trackId)
+      let onStop: (() -> Void)? = hasStopHandler ? {
+        NitroWebRTCTrackRegistry.invokeStopHandler(trackId: trackId)
+      } : nil
+      return try HybridVideoTrack(
+        nativeTrack: nativeTrack,
+        width: Int(metadata?.width ?? 1280),
+        height: Int(metadata?.height ?? 720),
+        fps: Int(metadata?.fps ?? 30),
+        isLocal: hasStopHandler,
+        onStop: onStop
+      )
+    }
   }
 
   private static func mapAVAuthorizationStatus(_ status: AVAuthorizationStatus) -> PermissionState {

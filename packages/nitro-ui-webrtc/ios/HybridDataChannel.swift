@@ -9,7 +9,7 @@ final class HybridDataChannel: HybridDataChannelSpec {
   let nativeChannel: RTCDataChannel
   private var delegateProxy: DataChannelDelegateProxy?
 
-  private let cachedId: Double
+  private var lastKnownId: Int32
   private let cachedLabel: String
   private let cachedSubprotocol: String
   private let cachedOrdered: Bool
@@ -52,7 +52,7 @@ final class HybridDataChannel: HybridDataChannelSpec {
 
   init(nativeChannel: RTCDataChannel) throws {
     self.nativeChannel = nativeChannel
-    self.cachedId = Double(nativeChannel.channelId)
+    self.lastKnownId = nativeChannel.channelId
     self.cachedLabel = nativeChannel.label
     self.cachedSubprotocol = nativeChannel.`protocol`
     self.cachedOrdered = nativeChannel.isOrdered
@@ -87,7 +87,20 @@ final class HybridDataChannel: HybridDataChannelSpec {
   }
 
   var id: Double {
-    return cachedId
+    lock.lock()
+    let closed = isClosed || hasClosedNative
+    let fallback = lastKnownId
+    lock.unlock()
+    if closed {
+      return Double(fallback)
+    }
+    let current = nativeChannel.channelId
+    if current >= 0 {
+      lock.lock()
+      lastKnownId = current
+      lock.unlock()
+    }
+    return Double(current)
   }
 
   var label: String {
@@ -324,9 +337,13 @@ final class HybridDataChannel: HybridDataChannelSpec {
   }
 
   func close() throws {
+    let snapshotId = nativeChannel.channelId
     let shouldDecrement: Bool
     let shouldCloseNative: Bool
     lock.lock()
+    if snapshotId >= 0 {
+      lastKnownId = snapshotId
+    }
     shouldDecrement = !isClosed
     isClosed = true
     shouldCloseNative = !hasClosedNative
@@ -359,10 +376,14 @@ final class HybridDataChannel: HybridDataChannelSpec {
 
   func handleStateChange(_ state: RTCDataChannelState) {
     let mapped = WebRTCConverters.toDataChannelState(state)
+    let liveId = nativeChannel.channelId
     lock.lock()
     if isClosed {
       lock.unlock()
       return
+    }
+    if liveId >= 0 {
+      lastKnownId = liveId
     }
     _readyState = mapped
     let listeners = Array(stateListeners.values)

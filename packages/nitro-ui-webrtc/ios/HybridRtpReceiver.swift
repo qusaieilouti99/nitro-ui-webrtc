@@ -47,16 +47,17 @@ final class HybridRtpReceiver: HybridRtpReceiverSpec {
       }
       return
     }
-    guard let verifiedPtr = NitroWebRTCTrackRegistry.resolveCryptorBridge(token: nativePointer) else {
-      throw RuntimeError(
-        "Invalid or unregistered FrameCryptor handle. Obtain a handle from FrameCryptor or register your custom native bridge via nitro_webrtc_register_frame_cryptor_bridge()."
-      )
-    }
-    if nativeReceiver.responds(to: selector) {
-      _ = nativeReceiver.perform(selector, with: NSNumber(value: verifiedPtr))
-    } else {
+    guard nativeReceiver.responds(to: selector) else {
       throw RuntimeError(
         "Native FrameDecryptor attachment requires the Chromium build with ios-frame-cryptor-hooks.patch enabled."
+      )
+    }
+    let attached = try NitroWebRTCTrackRegistry.withRetainedCryptorBridge(token: nativePointer) { verifiedPtr in
+      _ = nativeReceiver.perform(selector, with: NSNumber(value: verifiedPtr))
+    }
+    if attached == nil {
+      throw RuntimeError(
+        "Invalid or unregistered FrameCryptor handle. Obtain a handle from FrameCryptor or register your custom native bridge via nitro_webrtc_register_frame_cryptor_bridge()."
       )
     }
   }

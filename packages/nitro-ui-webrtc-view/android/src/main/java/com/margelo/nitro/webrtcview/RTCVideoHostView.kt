@@ -9,20 +9,20 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.TextureView
 import android.widget.FrameLayout
-import com.margelo.nitro.webrtc.WebRTCEngine
+import com.margelo.nitro.webrtc.spi.NitroVideoFrame
+import com.margelo.nitro.webrtc.spi.NitroVideoSink
+import com.margelo.nitro.webrtc.spi.NitroWebRTCSPI
 import org.webrtc.EglBase
 import org.webrtc.EglRenderer
 import org.webrtc.GlRectDrawer
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
-import org.webrtc.VideoFrame
-import org.webrtc.VideoSink
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal class RTCVideoHostView(context: Context) : FrameLayout(context), VideoSink {
+internal class RTCVideoHostView(context: Context) : FrameLayout(context), NitroVideoSink {
   private val lifecycleLock = Any()
   private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -138,7 +138,7 @@ internal class RTCVideoHostView(context: Context) : FrameLayout(context), VideoS
     return null
   }
 
-  override fun onFrame(frame: VideoFrame) {
+  override fun onFrame(frame: NitroVideoFrame) {
     val width = frame.rotatedWidth
     val height = frame.rotatedHeight
     val rotation = frame.rotation
@@ -157,8 +157,9 @@ internal class RTCVideoHostView(context: Context) : FrameLayout(context), VideoS
       post { onFirstFrameCallback?.invoke() }
     }
 
-    eglRenderer?.onFrame(frame)
-    surfaceRenderer?.onFrame(frame)
+    val nativeFrame = frame.nativeFrame
+    eglRenderer?.onFrame(nativeFrame)
+    surfaceRenderer?.onFrame(nativeFrame)
   }
 
   override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -183,7 +184,7 @@ internal class RTCVideoHostView(context: Context) : FrameLayout(context), VideoS
   }
 
   private fun setupRenderer(mode: AndroidRenderMode) {
-    val sharedContext = WebRTCEngine.eglBase.eglBaseContext
+    val sharedContext = NitroWebRTCSPI.sharedEglBase.eglBaseContext
     synchronized(lifecycleLock) {
       if (isTornDown) return
       if (eglRenderer != null || surfaceRenderer != null) return
@@ -271,7 +272,7 @@ internal class RTCVideoHostView(context: Context) : FrameLayout(context), VideoS
 
     val releaseRenderers = {
       if (oldEglRenderer != null || oldSurfaceRenderer != null) {
-        WebRTCEngine.renderExecutor.execute {
+        NitroWebRTCSPI.renderExecutor.execute {
           try { oldEglRenderer?.release() } catch (_: Throwable) {}
           try { oldSurfaceRenderer?.release() } catch (_: Throwable) {}
         }

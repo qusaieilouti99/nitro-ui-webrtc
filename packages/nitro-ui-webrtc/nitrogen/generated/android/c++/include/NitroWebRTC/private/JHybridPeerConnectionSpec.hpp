@@ -34,6 +34,7 @@
 #include <NitroWebRTC/private/JOfferOptions.hpp>
 #include <NitroWebRTC/private/JAnswerOptions.hpp>
 #include <NitroWebRTC/private/JIceCandidate.hpp>
+#include <NitroWebRTC/private/JRTCConfiguration.hpp>
 #include <NitroWebRTC/private/JHybridMediaStreamTrackSpecJavaPart.hpp>
 #include <NitroModules/JNIConverter+String.hpp>
 #include <NitroModules/JSIConverter+JString.hpp>
@@ -51,7 +52,6 @@
 #include <NitroWebRTC/private/JCallback_void_IceConnectionState.hpp>
 #include <NitroWebRTC/private/JCallback_void_IceGatheringState.hpp>
 #include <NitroWebRTC/private/JCallback_void_SignalingState.hpp>
-#include <NitroWebRTC/private/JRTCConfiguration.hpp>
 #include <NitroWebRTC/private/JHybridPeerConnectionSpec.hpp>
 #include <memory>
 // Forward declaration of `JHybridPeerConnectionSpec` to properly resolve imports.
@@ -115,6 +115,7 @@ namespace margelo::nitro::webrtc {
     jni::local_ref<JTypedPromise<void>> setLocalDescription(const jni::local_ref<JOptional<JSessionDescription>>& description);
     jni::local_ref<JTypedPromise<void>> setRemoteDescription(const jni::local_ref<JSessionDescription>& description);
     jni::local_ref<JTypedPromise<void>> addIceCandidate(const jni::local_ref<JIceCandidate>& candidate);
+    void setConfiguration(const jni::local_ref<JRTCConfiguration>& configuration);
     void restartIce();
     jni::local_ref<JTypedPromise<jni::local_ref<JRTCStatsReport>>> getStats(const jni::local_ref<JOptional<JHybridMediaStreamTrackSpecJavaPart>>& track);
     jni::local_ref<JHybridRtpSenderSpecJavaPart> addTrack(const jni::local_ref<JHybridMediaStreamTrackSpecJavaPart>& track, const jni::local_ref<JOptional<jni::JArrayClass<jni::JString>>>& streamIds);

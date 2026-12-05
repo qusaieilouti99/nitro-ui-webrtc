@@ -20,7 +20,13 @@ export declare class RtpTransceiver extends HybridObject {
   /** Overrides the negotiated codec order for this transceiver (e.g., prioritize AV1 / H.265 / H.264 / VP9). */
   setCodecPreferences(codecs: RtpCodecCapability[]): void
 
-  /** Queries hardware & software codecs supported by Chromium for `'audio'` or `'video'`. */
+  /** Queries hardware & software codecs supported by Chromium for sending `'audio'` or `'video'`. */
+  static getSenderCapabilities(kind: MediaKind): RtpCodecCapability[]
+
+  /** Queries hardware & software codecs supported by Chromium for receiving `'audio'` or `'video'`. */
+  static getReceiverCapabilities(kind: MediaKind): RtpCodecCapability[]
+
+  /** Queries hardware & software codecs supported by Chromium for `'audio'` or `'video'` (alias for `getSenderCapabilities`). */
   static getCapabilities(kind: MediaKind): RtpCodecCapability[]
 
   stop(): void

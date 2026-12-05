@@ -3,7 +3,11 @@ package com.margelo.nitro.webrtcprocessors
 import android.os.Handler
 import androidx.annotation.Keep
 import com.facebook.proguard.annotations.DoNotStrip
-import com.margelo.nitro.webrtc.WebRTCEngine
+import com.margelo.nitro.webrtc.spi.NitroVideoFrame
+import com.margelo.nitro.webrtc.spi.NitroVideoFrameProcessor
+import com.margelo.nitro.webrtc.spi.NitroVideoProcessResult
+import com.margelo.nitro.webrtc.spi.NitroVideoProcessorStage
+import com.margelo.nitro.webrtc.spi.NitroWebRTCSPI
 import org.webrtc.JavaI420Buffer
 import org.webrtc.TextureBufferImpl
 import org.webrtc.VideoFrame
@@ -44,35 +48,83 @@ class HybridVideoProcessor : HybridVideoProcessorSpec() {
   }
 
   companion object : HybridVideoProcessorSpec.Companion {
+    private const val BUILTIN_PROCESSOR_ID = "com.nitroui.processors.builtin"
+    private val configLock = Any()
+    private val stateLock = Any()
     private val activeFilters = ConcurrentHashMap<String, VideoFilterType>()
+    private val activeProcessors = ConcurrentHashMap<String, BuiltinVideoFilterProcessor>()
 
     // Tracked per-track, per-SurfaceTextureHelper GL handler so every renderer is released
-    // on its owning EGL thread when clearFilter(trackId) is called (preventing ~50MB VRAM leaks).
+    // on its owning EGL thread when clearFilter(trackId) or onDetach(trackId) is called
+    // (preventing ~50MB VRAM leaks).
     private val trackRenderers =
       ConcurrentHashMap<String, ConcurrentHashMap<Handler, GlVideoFilterRenderer>>()
 
     private val cpuScratch = ThreadLocal.withInitial { CpuScratchBuffers() }
+
+    private class BuiltinVideoFilterProcessor(
+      private val trackId: String,
+      private val filter: VideoFilterType,
+      private val intensity: Double,
+    ) : NitroVideoFrameProcessor {
+      override fun process(frame: NitroVideoFrame): NitroVideoProcessResult {
+        return applyFilter(trackId, filter, intensity, frame)
+      }
+
+      override fun onDetach(trackId: String) {
+        handleDetach(trackId, this)
+      }
+    }
 
     override fun setFilter(trackId: String, filter: VideoFilterType, intensity: Double?) {
       if (filter == VideoFilterType.NONE) {
         clearFilter(trackId)
         return
       }
-      activeFilters[trackId] = filter
       val clamped = (intensity ?: 0.85).coerceIn(0.0, 1.0)
-      WebRTCEngine.setFrameProcessor(trackId) { frame ->
-        applyFilter(trackId, filter, clamped, frame)
+      synchronized(configLock) {
+        val processor = BuiltinVideoFilterProcessor(trackId, filter, clamped)
+        synchronized(stateLock) {
+          activeFilters[trackId] = filter
+          activeProcessors[trackId] = processor
+        }
+        NitroWebRTCSPI.addVideoProcessor(
+          trackId = trackId,
+          id = BUILTIN_PROCESSOR_ID,
+          stage = NitroVideoProcessorStage.EFFECTS,
+          processor = processor,
+        )
       }
     }
 
     override fun clearFilter(trackId: String) {
-      activeFilters.remove(trackId)
-      WebRTCEngine.setFrameProcessor(trackId, null)
-      releaseTrackRenderers(trackId)
+      synchronized(configLock) {
+        NitroWebRTCSPI.removeVideoProcessor(trackId, BUILTIN_PROCESSOR_ID)
+        synchronized(stateLock) {
+          activeProcessors.remove(trackId)
+          activeFilters.remove(trackId)
+        }
+        releaseTrackRenderers(trackId)
+      }
     }
 
     override fun getActiveFilter(trackId: String): VideoFilterType {
       return activeFilters[trackId] ?: VideoFilterType.NONE
+    }
+
+    private fun handleDetach(trackId: String, processor: BuiltinVideoFilterProcessor) {
+      val shouldRelease = synchronized(stateLock) {
+        if (activeProcessors[trackId] !== processor) {
+          false
+        } else {
+          activeProcessors.remove(trackId)
+          activeFilters.remove(trackId)
+          true
+        }
+      }
+      if (shouldRelease) {
+        releaseTrackRenderers(trackId)
+      }
     }
 
     private fun releaseTrackRenderers(trackId: String) {
@@ -95,24 +147,32 @@ class HybridVideoProcessor : HybridVideoProcessorSpec() {
       trackId: String,
       filter: VideoFilterType,
       intensity: Double,
-      frame: VideoFrame
-    ): VideoFrame {
+      frame: NitroVideoFrame
+    ): NitroVideoProcessResult {
+      if (filter == VideoFilterType.NONE) {
+        return NitroVideoProcessResult.PassThrough
+      }
+
       // Fast zero-CPU-copy OpenGL ES 2.0/3.0 GPU shader path for hardware camera TextureBuffers.
       val buffer = frame.buffer
       if (buffer is TextureBufferImpl) {
         val gpuFrame = try {
           val renderer = obtainGlRenderer(trackId, buffer.toI420Handler)
-          renderer.processTextureFrame(frame, buffer, filter, intensity)
+          renderer.processTextureFrame(frame.nativeFrame, buffer, filter, intensity)
         } catch (_: Throwable) {
           null
         }
         // If all 6 FBO slots are busy under backpressure, pass the original GPU frame through
         // unmodified rather than falling back to buffer.toI420() (glReadPixels + GC thrashing).
-        return gpuFrame ?: frame
+        return if (gpuFrame != null) {
+          NitroVideoProcessResult.Transformed(NitroVideoFrame(gpuFrame))
+        } else {
+          NitroVideoProcessResult.PassThrough
+        }
       }
 
       // Software path for genuine CPU I420 frames.
-      val srcI420 = buffer.toI420() ?: return frame
+      val srcI420 = frame.toI420() ?: return NitroVideoProcessResult.PassThrough
       val scratch = cpuScratch.get() ?: CpuScratchBuffers()
       try {
         val width = srcI420.width
@@ -241,7 +301,9 @@ class HybridVideoProcessor : HybridVideoProcessorSpec() {
           }
         }
 
-        return VideoFrame(dst, frame.rotation, frame.timestampNs)
+        return NitroVideoProcessResult.Transformed(
+          NitroVideoFrame(VideoFrame(dst, frame.rotation, frame.timestampNs))
+        )
       } finally {
         srcI420.release()
       }

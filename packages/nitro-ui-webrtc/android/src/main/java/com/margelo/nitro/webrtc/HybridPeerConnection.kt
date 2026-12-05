@@ -253,6 +253,16 @@ class HybridPeerConnection private constructor(
     return promise
   }
 
+  override fun setConfiguration(configuration: RTCConfiguration) {
+    if (isClosedOrDisposed()) {
+      throw IllegalStateException("PeerConnection is closed.")
+    }
+    val nativeConfig = WebRTCConverters.toNativeConfiguration(configuration)
+    if (!nativePeerConnection.setConfiguration(nativeConfig)) {
+      throw IllegalStateException("setConfiguration() rejected by Chromium PeerConnection.")
+    }
+  }
+
   override fun restartIce() {
     if (isClosedOrDisposed()) return
     WebRTCEngine.signalingExecutor.execute {
@@ -269,6 +279,7 @@ class HybridPeerConnection private constructor(
       return Promise.rejected(IllegalStateException("PeerConnection is closed."))
     }
     val promise = Promise<RTCStatsReport>()
+    val filterTrackId = track?.id
     WebRTCEngine.signalingExecutor.execute {
       if (isClosedOrDisposed()) {
         promise.reject(IllegalStateException("PeerConnection is closed."))
@@ -276,7 +287,7 @@ class HybridPeerConnection private constructor(
       }
       try {
         nativePeerConnection.getStats { report ->
-          promise.resolve(WebRTCConverters.toStatsReport(report))
+          promise.resolve(WebRTCConverters.toStatsReport(report, filterTrackId = filterTrackId))
         }
       } catch (error: Throwable) {
         promise.reject(error)
@@ -296,7 +307,7 @@ class HybridPeerConnection private constructor(
     }
     val sender = nativePeerConnection.addTrack(nativeTrack, streamIds?.toList() ?: emptyList())
       ?: throw RuntimeException("addTrack() returned null RtpSender.")
-    return HybridRtpSender(sender, nativePeerConnection)
+    return WebRTCConverters.wrapSender(sender, nativePeerConnection)
   }
 
   override fun removeTrack(sender: HybridRtpSenderSpec) {
@@ -339,22 +350,22 @@ class HybridPeerConnection private constructor(
       }
     ) ?: throw RuntimeException("addTransceiver() failed.")
 
-    return HybridRtpTransceiver(transceiver, nativePeerConnection)
+    return WebRTCConverters.wrapTransceiver(transceiver, nativePeerConnection)
   }
 
   override fun getSenders(): Array<HybridRtpSenderSpec> {
     if (nativeDisposed.get()) return emptyArray()
-    return nativePeerConnection.senders.map { HybridRtpSender(it, nativePeerConnection) }.toTypedArray()
+    return nativePeerConnection.senders.map { WebRTCConverters.wrapSender(it, nativePeerConnection) }.toTypedArray()
   }
 
   override fun getReceivers(): Array<HybridRtpReceiverSpec> {
     if (nativeDisposed.get()) return emptyArray()
-    return nativePeerConnection.receivers.map { HybridRtpReceiver(it, nativePeerConnection) }.toTypedArray()
+    return nativePeerConnection.receivers.map { WebRTCConverters.wrapReceiver(it, nativePeerConnection) }.toTypedArray()
   }
 
   override fun getTransceivers(): Array<HybridRtpTransceiverSpec> {
     if (nativeDisposed.get()) return emptyArray()
-    return nativePeerConnection.transceivers.map { HybridRtpTransceiver(it, nativePeerConnection) }.toTypedArray()
+    return nativePeerConnection.transceivers.map { WebRTCConverters.wrapTransceiver(it, nativePeerConnection) }.toTypedArray()
   }
 
   override fun createDataChannel(label: String, options: DataChannelInit?): HybridDataChannelSpec {
@@ -732,8 +743,8 @@ class HybridPeerConnection private constructor(
     } ?: emptyArray()
     val event = TrackEvent(
       track = WebRTCConverters.wrapTrack(nativeTrack),
-      receiver = HybridRtpReceiver(transceiver.receiver, nativePeerConnection),
-      transceiver = HybridRtpTransceiver(transceiver, nativePeerConnection),
+      receiver = WebRTCConverters.wrapReceiver(transceiver.receiver, nativePeerConnection),
+      transceiver = WebRTCConverters.wrapTransceiver(transceiver, nativePeerConnection),
       streamIds = streamIds
     )
     val directListeners: List<Callback<(TrackEvent) -> Unit>>?

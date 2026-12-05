@@ -91,6 +91,10 @@ abstract class HybridRtpTransceiverSpec: HybridObject() {
 
 
     // Static Methods
+    fun getSenderCapabilities(kind: MediaKind): Array<RtpCodecCapability>
+
+    fun getReceiverCapabilities(kind: MediaKind): Array<RtpCodecCapability>
+
     fun getCapabilities(kind: MediaKind): Array<RtpCodecCapability>
   }
 
@@ -101,6 +105,20 @@ abstract class HybridRtpTransceiverSpec: HybridObject() {
       get() = HybridRtpTransceiver
 
     // Static methods
+    @JvmStatic
+    @DoNotStrip
+    @Keep
+    private fun getSenderCapabilities_cxx(kind: MediaKind): Array<RtpCodecCapability> {
+      return HybridRtpTransceiver.getSenderCapabilities(kind)
+    }
+
+    @JvmStatic
+    @DoNotStrip
+    @Keep
+    private fun getReceiverCapabilities_cxx(kind: MediaKind): Array<RtpCodecCapability> {
+      return HybridRtpTransceiver.getReceiverCapabilities(kind)
+    }
+
     @JvmStatic
     @DoNotStrip
     @Keep

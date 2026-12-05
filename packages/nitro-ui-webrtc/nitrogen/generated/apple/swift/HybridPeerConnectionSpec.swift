@@ -26,6 +26,7 @@ public protocol HybridPeerConnectionSpec_protocol: HybridPeerConnectionSpec_base
   func setLocalDescription(description: SessionDescription?) throws -> any Promise<Void>
   func setRemoteDescription(description: SessionDescription) throws -> any Promise<Void>
   func addIceCandidate(candidate: IceCandidate) throws -> any Promise<Void>
+  func setConfiguration(configuration: RTCConfiguration) throws -> Void
   func restartIce() throws -> Void
   func getStats(track: (any HybridMediaStreamTrackSpec)?) throws -> any Promise<RTCStatsReport>
   func addTrack(track: (any HybridMediaStreamTrackSpec), streamIds: [String]?) throws -> (any HybridRtpSenderSpec)

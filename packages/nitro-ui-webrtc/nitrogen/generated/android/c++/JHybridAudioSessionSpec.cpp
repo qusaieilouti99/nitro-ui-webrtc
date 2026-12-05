@@ -16,6 +16,8 @@
 #include <NitroModules/JNIConverter+Primitives.hpp>
 #include <NitroModules/JSIConverter+JNIPrimitives.hpp>
 #include <NitroWebRTC/private/JAudioRouteKind.hpp>
+#include <NitroModules/JNIConverter+String.hpp>
+#include <NitroModules/JSIConverter+JString.hpp>
 #include <NitroWebRTC/private/JCallback_void_std__vector_AudioRoute_.hpp>
 #include <NitroModules/JNIConverter+Callback.hpp>
 
@@ -47,6 +49,12 @@ namespace margelo::nitro::webrtc {
     return __result;
   }
 
+  jni::local_ref<JTypedPromise<void>> JHybridAudioSessionSpec::selectRouteById(const jni::local_ref<jni::JString>& routeId) {
+    static const auto __method = JHybridAudioSessionSpec::JavaPart::javaClassStatic()->getStaticMethod<jni::local_ref<JTypedPromise<void>>(jni::alias_ref<jni::JString> /* routeId */)>("selectRouteById_cxx");
+    auto __result = __method(JHybridAudioSessionSpec::JavaPart::javaClassStatic(), routeId);
+    return __result;
+  }
+
   jni::local_ref<JListenerSubscription> JHybridAudioSessionSpec::addOnRouteChangeListener(const jni::local_ref<JCallback<margelo::nitro::webrtc::JCallback_void_std__vector_AudioRoute_::JavaPart>>& listener) {
     static const auto __method = JHybridAudioSessionSpec::JavaPart::javaClassStatic()->getStaticMethod<jni::local_ref<JListenerSubscription>(jni::alias_ref<JCallback<margelo::nitro::webrtc::JCallback_void_std__vector_AudioRoute_::JavaPart>> /* listener */)>("addOnRouteChangeListener_cxx");
     auto __result = __method(JHybridAudioSessionSpec::JavaPart::javaClassStatic(), listener);
@@ -59,6 +67,7 @@ namespace margelo::nitro::webrtc {
       clazz.registerStaticHybridMethod("setActive", &JHybridAudioSessionSpec::setActive);
       clazz.registerStaticHybridMethod("getAvailableRoutes", &JHybridAudioSessionSpec::getAvailableRoutes);
       clazz.registerStaticHybridMethod("selectRoute", &JHybridAudioSessionSpec::selectRoute);
+      clazz.registerStaticHybridMethod("selectRouteById", &JHybridAudioSessionSpec::selectRouteById);
       clazz.registerStaticHybridMethod("addOnRouteChangeListener", &JHybridAudioSessionSpec::addOnRouteChangeListener);
     });
     return hybridClass;

@@ -174,6 +174,16 @@ public final class HybridAudioSessionSpec_cxx {
     }
   }
 
+  public class func selectRouteById(routeId: String, __outResult: UnsafeMutableRawPointer) -> bridge.Result_void {
+    do {
+      let value = try HybridAudioSession.selectRouteById(routeId: routeId)
+      __outResult.initializeMemory(as: margelo.nitro.webrtc.swift_bridge.Promise_void.self, repeating: value.toCpp(), count: 1)
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
+
   public class func addOnRouteChangeListener(listener: UnsafeRawPointer, __onResult: UnsafeRawPointer) -> bridge.Result_void {
     do {
       let value = try HybridAudioSession.addOnRouteChangeListener(listener: listener.load(as: margelo.nitro.webrtc.swift_bridge.Callback_void___NitroWebRTC__SwiftContainer_swift__Array___NitroWebRTC__AudioRoute_.self))

@@ -48,6 +48,7 @@ export declare class PeerConnection extends HybridObject {
   setLocalDescription(description?: SessionDescription): Promise<void>
   setRemoteDescription(description: SessionDescription): Promise<void>
   addIceCandidate(candidate: IceCandidate): Promise<void>
+  setConfiguration(configuration: RTCConfiguration): void
   restartIce(): void
   getStats(track?: MediaStreamTrack): Promise<RTCStatsReport>
 

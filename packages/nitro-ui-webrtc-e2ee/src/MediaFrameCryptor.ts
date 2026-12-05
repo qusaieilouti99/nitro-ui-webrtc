@@ -18,14 +18,20 @@ export interface MediaCryptorAttachment {
   detach(): void
 }
 
-// Strong retention keyed by stable target ID (or unique attachment token) so ephemeral
-// HybridRtpSender / HybridRtpReceiver wrapper GCs never drop the native cryptor prematurely.
-const retainedSenderCryptors = new Map<string, FrameCryptor>()
-const retainedReceiverCryptors = new Map<string, FrameCryptor>()
+// Strong retention keyed by unique per-attachment Symbol tokens so two PeerConnections
+// sharing the same local track (and thus identical RtpSender.id) never collide or evict
+// each other's cryptor, while still keeping cryptors strongly retained across ephemeral
+// HybridRtpSender / HybridRtpReceiver wrapper GCs until detach().
+const retainedSenderCryptors = new Map<symbol, FrameCryptor>()
+const retainedReceiverCryptors = new Map<symbol, FrameCryptor>()
+// Tracks the active attachment token per live sender/receiver object so re-attaching on
+// the same object replaces cleanly without leaking or letting a stale handle clobber the
+// newer attachment on detach().
+const activeSenderTokens = new WeakMap<RtpSenderLike, symbol>()
+const activeReceiverTokens = new WeakMap<RtpReceiverLike, symbol>()
 // Brief 250ms grace retention on detach for v1 Chromium binaries without native retain/release.
 const detachingGraceRefs = new Set<object>()
 const DETACH_GRACE_PERIOD_MS = 250
-let nextAnonymousAttachmentId = 1
 
 function retainForGracePeriod(cryptor: FrameCryptor): void {
   const schedule = (
@@ -44,13 +50,6 @@ function retainForGracePeriod(cryptor: FrameCryptor): void {
   if (timer && typeof timer === 'object') {
     timer.unref?.()
   }
-}
-
-function makeRetentionKey(prefix: 'sender' | 'receiver', id?: string): string {
-  if (id && id.length > 0) {
-    return `${prefix}:${id}`
-  }
-  return `${prefix}:anon:${nextAnonymousAttachmentId++}`
 }
 
 /** @internal Exposed for unit tests to verify strong retention lifecycle. */
@@ -93,28 +92,38 @@ export function attachFrameCryptor(
     )
   }
 
-  const key = makeRetentionKey('sender', sender.id)
-  const previous = retainedSenderCryptors.get(key)
-  if (previous && previous !== cryptor) {
-    retainForGracePeriod(previous)
+  const handle = cryptor.getNativeEncryptorHandle()
+  sender.setNativeFrameEncryptor(handle)
+
+  const previousToken = activeSenderTokens.get(sender)
+  if (previousToken !== undefined) {
+    const previous = retainedSenderCryptors.get(previousToken)
+    retainedSenderCryptors.delete(previousToken)
+    if (previous && previous !== cryptor) {
+      retainForGracePeriod(previous)
+    }
   }
-  retainedSenderCryptors.set(key, cryptor)
-  sender.setNativeFrameEncryptor(cryptor.getNativeEncryptorHandle())
+
+  const token = Symbol('nitro-webrtc-sender-cryptor')
+  activeSenderTokens.set(sender, token)
+  retainedSenderCryptors.set(token, cryptor)
 
   let detached = false
   return {
     detach() {
       if (detached) return
       detached = true
-      try {
-        sender.setNativeFrameEncryptor(0n)
-      } catch {
-        // Safe to call detach() after PeerConnection.close() or sender disposal.
+      if (activeSenderTokens.get(sender) === token) {
+        activeSenderTokens.delete(sender)
+        try {
+          sender.setNativeFrameEncryptor(0n)
+        } catch {
+          // Safe to call detach() after PeerConnection.close() or sender disposal.
+        }
       }
-      if (retainedSenderCryptors.get(key) === cryptor) {
-        retainedSenderCryptors.delete(key)
+      if (retainedSenderCryptors.delete(token)) {
+        retainForGracePeriod(cryptor)
       }
-      retainForGracePeriod(cryptor)
     },
   }
 }
@@ -139,28 +148,38 @@ export function attachFrameDecryptor(
     )
   }
 
-  const key = makeRetentionKey('receiver', receiver.id)
-  const previous = retainedReceiverCryptors.get(key)
-  if (previous && previous !== cryptor) {
-    retainForGracePeriod(previous)
+  const handle = cryptor.getNativeDecryptorHandle()
+  receiver.setNativeFrameDecryptor(handle)
+
+  const previousToken = activeReceiverTokens.get(receiver)
+  if (previousToken !== undefined) {
+    const previous = retainedReceiverCryptors.get(previousToken)
+    retainedReceiverCryptors.delete(previousToken)
+    if (previous && previous !== cryptor) {
+      retainForGracePeriod(previous)
+    }
   }
-  retainedReceiverCryptors.set(key, cryptor)
-  receiver.setNativeFrameDecryptor(cryptor.getNativeDecryptorHandle())
+
+  const token = Symbol('nitro-webrtc-receiver-cryptor')
+  activeReceiverTokens.set(receiver, token)
+  retainedReceiverCryptors.set(token, cryptor)
 
   let detached = false
   return {
     detach() {
       if (detached) return
       detached = true
-      try {
-        receiver.setNativeFrameDecryptor(0n)
-      } catch {
-        // Safe to call detach() after PeerConnection.close() or receiver disposal.
+      if (activeReceiverTokens.get(receiver) === token) {
+        activeReceiverTokens.delete(receiver)
+        try {
+          receiver.setNativeFrameDecryptor(0n)
+        } catch {
+          // Safe to call detach() after PeerConnection.close() or receiver disposal.
+        }
       }
-      if (retainedReceiverCryptors.get(key) === cryptor) {
-        retainedReceiverCryptors.delete(key)
+      if (retainedReceiverCryptors.delete(token)) {
+        retainForGracePeriod(cryptor)
       }
-      retainForGracePeriod(cryptor)
     },
   }
 }

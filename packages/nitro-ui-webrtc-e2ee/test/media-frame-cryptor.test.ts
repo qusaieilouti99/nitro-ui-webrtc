@@ -83,36 +83,112 @@ describe('MediaFrameCryptor', () => {
     expect(_getRetainedMediaCryptorCount()).toEqual(before)
   })
 
-  it('retains cryptors strongly across ephemeral sender/receiver wrappers and survives detach after close', () => {
+  it('retains cryptors strongly per attachment, replaces cleanly on same sender, and survives detach after close', () => {
     const before = _getRetainedMediaCryptorCount()
     let closed = false
+    const calls: bigint[] = []
 
-    const makeEphemeralSender = (): RtpSenderLike => ({
+    const sender: RtpSenderLike = {
       id: 'ephemeral-sender-1',
       supportsNativeFrameEncryption: true,
       setNativeFrameEncryptor(ptr) {
+        calls.push(ptr)
         if (closed && ptr === 0n) {
           throw new Error('RtpSender has been disposed')
         }
       },
-    })
+    }
 
     const cryptor1 = createFakeCryptor(0x1111n)
     const cryptor2 = createFakeCryptor(0x2222n)
 
-    const h1 = attachFrameCryptor(makeEphemeralSender(), cryptor1)
+    const h1 = attachFrameCryptor(sender, cryptor1)
     expect(_getRetainedMediaCryptorCount().senders).toBe(before.senders + 1)
 
-    // Re-attaching a new cryptor on a fresh wrapper with the same sender id replaces without leaking.
-    const h2 = attachFrameCryptor(makeEphemeralSender(), cryptor2)
+    // Re-attaching a new cryptor on the same sender replaces without leaking.
+    const h2 = attachFrameCryptor(sender, cryptor2)
     expect(_getRetainedMediaCryptorCount().senders).toBe(before.senders + 1)
 
-    // Detaching stale handle must not evict the newer cryptor, and detaching after close must not throw.
-    closed = true
+    // Detaching stale handle must neither clobber the active encryptor nor evict the newer cryptor.
     expect(() => h1.detach()).not.toThrow()
+    expect(calls).toEqual([0x1111n, 0x2222n])
     expect(_getRetainedMediaCryptorCount().senders).toBe(before.senders + 1)
+
+    // Detaching after close must not throw and still releases retention.
+    closed = true
     expect(() => h2.detach()).not.toThrow()
+    expect(calls).toEqual([0x1111n, 0x2222n, 0n])
     expect(_getRetainedMediaCryptorCount().senders).toBe(before.senders)
+  })
+
+  it('does not collide when two PeerConnections share a track with identical sender/receiver IDs', () => {
+    const before = _getRetainedMediaCryptorCount()
+    const pc1SenderCalls: bigint[] = []
+    const pc2SenderCalls: bigint[] = []
+    const pc1ReceiverCalls: bigint[] = []
+    const pc2ReceiverCalls: bigint[] = []
+
+    const pc1Sender: RtpSenderLike = {
+      id: 'shared-camera-track-1',
+      supportsNativeFrameEncryption: true,
+      setNativeFrameEncryptor(ptr) {
+        pc1SenderCalls.push(ptr)
+      },
+    }
+    const pc2Sender: RtpSenderLike = {
+      id: 'shared-camera-track-1',
+      supportsNativeFrameEncryption: true,
+      setNativeFrameEncryptor(ptr) {
+        pc2SenderCalls.push(ptr)
+      },
+    }
+
+    const pc1Receiver: RtpReceiverLike = {
+      id: 'shared-remote-track-1',
+      supportsNativeFrameDecryption: true,
+      setNativeFrameDecryptor(ptr) {
+        pc1ReceiverCalls.push(ptr)
+      },
+    }
+    const pc2Receiver: RtpReceiverLike = {
+      id: 'shared-remote-track-1',
+      supportsNativeFrameDecryption: true,
+      setNativeFrameDecryptor(ptr) {
+        pc2ReceiverCalls.push(ptr)
+      },
+    }
+
+    const cryptorA = createFakeCryptor(0xa001n)
+    const cryptorB = createFakeCryptor(0xb002n)
+
+    const s1 = attachFrameCryptor(pc1Sender, cryptorA)
+    const s2 = attachFrameCryptor(pc2Sender, cryptorB)
+    const r1 = attachFrameDecryptor(pc1Receiver, cryptorA)
+    const r2 = attachFrameDecryptor(pc2Receiver, cryptorB)
+
+    // Both PeerConnections retain their cryptors independently despite identical IDs.
+    expect(_getRetainedMediaCryptorCount()).toEqual({
+      senders: before.senders + 2,
+      receivers: before.receivers + 2,
+    })
+
+    // Detaching pc1 leaves pc2's cryptors strongly retained and untouched.
+    s1.detach()
+    r1.detach()
+    expect(pc1SenderCalls).toEqual([0xa001n, 0n])
+    expect(pc2SenderCalls).toEqual([0xb002n])
+    expect(pc1ReceiverCalls).toEqual([0xa001n, 0n])
+    expect(pc2ReceiverCalls).toEqual([0xb002n])
+    expect(_getRetainedMediaCryptorCount()).toEqual({
+      senders: before.senders + 1,
+      receivers: before.receivers + 1,
+    })
+
+    s2.detach()
+    r2.detach()
+    expect(pc2SenderCalls).toEqual([0xb002n, 0n])
+    expect(pc2ReceiverCalls).toEqual([0xb002n, 0n])
+    expect(_getRetainedMediaCryptorCount()).toEqual(before)
   })
 
   it('forwards opaque native bridge handle tokens and detaches cleanly with 0n', () => {

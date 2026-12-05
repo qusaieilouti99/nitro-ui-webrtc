@@ -104,6 +104,18 @@ namespace NitroWebRTC { class OfferOptions; }
 namespace NitroWebRTC { class AnswerOptions; }
 // Forward declaration of `IceCandidate` to properly resolve imports.
 namespace NitroWebRTC { class IceCandidate; }
+// Forward declaration of `IceServer` to properly resolve imports.
+namespace NitroWebRTC { class IceServer; }
+// Forward declaration of `IceTransportPolicy` to properly resolve imports.
+namespace NitroWebRTC { class IceTransportPolicy; }
+// Forward declaration of `BundlePolicy` to properly resolve imports.
+namespace NitroWebRTC { class BundlePolicy; }
+// Forward declaration of `RtcpMuxPolicy` to properly resolve imports.
+namespace NitroWebRTC { class RtcpMuxPolicy; }
+// Forward declaration of `ContinualGatheringPolicy` to properly resolve imports.
+namespace NitroWebRTC { class ContinualGatheringPolicy; }
+// Forward declaration of `RTCConfiguration` to properly resolve imports.
+namespace NitroWebRTC { class RTCConfiguration; }
 // Forward declaration of `Variant__any_HybridMediaStreamTrackSpec__MediaKind_cxx` to properly resolve imports.
 namespace NitroWebRTC { class Variant__any_HybridMediaStreamTrackSpec__MediaKind_cxx; }
 // Forward declaration of `TransceiverDirection` to properly resolve imports.
@@ -118,18 +130,6 @@ namespace NitroWebRTC { class DataChannelInit; }
 namespace NitroWebRTC { class SwiftContainer_swift__Optional___NitroWebRTC__IceCandidate_; }
 // Forward declaration of `TrackEvent` to properly resolve imports.
 namespace NitroWebRTC { class TrackEvent; }
-// Forward declaration of `IceServer` to properly resolve imports.
-namespace NitroWebRTC { class IceServer; }
-// Forward declaration of `IceTransportPolicy` to properly resolve imports.
-namespace NitroWebRTC { class IceTransportPolicy; }
-// Forward declaration of `BundlePolicy` to properly resolve imports.
-namespace NitroWebRTC { class BundlePolicy; }
-// Forward declaration of `RtcpMuxPolicy` to properly resolve imports.
-namespace NitroWebRTC { class RtcpMuxPolicy; }
-// Forward declaration of `ContinualGatheringPolicy` to properly resolve imports.
-namespace NitroWebRTC { class ContinualGatheringPolicy; }
-// Forward declaration of `RTCConfiguration` to properly resolve imports.
-namespace NitroWebRTC { class RTCConfiguration; }
 // Forward declaration of `DegradationPreference` to properly resolve imports.
 namespace NitroWebRTC { class DegradationPreference; }
 // Forward declaration of `RtpSendParameters` to properly resolve imports.

@@ -20,6 +20,7 @@ class HybridAudioTrack(
 ) : HybridAudioTrackSpec() {
   private val cachedId: String = nativeAudioTrack.id()
   @Volatile private var _enabled: Boolean = nativeAudioTrack.enabled()
+  @Volatile private var _muted: Boolean = false
   @Volatile private var _readyState: TrackReadyState =
     WebRTCConverters.toTrackReadyState(nativeAudioTrack.state())
 
@@ -57,7 +58,7 @@ class HybridAudioTrack(
     get() = if (isLocal) "Local Microphone" else "Remote Audio"
 
   override val muted: Boolean
-    get() = !_enabled
+    get() = _muted
 
   override val readyState: TrackReadyState
     get() = _readyState
@@ -65,16 +66,24 @@ class HybridAudioTrack(
   override var enabled: Boolean
     get() = _enabled
     set(value) {
-      val previous = _enabled
       _enabled = value
       try {
         nativeAudioTrack.setEnabled(value)
       } catch (_: Throwable) {
       }
-      if (previous != value) {
-        emitMuteChange(!value)
-      }
     }
+
+  /** Updates source-driven muted state independently of [enabled] and notifies listeners. */
+  internal fun setSourceMuted(muted: Boolean) {
+    val changed: Boolean
+    synchronized(lock) {
+      changed = (_muted != muted)
+      _muted = muted
+    }
+    if (changed) {
+      emitMuteChange(muted)
+    }
+  }
 
   override var volume: Double
     get() = synchronized(lock) { _volume }

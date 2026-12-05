@@ -3,15 +3,22 @@ internal import CoreImage
 internal import CoreVideo
 internal import Foundation
 internal import Metal
-internal import WebRTC
+internal import NitroWebRTCSPI
 public import NitroModules
 
 public final class HybridVideoProcessor: HybridVideoProcessorSpec {
-  private static let lock = NSLock()
+  private static let builtinProcessorId = "com.nitroui.processors.builtin"
+  private static let maxPoolBufferCount = 16
+  private static let maxPoolEntries = 4
+
+  private static let configLock = NSLock()
+  private static let stateLock = NSLock()
   private static var activeFilters: [String: VideoFilterType] = [:]
+  private static var activeProcessors: [String: BuiltinVideoFilterProcessor] = [:]
+  private static var trackPools: [String: TrackPixelBufferPoolCache] = [:]
 
   private static let ciContext: CIContext = {
-    if let device = MTLCreateSystemDefaultDevice() {
+    if let device = NitroWebRTCSPI.shared.sharedMetalDevice {
       return CIContext(
         mtlDevice: device,
         options: [
@@ -23,11 +30,117 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
     return CIContext(options: [.cacheIntermediates: false])
   }()
 
-  private static let maxPoolBufferCount = 16
-  private static let maxPoolEntries = 4
-  private static let poolLock = NSLock()
-  private static var pixelBufferPools: [String: CVPixelBufferPool] = [:]
-  private static var pixelBufferPoolOrder: [String] = []
+  private final class TrackPixelBufferPoolCache {
+    private let lock = NSLock()
+    private var pools: [String: CVPixelBufferPool] = [:]
+    private var poolOrder: [String] = []
+
+    func dequeue(width: Int, height: Int, pixelFormat: OSType) -> CVPixelBuffer? {
+      let key = "\(width)x\(height)_\(pixelFormat)"
+      var evictedPools: [CVPixelBufferPool] = []
+
+      lock.lock()
+      var pool = pools[key]
+      if pool != nil {
+        if poolOrder.last != key {
+          if let idx = poolOrder.firstIndex(of: key) {
+            poolOrder.remove(at: idx)
+          }
+          poolOrder.append(key)
+        }
+      } else {
+        let poolAttrs: [CFString: Any] = [
+          kCVPixelBufferPoolMinimumBufferCountKey: 4,
+        ]
+        let bufferAttrs: [CFString: Any] = [
+          kCVPixelBufferPixelFormatTypeKey: pixelFormat,
+          kCVPixelBufferWidthKey: width,
+          kCVPixelBufferHeightKey: height,
+          kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
+          kCVPixelBufferMetalCompatibilityKey: true,
+        ]
+        var createdPool: CVPixelBufferPool?
+        let status = CVPixelBufferPoolCreate(
+          kCFAllocatorDefault,
+          poolAttrs as CFDictionary,
+          bufferAttrs as CFDictionary,
+          &createdPool
+        )
+        if status == kCVReturnSuccess, let createdPool {
+          while pools.count >= HybridVideoProcessor.maxPoolEntries, !poolOrder.isEmpty {
+            let oldestKey = poolOrder.removeFirst()
+            if let evicted = pools.removeValue(forKey: oldestKey) {
+              evictedPools.append(evicted)
+            }
+          }
+          pools[key] = createdPool
+          poolOrder.append(key)
+          pool = createdPool
+        }
+      }
+      lock.unlock()
+
+      for evicted in evictedPools {
+        CVPixelBufferPoolFlush(evicted, .excessBuffers)
+      }
+
+      guard let pool else { return nil }
+      let auxAttrs: [CFString: Any] = [
+        kCVPixelBufferPoolAllocationThresholdKey: HybridVideoProcessor.maxPoolBufferCount,
+      ]
+      var pixelBuffer: CVPixelBuffer?
+      var status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+        kCFAllocatorDefault,
+        pool,
+        auxAttrs as CFDictionary,
+        &pixelBuffer
+      )
+      if status != kCVReturnSuccess {
+        // Under transient encoder+compositor backpressure, fall back to standard pool dequeue
+        // rather than silently dropping the active GPU filter.
+        status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer)
+      }
+      guard status == kCVReturnSuccess else { return nil }
+      return pixelBuffer
+    }
+
+    func flushAndClear() {
+      lock.lock()
+      let poolsToFlush = Array(pools.values)
+      pools.removeAll()
+      poolOrder.removeAll()
+      lock.unlock()
+
+      for pool in poolsToFlush {
+        CVPixelBufferPoolFlush(pool, .excessBuffers)
+      }
+    }
+  }
+
+  private final class BuiltinVideoFilterProcessor: NitroVideoFrameProcessor {
+    private let filter: VideoFilterType
+    private let intensity: Double
+    private let poolCache: TrackPixelBufferPoolCache
+
+    init(filter: VideoFilterType, intensity: Double, poolCache: TrackPixelBufferPoolCache) {
+      self.filter = filter
+      self.intensity = intensity
+      self.poolCache = poolCache
+    }
+
+    func process(frame: NitroVideoFrame) -> NitroVideoProcessResult {
+      return HybridVideoProcessor.applyFilter(
+        filter,
+        intensity: intensity,
+        poolCache: poolCache,
+        to: frame
+      )
+    }
+
+    func onDetach(trackId: String) {
+      HybridVideoProcessor.handleDetach(trackId: trackId, processor: self)
+    }
+  }
 
   public static func setFilter(
     trackId: String,
@@ -39,80 +152,86 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
       return
     }
 
-    lock.lock()
-    activeFilters[trackId] = filter
-    lock.unlock()
-
     let clampedIntensity = max(0.0, min(1.0, intensity ?? 0.85))
-    let block: @convention(block) (RTCVideoFrame) -> RTCVideoFrame = { frame in
-      return applyFilter(filter, intensity: clampedIntensity, to: frame)
-    }
-    registerProcessorBlock(trackId: trackId, block: block)
+    configLock.lock()
+    defer { configLock.unlock() }
+
+    let processor: BuiltinVideoFilterProcessor
+    stateLock.lock()
+    let poolCache = trackPools[trackId] ?? TrackPixelBufferPoolCache()
+    trackPools[trackId] = poolCache
+    processor = BuiltinVideoFilterProcessor(
+      filter: filter,
+      intensity: clampedIntensity,
+      poolCache: poolCache
+    )
+    activeFilters[trackId] = filter
+    activeProcessors[trackId] = processor
+    stateLock.unlock()
+
+    _ = NitroWebRTCSPI.shared.addVideoProcessor(
+      trackId: trackId,
+      id: builtinProcessorId,
+      stage: .effects,
+      processor: processor
+    )
   }
 
   public static func clearFilter(trackId: String) throws {
-    lock.lock()
-    activeFilters.removeValue(forKey: trackId)
-    let allCleared = activeFilters.isEmpty
-    lock.unlock()
+    configLock.lock()
+    defer { configLock.unlock() }
 
-    registerProcessorBlock(trackId: trackId, block: nil)
-    flushPools(removeAll: allCleared)
+    NitroWebRTCSPI.shared.removeVideoProcessor(
+      trackId: trackId,
+      id: builtinProcessorId
+    )
+
+    let leftoverPool: TrackPixelBufferPoolCache?
+    stateLock.lock()
+    activeProcessors.removeValue(forKey: trackId)
+    activeFilters.removeValue(forKey: trackId)
+    leftoverPool = trackPools.removeValue(forKey: trackId)
+    stateLock.unlock()
+
+    leftoverPool?.flushAndClear()
   }
 
   public static func getActiveFilter(trackId: String) throws -> VideoFilterType {
-    lock.lock()
-    defer { lock.unlock() }
+    stateLock.lock()
+    defer { stateLock.unlock() }
     return activeFilters[trackId] ?? .none
   }
 
-  private static func flushPools(removeAll: Bool) {
-    poolLock.lock()
-    let poolsToFlush = Array(pixelBufferPools.values)
-    if removeAll {
-      pixelBufferPools.removeAll()
-      pixelBufferPoolOrder.removeAll()
+  private static func handleDetach(trackId: String, processor: BuiltinVideoFilterProcessor) {
+    let evictedPool: TrackPixelBufferPoolCache?
+    stateLock.lock()
+    if activeProcessors[trackId] === processor {
+      activeProcessors.removeValue(forKey: trackId)
+      activeFilters.removeValue(forKey: trackId)
+      evictedPool = trackPools.removeValue(forKey: trackId)
+    } else {
+      evictedPool = nil
     }
-    poolLock.unlock()
+    stateLock.unlock()
 
-    for pool in poolsToFlush {
-      CVPixelBufferPoolFlush(pool, .excessBuffers)
-    }
-  }
-
-  private static func registerProcessorBlock(
-    trackId: String,
-    block: (@convention(block) (RTCVideoFrame) -> RTCVideoFrame)?
-  ) {
-    guard let registryClass = NSClassFromString("NitroWebRTCTrackRegistry") as? NSObject.Type else {
-      NSLog("[NitroWebRTCProcessors] NitroWebRTCTrackRegistry class not found")
-      return
-    }
-    let selector = NSSelectorFromString("setFrameProcessorForTrackId:block:")
-    guard registryClass.responds(to: selector) else {
-      NSLog("[NitroWebRTCProcessors] setFrameProcessorForTrackId:block: selector not found")
-      return
-    }
-    // Bridge via `as AnyObject` (not unsafeBitCast) so Swift copies capturing stack blocks to the heap under -O.
-    let blockObj: AnyObject? = block.map { $0 as AnyObject }
-    _ = registryClass.perform(selector, with: trackId, with: blockObj)
+    evictedPool?.flushAndClear()
   }
 
   private static func applyFilter(
     _ filter: VideoFilterType,
     intensity: Double,
-    to frame: RTCVideoFrame
-  ) -> RTCVideoFrame {
+    poolCache: TrackPixelBufferPoolCache,
+    to frame: NitroVideoFrame
+  ) -> NitroVideoProcessResult {
     if filter == .none {
-      return frame
+      return .passThrough
     }
-    guard let cvBuffer = frame.buffer as? RTCCVPixelBuffer else {
-      return frame
+    guard let sourcePixelBuffer = frame.pixelBuffer else {
+      return .passThrough
     }
-    let sourcePixelBuffer = cvBuffer.pixelBuffer
     let width = CVPixelBufferGetWidth(sourcePixelBuffer)
     let height = CVPixelBufferGetHeight(sourcePixelBuffer)
-    guard width > 0, height > 0 else { return frame }
+    guard width > 0, height > 0 else { return .passThrough }
 
     let inputImage = CIImage(cvPixelBuffer: sourcePixelBuffer)
     let extent = inputImage.extent
@@ -121,7 +240,7 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
     // Use immutable, thread-safe functional CoreImage graphs (no shared mutable CIFilter state).
     switch filter {
     case .none:
-      outputImage = inputImage
+      return .passThrough
 
     case .blur:
       let radius = max(2.0, intensity * 18.0)
@@ -161,31 +280,29 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
 
     let sourceFormat = CVPixelBufferGetPixelFormatType(sourcePixelBuffer)
     let outputFormat = matchedNV12PixelFormat(for: sourceFormat)
-    guard let destBuffer = dequeueNV12PixelBuffer(
+    guard let destBuffer = poolCache.dequeue(
       width: width,
       height: height,
       pixelFormat: outputFormat
     ) else {
-      return frame
+      return .passThrough
     }
 
     CVBufferRemoveAllAttachments(destBuffer)
     CVBufferPropagateAttachments(sourcePixelBuffer, destBuffer)
     ciContext.render(outputImage, to: destBuffer)
-    let rtcDest = RTCCVPixelBuffer(
+    let transformed = NitroVideoFrame(
       pixelBuffer: destBuffer,
-      adaptedWidth: cvBuffer.width,
-      adaptedHeight: cvBuffer.height,
-      cropWidth: cvBuffer.cropWidth,
-      cropHeight: cvBuffer.cropHeight,
-      cropX: cvBuffer.cropX,
-      cropY: cvBuffer.cropY
-    )
-    return RTCVideoFrame(
-      buffer: rtcDest,
       rotation: frame.rotation,
-      timeStampNs: frame.timeStampNs
+      timestampNs: frame.timestampNs,
+      adaptedWidth: frame.adaptedWidth,
+      adaptedHeight: frame.adaptedHeight,
+      cropWidth: frame.cropWidth,
+      cropHeight: frame.cropHeight,
+      cropX: frame.cropX,
+      cropY: frame.cropY
     )
+    return .transformed(transformed)
   }
 
   private static func matchedNV12PixelFormat(for sourceFormat: OSType) -> OSType {
@@ -199,78 +316,5 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
     default:
       return kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
     }
-  }
-
-  private static func dequeueNV12PixelBuffer(
-    width: Int,
-    height: Int,
-    pixelFormat: OSType
-  ) -> CVPixelBuffer? {
-    let key = "\(width)x\(height)_\(pixelFormat)"
-    var evictedPools: [CVPixelBufferPool] = []
-
-    poolLock.lock()
-    var pool = pixelBufferPools[key]
-    if pool != nil {
-      if pixelBufferPoolOrder.last != key {
-        if let idx = pixelBufferPoolOrder.firstIndex(of: key) {
-          pixelBufferPoolOrder.remove(at: idx)
-        }
-        pixelBufferPoolOrder.append(key)
-      }
-    } else {
-      let poolAttrs: [CFString: Any] = [
-        kCVPixelBufferPoolMinimumBufferCountKey: 4,
-      ]
-      let bufferAttrs: [CFString: Any] = [
-        kCVPixelBufferPixelFormatTypeKey: pixelFormat,
-        kCVPixelBufferWidthKey: width,
-        kCVPixelBufferHeightKey: height,
-        kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
-        kCVPixelBufferMetalCompatibilityKey: true,
-      ]
-      var createdPool: CVPixelBufferPool?
-      let status = CVPixelBufferPoolCreate(
-        kCFAllocatorDefault,
-        poolAttrs as CFDictionary,
-        bufferAttrs as CFDictionary,
-        &createdPool
-      )
-      if status == kCVReturnSuccess, let createdPool {
-        while pixelBufferPools.count >= maxPoolEntries, !pixelBufferPoolOrder.isEmpty {
-          let oldestKey = pixelBufferPoolOrder.removeFirst()
-          if let evicted = pixelBufferPools.removeValue(forKey: oldestKey) {
-            evictedPools.append(evicted)
-          }
-        }
-        pixelBufferPools[key] = createdPool
-        pixelBufferPoolOrder.append(key)
-        pool = createdPool
-      }
-    }
-    poolLock.unlock()
-
-    for evicted in evictedPools {
-      CVPixelBufferPoolFlush(evicted, .excessBuffers)
-    }
-
-    guard let pool else { return nil }
-    let auxAttrs: [CFString: Any] = [
-      kCVPixelBufferPoolAllocationThresholdKey: maxPoolBufferCount,
-    ]
-    var pixelBuffer: CVPixelBuffer?
-    var status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
-      kCFAllocatorDefault,
-      pool,
-      auxAttrs as CFDictionary,
-      &pixelBuffer
-    )
-    if status != kCVReturnSuccess {
-      // Under transient encoder+compositor backpressure, fall back to standard pool dequeue
-      // rather than silently dropping the active GPU filter.
-      status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer)
-    }
-    guard status == kCVReturnSuccess else { return nil }
-    return pixelBuffer
   }
 }

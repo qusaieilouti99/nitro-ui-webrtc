@@ -38,18 +38,20 @@ final class HybridRtpTransceiver: HybridRtpTransceiverSpec {
   }
 
   var sender: any HybridRtpSenderSpec {
-    return try! HybridRtpSender(nativeSender: nativeTransceiver.sender, peerConnection: peerConnection)
+    return try! WebRTCConverters.wrapSender(nativeTransceiver.sender, peerConnection: peerConnection)
   }
 
   var receiver: any HybridRtpReceiverSpec {
-    return try! HybridRtpReceiver(nativeReceiver: nativeTransceiver.receiver, peerConnection: peerConnection)
+    return try! WebRTCConverters.wrapReceiver(nativeTransceiver.receiver, peerConnection: peerConnection)
   }
 
   func setCodecPreferences(codecs: [RtpCodecCapability]) throws {
     let kindString = nativeTransceiver.mediaType == .audio
       ? kRTCMediaStreamTrackKindAudio
       : kRTCMediaStreamTrackKindVideo
-    let available = WebRTCEngine.shared.factory.rtpSenderCapabilities(forKind: kindString).codecs
+    let senderCaps = WebRTCEngine.shared.factory.rtpSenderCapabilities(forKind: kindString).codecs
+    let receiverCaps = WebRTCEngine.shared.factory.rtpReceiverCapabilities(forKind: kindString).codecs
+    let available = senderCaps + receiverCaps
 
     var matched: [RTCRtpCodecCapability] = []
     for requested in codecs {
@@ -74,11 +76,27 @@ final class HybridRtpTransceiver: HybridRtpTransceiverSpec {
     try nativeTransceiver.setCodecPreferences(matched)
   }
 
-  static func getCapabilities(kind: MediaKind) throws -> [RtpCodecCapability] {
+  static func getSenderCapabilities(kind: MediaKind) throws -> [RtpCodecCapability] {
     let kindString = kind == .audio
       ? kRTCMediaStreamTrackKindAudio
       : kRTCMediaStreamTrackKindVideo
     let caps = WebRTCEngine.shared.factory.rtpSenderCapabilities(forKind: kindString).codecs
+    return Self.mapCapabilities(caps)
+  }
+
+  static func getReceiverCapabilities(kind: MediaKind) throws -> [RtpCodecCapability] {
+    let kindString = kind == .audio
+      ? kRTCMediaStreamTrackKindAudio
+      : kRTCMediaStreamTrackKindVideo
+    let caps = WebRTCEngine.shared.factory.rtpReceiverCapabilities(forKind: kindString).codecs
+    return Self.mapCapabilities(caps)
+  }
+
+  static func getCapabilities(kind: MediaKind) throws -> [RtpCodecCapability] {
+    return try getSenderCapabilities(kind: kind)
+  }
+
+  private static func mapCapabilities(_ caps: [RTCRtpCodecCapability]) -> [RtpCodecCapability] {
     return caps.map { cap in
       let fmtp = Self.formatFmtp(cap.parameters)
       return RtpCodecCapability(

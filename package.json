@@ -25,7 +25,7 @@
     "specs": "bun run --filter './packages/*' --if-present specs",
     "typecheck": "bun run --filter './packages/*' --filter './apps/*' --if-present typecheck && bun run typecheck:tests",
     "typecheck:tests": "tsc -p tsconfig.test.json --noEmit",
-    "test": "bun test packages/nitro-ui-webrtc/test packages/nitro-ui-webrtc-e2ee/test apps/example/test",
+    "test": "bun test packages/nitro-ui-webrtc/test packages/nitro-ui-webrtc-web-compat/test packages/nitro-ui-webrtc-e2ee/test && bun test apps/example/test",
     "prepare:example": "bun run --cwd apps/example prepare",
     "example:start": "bun run --cwd apps/example start",
     "example:signaling": "bun apps/example/signaling-server.ts",

@@ -7,12 +7,28 @@ import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 
 class HybridRtpSender(
-  internal val nativeSender: NativeRtpSender,
+  nativeSender: NativeRtpSender,
   peerConnection: NativePeerConnection?,
 ) : HybridRtpSenderSpec() {
-  private val peerConnectionRef: WeakReference<NativePeerConnection>? =
+  @Volatile
+  internal var nativeSender: NativeRtpSender = nativeSender
+    private set
+
+  @Volatile
+  private var peerConnectionRef: WeakReference<NativePeerConnection>? =
     peerConnection?.let { WeakReference(it) }
+
   private val cachedId: String = nativeSender.id()
+
+  internal fun updateNativeSender(
+    freshSender: NativeRtpSender,
+    peerConnection: NativePeerConnection?,
+  ) {
+    nativeSender = freshSender
+    if (peerConnection != null) {
+      peerConnectionRef = WeakReference(peerConnection)
+    }
+  }
 
   override val id: String
     get() = cachedId
@@ -55,31 +71,42 @@ class HybridRtpSender(
     val pc = peerConnectionRef?.get()
       ?: return Promise.rejected(IllegalStateException("PeerConnection is no longer active."))
     val promise = Promise<RTCStatsReport>()
-    pc.getStats { report ->
-      promise.resolve(WebRTCConverters.toStatsReport(report))
+    WebRTCEngine.signalingExecutor.execute {
+      try {
+        val currentSender = nativeSender
+        pc.getStats(currentSender) { report ->
+          promise.resolve(WebRTCConverters.toStatsReport(report))
+        }
+      } catch (error: Throwable) {
+        promise.reject(error)
+      }
     }
     return promise
   }
 
   override fun setNativeFrameEncryptor(nativePointer: Long) {
     val method = bridgeMethod
+    val currentSender = nativeSender
     if (nativePointer == 0L) {
       if (method != null) {
-        method.invoke(nativeSender, 0L)
+        method.invoke(currentSender, 0L)
       } else {
-        nativeSender.setFrameEncryptor(null)
+        currentSender.setFrameEncryptor(null)
       }
       return
     }
-    val verifiedPtr = WebRTCEngine.resolveCryptorBridge(nativePointer)
-      ?: throw IllegalArgumentException(
-        "Invalid or unregistered FrameCryptor handle. Obtain a handle from FrameCryptor or register your custom native bridge via nitro_webrtc_register_frame_cryptor_bridge()."
-      )
-    if (method != null) {
-      method.invoke(nativeSender, verifiedPtr)
-    } else {
+    if (method == null) {
       throw UnsupportedOperationException(
         "Native RTP frame encryption/decryption requires the nitro-ui-webrtc Chromium build with NitroFrameCryptorBridge hooks."
+      )
+    }
+    val attached = WebRTCEngine.withRetainedCryptorBridge(nativePointer) { verifiedPtr ->
+      method.invoke(currentSender, verifiedPtr)
+      true
+    }
+    if (attached != true) {
+      throw IllegalArgumentException(
+        "Invalid or unregistered FrameCryptor handle. Obtain a handle from FrameCryptor or register your custom native bridge via nitro_webrtc_register_frame_cryptor_bridge()."
       )
     }
   }

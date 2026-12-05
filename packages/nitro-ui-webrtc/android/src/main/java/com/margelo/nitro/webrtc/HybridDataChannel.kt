@@ -19,7 +19,7 @@ class HybridDataChannel(
   private var isClosed = false
   private val nativeDisposed = AtomicBoolean(false)
 
-  private val cachedId: Double = nativeChannel.id().toDouble()
+  @Volatile private var lastKnownId: Int = nativeChannel.id()
   private val cachedLabel: String = nativeChannel.label()
   private val cachedSubprotocol: String = subprotocol
   private val cachedOrdered: Boolean = ordered
@@ -57,7 +57,20 @@ class HybridDataChannel(
     get() = 1024L + _pendingBytes.get()
 
   override val id: Double
-    get() = cachedId
+    get() {
+      if (isClosed || nativeDisposed.get()) {
+        return lastKnownId.toDouble()
+      }
+      return try {
+        val current = nativeChannel.id()
+        if (current >= 0) {
+          lastKnownId = current
+        }
+        current.toDouble()
+      } catch (_: Throwable) {
+        lastKnownId.toDouble()
+      }
+    }
 
   override val label: String
     get() = cachedLabel
@@ -186,6 +199,15 @@ class HybridDataChannel(
   }
 
   override fun close() {
+    if (!nativeDisposed.get()) {
+      try {
+        val currentId = nativeChannel.id()
+        if (currentId >= 0) {
+          lastKnownId = currentId
+        }
+      } catch (_: Throwable) {
+      }
+    }
     val shouldDecrement: Boolean
     synchronized(lock) {
       shouldDecrement = !isClosed
@@ -254,6 +276,10 @@ class HybridDataChannel(
   internal fun handleStateChange() {
     if (nativeDisposed.get()) return
     val mapped = try {
+      val currentId = nativeChannel.id()
+      if (currentId >= 0) {
+        lastKnownId = currentId
+      }
       WebRTCConverters.toDataChannelState(nativeChannel.state())
     } catch (_: Throwable) {
       return

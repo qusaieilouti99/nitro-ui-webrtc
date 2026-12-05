@@ -19,12 +19,14 @@ let package = Package(
   products: [.library(name: name, targets: [name])],
   dependencies: [
     .package(path: "../nitro-core"),
+    .package(path: "../app-nitrowebrtc"),
   ],
   targets: [
     .target(
       name: name,
       dependencies: [
         .product(name: "NitroModules", package: "nitro-core"),
+        .product(name: "NitroWebRTCSPI", package: "app-nitrowebrtc"),
       ],
       path: ".",
       exclude: excludes(keeping: sources) + ["\(publicHeaders)/module.modulemap"],

@@ -28,6 +28,8 @@ public protocol HybridRtpTransceiverSpec_protocol: HybridRtpTransceiverSpec_base
 
 
   // Static Methods
+  static func getSenderCapabilities(kind: MediaKind) throws -> [RtpCodecCapability]
+  static func getReceiverCapabilities(kind: MediaKind) throws -> [RtpCodecCapability]
   static func getCapabilities(kind: MediaKind) throws -> [RtpCodecCapability]
 }
 

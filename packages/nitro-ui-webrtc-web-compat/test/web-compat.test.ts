@@ -1,29 +1,26 @@
-import { describe, expect, test } from 'bun:test'
-import type { DataChannel as NativeDataChannel } from '../src/specs/DataChannel.nitro'
-import type { MediaStreamTrack as NativeMediaStreamTrack } from '../src/specs/MediaStreamTrack.nitro'
-import type { PeerConnection as NativePeerConnection } from '../src/specs/PeerConnection.nitro'
-import type { RtpReceiver as NativeRtpReceiver } from '../src/specs/RtpReceiver.nitro'
-import type { RtpSender as NativeRtpSender } from '../src/specs/RtpSender.nitro'
-import type { RtpTransceiver as NativeRtpTransceiver } from '../src/specs/RtpTransceiver.nitro'
-import type { VideoTrack as NativeVideoTrack } from '../src/specs/VideoTrack.nitro'
-import type { DataChannelState } from '../src/specs/types/DataChannelTypes'
+import { describe, expect, mock, test } from 'bun:test'
 import type {
-  MediaKind,
-  UserMediaConstraints,
-  VideoConstraints,
-  VideoTrackSettings,
-} from '../src/specs/types/MediaTypes'
-import type {
+  DataChannel as NativeDataChannel,
+  DataChannelState,
   IceCandidate,
+  MediaKind,
+  MediaStreamTrack as NativeMediaStreamTrack,
+  PeerConnection as NativePeerConnection,
+  RTCConfiguration,
+  RtpCodecCapability,
+  RtpReceiver as NativeRtpReceiver,
+  RtpSendParameters,
+  RtpSender as NativeRtpSender,
+  RtpTransceiver as NativeRtpTransceiver,
+  RtpTransceiverInit,
   SessionDescription,
   SignalingState,
-} from '../src/specs/types/PeerConnectionTypes'
-import type {
-  RtpCodecCapability,
-  RtpSendParameters,
-  RtpTransceiverInit,
-} from '../src/specs/types/RtpTypes'
-import type { TrackEvent } from '../src/specs/types/TrackEvent'
+  TrackEvent,
+  UserMediaConstraints,
+  VideoConstraints,
+  VideoTrack as NativeVideoTrack,
+  VideoTrackSettings,
+} from 'nitro-ui-webrtc'
 
 const MOCK_VIDEO_CODECS: RtpCodecCapability[] = [
   { mimeType: 'video/AV1', clockRate: 90000 },
@@ -94,57 +91,54 @@ function createMockNativeTrack(
   }
 }
 
-;(globalThis as Record<string, unknown>).NitroModulesProxy = {
-  version: '1.0.0-alpha.nightly.137.gd4793c40b8b8',
-  getHybridClass(name: string) {
-    if (name === 'webrtc.RtpTransceiver') {
-      return {
-        getCapabilities(kind: MediaKind): RtpCodecCapability[] {
-          return kind === 'video' ? [...MOCK_VIDEO_CODECS] : [...MOCK_AUDIO_CODECS]
-        },
-      }
-    }
-    if (name === 'webrtc.MediaDevices') {
-      return {
-        async getUserMedia(constraints: UserMediaConstraints) {
-          lastGetUserMediaConstraints = constraints
-          return {
-            audioTrack: constraints.enableAudio
-              ? createMockNativeTrack('gum-audio', 'audio')
-              : undefined,
-            videoTrack: constraints.enableVideo
-              ? createMockNativeTrack('gum-video', 'video')
-              : undefined,
-          }
-        },
-        async enumerateDevices() {
-          return []
-        },
-      }
-    }
-    return class MockHybrid {}
+const mockRtpTransceiverStatic: {
+  getCapabilities(kind: MediaKind): RtpCodecCapability[]
+  getSenderCapabilities?: (kind: MediaKind) => RtpCodecCapability[]
+  getReceiverCapabilities?: (kind: MediaKind) => RtpCodecCapability[]
+} = {
+  getCapabilities(kind: MediaKind): RtpCodecCapability[] {
+    return kind === 'video' ? [...MOCK_VIDEO_CODECS] : [...MOCK_AUDIO_CODECS]
   },
 }
 
-const { CompatEventTarget } = await import('../src/web-compat/EventTarget')
-const { MediaStream } = await import('../src/web-compat/MediaStream')
-const { MediaStreamTrack } = await import('../src/web-compat/MediaStreamTrack')
-const { RTCDataChannel } = await import('../src/web-compat/RTCDataChannel')
-const { RTCIceCandidate } = await import('../src/web-compat/RTCIceCandidate')
-const { RTCPeerConnection } = await import('../src/web-compat/RTCPeerConnection')
+const mockMediaDevicesStatic = {
+  async getUserMedia(constraints: UserMediaConstraints) {
+    lastGetUserMediaConstraints = constraints
+    return {
+      audioTrack: constraints.enableAudio ? createMockNativeTrack('gum-audio', 'audio') : undefined,
+      videoTrack: constraints.enableVideo ? createMockNativeTrack('gum-video', 'video') : undefined,
+    }
+  },
+  async enumerateDevices() {
+    return []
+  },
+}
+
+class MockNativePeerConnectionClass {}
+
+mock.module('nitro-ui-webrtc', () => ({
+  PeerConnection: MockNativePeerConnectionClass,
+  RtpTransceiver: mockRtpTransceiverStatic,
+  MediaDevices: mockMediaDevicesStatic,
+}))
+
 const {
+  CompatEventTarget,
   CompatRTCRtpReceiver,
   CompatRTCRtpSender,
   CompatRTCRtpTransceiver,
-} = await import('../src/web-compat/RTCRtpTransceiver')
-const { RTCSessionDescription } = await import('../src/web-compat/RTCSessionDescription')
-const { registerWebRTCGlobals } = await import('../src/web-compat/globals')
-const { mediaDevices, normalizeMediaStreamConstraints } = await import(
-  '../src/web-compat/mediaDevices'
-)
+  MediaStream,
+  MediaStreamTrack,
+  RTCDataChannel,
+  RTCIceCandidate,
+  RTCPeerConnection,
+  RTCSessionDescription,
+  mediaDevices,
+  normalizeMediaStreamConstraints,
+  registerWebRTCGlobals,
+} = await import('../src/index')
 
-import type { CompatEvent } from '../src/web-compat/EventTarget'
-import type { RTCTrackEvent } from '../src/web-compat/RTCPeerConnection'
+import type { CompatEvent, RTCDataChannelEvent, RTCPeerConnectionIceEvent, RTCTrackEvent } from '../src/index'
 
 function createMockNativeSender(
   id: string,
@@ -225,9 +219,156 @@ function createMockNativeTransceiver(
   }
 }
 
-function createMockNativePeerConnection() {
+function createMockNativeDataChannel(opts?: {
+  initialState?: DataChannelState
+  silentClose?: boolean
+}) {
+  const textListeners = new Set<(text: string) => void>()
+  const binaryListeners = new Set<(data: ArrayBuffer) => void>()
+  const stateListeners = new Set<(state: DataChannelState) => void>()
+  const pendingTexts: string[] = []
+  const pendingBinaries: ArrayBuffer[] = []
+  let hasEverAttachedText = false
+  let hasEverAttachedBinary = false
+  let state: DataChannelState = opts?.initialState ?? 'open'
+  let textSubscribeCalls = 0
+  let binarySubscribeCalls = 0
+  let removedStateListener = false
+  let removedTextListener = false
+  let removedBinaryListener = false
+  const sentTexts: string[] = []
+  const sentBinaries: ArrayBuffer[] = []
+
+  const nativeChannel = {
+    id: 7,
+    label: 'oai-events',
+    subprotocol: 'json',
+    ordered: true,
+    get readyState() {
+      return state
+    },
+    bufferedAmount: 0,
+    bufferedAmountLowThreshold: 0,
+    sendText(text: string) {
+      sentTexts.push(text)
+      return true
+    },
+    sendBinary(buf: ArrayBuffer) {
+      sentBinaries.push(buf)
+      return true
+    },
+    addOnTextMessageListener(fn: (text: string) => void) {
+      textSubscribeCalls += 1
+      hasEverAttachedText = true
+      textListeners.add(fn)
+      while (pendingTexts.length > 0) {
+        const next = pendingTexts.shift()!
+        for (const cb of Array.from(textListeners)) cb(next)
+      }
+      return {
+        remove() {
+          removedTextListener = true
+          textListeners.delete(fn)
+        },
+      }
+    },
+    addOnBinaryMessageListener(fn: (data: ArrayBuffer) => void) {
+      binarySubscribeCalls += 1
+      hasEverAttachedBinary = true
+      binaryListeners.add(fn)
+      while (pendingBinaries.length > 0) {
+        const next = pendingBinaries.shift()!
+        for (const cb of Array.from(binaryListeners)) cb(next)
+      }
+      return {
+        remove() {
+          removedBinaryListener = true
+          binaryListeners.delete(fn)
+        },
+      }
+    },
+    addOnStateChangeListener(fn: (s: DataChannelState) => void) {
+      stateListeners.add(fn)
+      return {
+        remove() {
+          removedStateListener = true
+          stateListeners.delete(fn)
+        },
+      }
+    },
+    addOnBufferedAmountLowListener() {
+      return { remove() {} }
+    },
+    close() {
+      if (opts?.silentClose) {
+        // Simulates real iOS/Android HybridDataChannel.close(): clears listeners without firing them
+        state = 'closed'
+        textListeners.clear()
+        binaryListeners.clear()
+        stateListeners.clear()
+        return
+      }
+      state = 'closing'
+      for (const fn of Array.from(stateListeners)) fn('closing')
+      state = 'closed'
+      for (const fn of Array.from(stateListeners)) fn('closed')
+    },
+  } as unknown as NativeDataChannel
+
+  return {
+    nativeChannel,
+    sentTexts,
+    sentBinaries,
+    get textSubscribeCalls() {
+      return textSubscribeCalls
+    },
+    get binarySubscribeCalls() {
+      return binarySubscribeCalls
+    },
+    get removedStateListener() {
+      return removedStateListener
+    },
+    get removedTextListener() {
+      return removedTextListener
+    },
+    get removedBinaryListener() {
+      return removedBinaryListener
+    },
+    deliverText(text: string) {
+      if (textListeners.size === 0 && !hasEverAttachedText) {
+        pendingTexts.push(text)
+        return
+      }
+      for (const fn of Array.from(textListeners)) fn(text)
+    },
+    deliverBinary(data: ArrayBuffer) {
+      if (binaryListeners.size === 0 && !hasEverAttachedBinary) {
+        pendingBinaries.push(data)
+        return
+      }
+      for (const fn of Array.from(binaryListeners)) fn(data)
+    },
+  }
+}
+
+function createMockNativePeerConnection(opts?: { supportSetConfiguration?: boolean }) {
+  const iceListeners = new Set<(candidate?: IceCandidate) => void>()
   const trackListeners = new Set<(ev: TrackEvent) => void>()
+  const dataChannelListeners = new Set<(ch: NativeDataChannel) => void>()
+
+  const pendingIce: Array<IceCandidate | undefined> = []
+  const pendingTracks: TrackEvent[] = []
+  const pendingDataChannels: NativeDataChannel[] = []
+  let hasIceListener = false
+  let hasTrackListener = false
+  let hasDataChannelListener = false
+
+  let iceSubscribeCalls = 0
+  let trackSubscribeCalls = 0
+  let dataChannelSubscribeCalls = 0
+
   const addedCandidates: IceCandidate[] = []
+  const setConfigCalls: RTCConfiguration[] = []
   const transceiverCalls: Array<{
     target: NativeMediaStreamTrack | MediaKind
     options?: RtpTransceiverInit
@@ -240,7 +381,7 @@ function createMockNativePeerConnection() {
   let localDesc: SessionDescription | undefined = undefined
   let remoteDesc: SessionDescription | undefined = undefined
 
-  const pc = {
+  const pc: Record<string, unknown> = {
     connectionState: 'new' as const,
     iceConnectionState: 'new' as const,
     iceGatheringState: 'new' as const,
@@ -305,12 +446,36 @@ function createMockNativePeerConnection() {
     createDataChannel() {
       throw new Error('not needed')
     },
-    addOnIceCandidateListener: () => ({ remove() {} }),
+    addOnIceCandidateListener: (fn: (candidate?: IceCandidate) => void) => {
+      iceSubscribeCalls += 1
+      hasIceListener = true
+      iceListeners.add(fn)
+      while (pendingIce.length > 0) {
+        const next = pendingIce.shift()
+        for (const cb of Array.from(iceListeners)) cb(next)
+      }
+      return { remove: () => iceListeners.delete(fn) }
+    },
     addOnTrackListener: (fn: (ev: TrackEvent) => void) => {
+      trackSubscribeCalls += 1
+      hasTrackListener = true
       trackListeners.add(fn)
+      while (pendingTracks.length > 0) {
+        const next = pendingTracks.shift()!
+        for (const cb of Array.from(trackListeners)) cb(next)
+      }
       return { remove: () => trackListeners.delete(fn) }
     },
-    addOnDataChannelListener: () => ({ remove() {} }),
+    addOnDataChannelListener: (fn: (ch: NativeDataChannel) => void) => {
+      dataChannelSubscribeCalls += 1
+      hasDataChannelListener = true
+      dataChannelListeners.add(fn)
+      while (pendingDataChannels.length > 0) {
+        const next = pendingDataChannels.shift()!
+        for (const cb of Array.from(dataChannelListeners)) cb(next)
+      }
+      return { remove: () => dataChannelListeners.delete(fn) }
+    },
     addOnNegotiationNeededListener: () => ({ remove() {} }),
     addOnConnectionStateChangeListener: () => ({ remove() {} }),
     addOnIceConnectionStateChangeListener: () => ({ remove() {} }),
@@ -319,17 +484,51 @@ function createMockNativePeerConnection() {
     close() {},
   }
 
+  if (opts?.supportSetConfiguration) {
+    pc.setConfiguration = (cfg: RTCConfiguration) => {
+      setConfigCalls.push(cfg)
+    }
+  }
+
   return {
     nativePc: pc as unknown as NativePeerConnection,
     addedCandidates,
+    setConfigCalls,
     transceiverCalls,
+    get iceSubscribeCalls() {
+      return iceSubscribeCalls
+    },
+    get trackSubscribeCalls() {
+      return trackSubscribeCalls
+    },
+    get dataChannelSubscribeCalls() {
+      return dataChannelSubscribeCalls
+    },
+    emitIceCandidate(candidate?: IceCandidate) {
+      if (iceListeners.size === 0 && !hasIceListener) {
+        pendingIce.push(candidate)
+        return
+      }
+      for (const fn of Array.from(iceListeners)) fn(candidate)
+    },
     emitTrack(ev: TrackEvent) {
+      if (trackListeners.size === 0 && !hasTrackListener) {
+        pendingTracks.push(ev)
+        return
+      }
       for (const fn of Array.from(trackListeners)) fn(ev)
+    },
+    emitDataChannel(ch: NativeDataChannel) {
+      if (dataChannelListeners.size === 0 && !hasDataChannelListener) {
+        pendingDataChannels.push(ch)
+        return
+      }
+      for (const fn of Array.from(dataChannelListeners)) fn(ch)
     },
   }
 }
 
-describe('nitro-ui-webrtc web-compat primitives', () => {
+describe('nitro-ui-webrtc-web-compat primitives', () => {
   test('CompatEventTarget supports once, handleEvent objects, event.target, and frozen events', () => {
     const target = new CompatEventTarget()
     const seen: string[] = []
@@ -487,44 +686,9 @@ describe('nitro-ui-webrtc web-compat primitives', () => {
     expect(audioTrack.getCapabilities().sampleRate).toEqual({ min: 8000, max: 48000 })
   })
 
-  test('RTCDataChannel.close() calls native close first so onclose and "close" event fire', () => {
-    const stateListeners = new Set<(state: DataChannelState) => void>()
-    let state: DataChannelState = 'open'
-    let removedStateListener = false
-
-    const nativeChannel: NativeDataChannel = {
-      id: 7,
-      label: 'oai-events',
-      subprotocol: 'json',
-      ordered: true,
-      get readyState() {
-        return state
-      },
-      bufferedAmount: 0,
-      bufferedAmountLowThreshold: 0,
-      sendText: () => true,
-      sendBinary: () => true,
-      addOnTextMessageListener: () => ({ remove() {} }),
-      addOnBinaryMessageListener: () => ({ remove() {} }),
-      addOnStateChangeListener: (fn: (s: DataChannelState) => void) => {
-        stateListeners.add(fn)
-        return {
-          remove() {
-            removedStateListener = true
-            stateListeners.delete(fn)
-          },
-        }
-      },
-      addOnBufferedAmountLowListener: () => ({ remove() {} }),
-      close() {
-        state = 'closing'
-        for (const fn of Array.from(stateListeners)) fn('closing')
-        state = 'closed'
-        for (const fn of Array.from(stateListeners)) fn('closed')
-      },
-    } as unknown as NativeDataChannel
-
-    const dc = new RTCDataChannel(nativeChannel, {
+  test('RTCDataChannel.close() calls native close first so onclose and "close" event fire once', () => {
+    const mockDc = createMockNativeDataChannel({ silentClose: false })
+    const dc = new RTCDataChannel(mockDc.nativeChannel, {
       maxPacketLifeTime: 500,
       maxRetransmits: undefined,
       negotiated: true,
@@ -540,9 +704,153 @@ describe('nitro-ui-webrtc web-compat primitives', () => {
     dc.addEventListener('close', (e) => events.push(`listener:${e.type}`))
 
     dc.close()
+    // Calling close() a second time must never double-fire
+    dc.close()
 
     expect(events).toEqual(['onclosing:true', 'onclose:true', 'listener:close'])
-    expect(removedStateListener).toBe(true)
+    expect(mockDc.removedStateListener).toBe(true)
+  })
+
+  test('RTCDataChannel.close() fires onclose and "close" exactly once even when native close() clears listeners silently', () => {
+    const mockDc = createMockNativeDataChannel({ silentClose: true })
+    const dc = new RTCDataChannel(mockDc.nativeChannel)
+
+    const events: string[] = []
+    dc.onclose = (e) => events.push(`onclose:${e.target === dc}`)
+    dc.addEventListener('close', (e) => events.push(`listener:${e.type}`))
+
+    dc.close()
+    dc.close()
+
+    expect(events).toEqual(['onclose:true', 'listener:close'])
+    expect(mockDc.removedStateListener).toBe(true)
+
+    // Channel already in 'closed' state before close() must not emit 'close'
+    const alreadyClosedMock = createMockNativeDataChannel({
+      initialState: 'closed',
+      silentClose: true,
+    })
+    const alreadyClosed = new RTCDataChannel(alreadyClosedMock.nativeChannel)
+    let fired = false
+    alreadyClosed.onclose = () => {
+      fired = true
+    }
+    alreadyClosed.close()
+    expect(fired).toBe(false)
+  })
+
+  test('RTCDataChannel attaches message listeners lazily so pre-buffered text and binary messages are never dropped', () => {
+    // 1. Attachment via `dc.onmessage = ...`
+    const mockA = createMockNativeDataChannel()
+    const dcA = new RTCDataChannel(mockA.nativeChannel)
+
+    // Constructor must NOT eagerly subscribe native message listeners
+    expect(mockA.textSubscribeCalls).toBe(0)
+    expect(mockA.binarySubscribeCalls).toBe(0)
+
+    // Messages arrive before user attaches onmessage -> buffered natively
+    mockA.deliverText('buffered-1')
+    mockA.deliverText('buffered-2')
+    const binPayload = new Uint8Array([10, 20, 30, 40]).buffer
+    mockA.deliverBinary(binPayload)
+
+    const seenA: Array<string | number[]> = []
+    dcA.onmessage = (ev) => {
+      seenA.push(typeof ev.data === 'string' ? ev.data : Array.from(new Uint8Array(ev.data)))
+    }
+    expect(mockA.textSubscribeCalls).toBe(1)
+    expect(mockA.binarySubscribeCalls).toBe(1)
+
+    // Live message after attach
+    mockA.deliverText('live-3')
+    expect(seenA).toEqual(['buffered-1', 'buffered-2', [10, 20, 30, 40], 'live-3'])
+
+    // 2. Attachment via `dc.addEventListener('message', ...)`
+    const mockB = createMockNativeDataChannel()
+    const dcB = new RTCDataChannel(mockB.nativeChannel)
+    expect(mockB.textSubscribeCalls).toBe(0)
+    expect(mockB.binarySubscribeCalls).toBe(0)
+
+    mockB.deliverText('early-via-listener')
+    const seenB: string[] = []
+    dcB.addEventListener('message', (ev) => {
+      seenB.push((ev as unknown as { data: string }).data)
+    })
+    expect(mockB.textSubscribeCalls).toBe(1)
+    expect(mockB.binarySubscribeCalls).toBe(1)
+    expect(seenB).toEqual(['early-via-listener'])
+
+    dcA.close()
+    dcB.close()
+    expect(mockA.removedTextListener).toBe(true)
+    expect(mockA.removedBinaryListener).toBe(true)
+  })
+
+  test('RTCDataChannel.send() avoids copying full ArrayBufferView and slices subviews accurately', () => {
+    const mockDc = createMockNativeDataChannel()
+    const dc = new RTCDataChannel(mockDc.nativeChannel)
+
+    const fullView = new Uint8Array([1, 2, 3, 4, 5, 6])
+    dc.send(fullView)
+    expect(mockDc.sentBinaries.length).toBe(1)
+    // Full-buffer view must hand off the underlying ArrayBuffer directly without .slice() copy
+    expect(mockDc.sentBinaries[0]).toBe(fullView.buffer)
+
+    const subView = fullView.subarray(2, 5)
+    dc.send(subView)
+    expect(mockDc.sentBinaries.length).toBe(2)
+    expect(mockDc.sentBinaries[1]).not.toBe(fullView.buffer)
+    expect(Array.from(new Uint8Array(mockDc.sentBinaries[1]))).toEqual([3, 4, 5])
+  })
+
+  test('RTCPeerConnection attaches icecandidate, track, and datachannel listeners lazily to preserve native pre-listener buffering', () => {
+    const mockPc = createMockNativePeerConnection()
+    const pc = new RTCPeerConnection({}, mockPc.nativePc)
+
+    // Constructor must NOT eagerly subscribe buffered native events
+    expect(mockPc.iceSubscribeCalls).toBe(0)
+    expect(mockPc.trackSubscribeCalls).toBe(0)
+    expect(mockPc.dataChannelSubscribeCalls).toBe(0)
+
+    // Emit early ICE candidate, remote track, and remote DataChannel BEFORE user attaches handlers
+    mockPc.emitIceCandidate({
+      candidate: 'candidate:1 1 udp 2122260223 127.0.0.1 50000 typ host',
+      sdpMid: '0',
+      sdpMLineIndex: 0,
+    })
+    const remoteAudio = createMockNativeTrack('early-a', 'audio')
+    const rx = createMockNativeReceiver('rx-early', remoteAudio)
+    mockPc.emitTrack({ track: remoteAudio, receiver: rx, streamIds: ['early-stream'] })
+    const earlyDcMock = createMockNativeDataChannel()
+    earlyDcMock.deliverText('before-ondatachannel')
+    mockPc.emitDataChannel(earlyDcMock.nativeChannel)
+
+    // Now attach handlers lazily (mixing property setters & addEventListener)
+    const iceEvents: RTCPeerConnectionIceEvent[] = []
+    pc.onicecandidate = (ev) => iceEvents.push(ev)
+    expect(mockPc.iceSubscribeCalls).toBe(1)
+    expect(iceEvents.length).toBe(1)
+    expect(iceEvents[0].candidate?.candidate).toContain('127.0.0.1')
+
+    const trackEvents: RTCTrackEvent[] = []
+    pc.addEventListener('track', (ev) => trackEvents.push(ev as RTCTrackEvent))
+    expect(mockPc.trackSubscribeCalls).toBe(1)
+    expect(trackEvents.length).toBe(1)
+    expect(trackEvents[0].track.id).toBe('early-a')
+
+    const dcEvents: RTCDataChannelEvent[] = []
+    pc.ondatachannel = (ev) => dcEvents.push(ev)
+    expect(mockPc.dataChannelSubscribeCalls).toBe(1)
+    expect(dcEvents.length).toBe(1)
+
+    // Even messages delivered on that early remote DataChannel before ondatachannel ran remain buffered until onmessage attaches!
+    expect(earlyDcMock.textSubscribeCalls).toBe(0)
+    const receivedTexts: string[] = []
+    dcEvents[0].channel.onmessage = (ev) => receivedTexts.push(ev.data as string)
+    expect(receivedTexts).toEqual(['before-ondatachannel'])
+
+    dcEvents[0].channel.close()
+    pc.close()
   })
 
   test('RTCPeerConnection shares one MediaStream across audio + video tracks with the same streamId', () => {
@@ -634,7 +942,7 @@ describe('nitro-ui-webrtc web-compat primitives', () => {
     const updatedParams = transceiver.sender.getParameters()
     expect(updatedParams.encodings[1].maxBitrate).toBe(2_000_000)
 
-    // Static getCapabilities on both sender and receiver
+    // Static getCapabilities falls back to RtpTransceiver.getCapabilities when directional methods are absent
     const videoCaps = CompatRTCRtpSender.getCapabilities('video')
     const audioCaps = CompatRTCRtpReceiver.getCapabilities('audio')
     expect(videoCaps?.codecs.map((c) => c.mimeType)).toEqual([
@@ -644,14 +952,39 @@ describe('nitro-ui-webrtc web-compat primitives', () => {
     ])
     expect(audioCaps?.codecs.map((c) => c.mimeType)).toEqual(['audio/opus'])
 
+    // Delegates to getSenderCapabilities / getReceiverCapabilities when present
+    mockRtpTransceiverStatic.getSenderCapabilities = (kind) =>
+      kind === 'video' ? [{ mimeType: 'video/H264', clockRate: 90000 }] : []
+    mockRtpTransceiverStatic.getReceiverCapabilities = (kind) =>
+      kind === 'video'
+        ? [
+            { mimeType: 'video/AV1', clockRate: 90000 },
+            { mimeType: 'video/VP9', clockRate: 90000 },
+          ]
+        : []
+    try {
+      expect(CompatRTCRtpSender.getCapabilities('video')?.codecs.map((c) => c.mimeType)).toEqual([
+        'video/H264',
+      ])
+      expect(CompatRTCRtpReceiver.getCapabilities('video')?.codecs.map((c) => c.mimeType)).toEqual([
+        'video/AV1',
+        'video/VP9',
+      ])
+    } finally {
+      delete mockRtpTransceiverStatic.getSenderCapabilities
+      delete mockRtpTransceiverStatic.getReceiverCapabilities
+    }
+
     // getSenders / getReceivers / getTransceivers return cached wrappers
     expect(pc.getTransceivers()[0]).toBe(transceiver)
     expect(pc.getSenders()[0]).toBe(transceiver.sender)
     expect(pc.getReceivers()[0]).toBe(transceiver.receiver)
   })
 
-  test('RTCPeerConnection handles end-of-candidates, undefined/null addIceCandidate, and SDP description properties', async () => {
-    const { nativePc, addedCandidates } = createMockNativePeerConnection()
+  test('RTCPeerConnection handles end-of-candidates, undefined/null addIceCandidate, SDP description properties, and setConfiguration()', async () => {
+    const { nativePc, addedCandidates, setConfigCalls } = createMockNativePeerConnection({
+      supportSetConfiguration: true,
+    })
     const pc = new RTCPeerConnection({ iceTransportPolicy: 'all' }, nativePc)
 
     await pc.addIceCandidate(undefined)
@@ -686,8 +1019,20 @@ describe('nitro-ui-webrtc web-compat primitives', () => {
     expect(pc.currentRemoteDescription?.type).toBe('answer')
     expect(pc.canTrickleIceCandidates).toBe(true)
 
-    pc.setConfiguration({ iceTransportPolicy: 'relay' })
+    pc.setConfiguration({
+      iceServers: [{ urls: 'stun:stun.example.com:3478' }],
+      iceTransportPolicy: 'relay',
+    })
     expect(pc.getConfiguration().iceTransportPolicy).toBe('relay')
+    expect(setConfigCalls).toEqual([
+      {
+        iceServers: [{ urls: ['stun:stun.example.com:3478'], username: undefined, credential: undefined }],
+        iceTransportPolicy: 'relay',
+        bundlePolicy: undefined,
+        rtcpMuxPolicy: undefined,
+        iceCandidatePoolSize: undefined,
+      },
+    ])
   })
 
   test('mediaDevices normalizes W3C ideal/exact/min/max constraints end-to-end', async () => {

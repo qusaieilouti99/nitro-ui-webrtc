@@ -1,17 +1,17 @@
-import type { MediaStreamTrack as NativeMediaStreamTrack } from '../specs/MediaStreamTrack.nitro'
-import type { RtpReceiver as NativeRtpReceiver } from '../specs/RtpReceiver.nitro'
-import type { RtpSender as NativeRtpSender } from '../specs/RtpSender.nitro'
-import { RtpTransceiver as NativeRtpTransceiver } from '../specs/RtpTransceiver.nitro'
-import type { MediaKind } from '../specs/types/MediaTypes'
-import type {
-  DegradationPreference,
-  RTCStatsEntry,
-  RTCStatsReport,
-  RtpCodecCapability,
-  RtpEncodingParameters,
-  RtpSendParameters,
-  TransceiverDirection,
-} from '../specs/types/RtpTypes'
+import {
+  RtpTransceiver as NativeRtpTransceiver,
+  type DegradationPreference,
+  type MediaKind,
+  type MediaStreamTrack as NativeMediaStreamTrack,
+  type RTCStatsEntry,
+  type RTCStatsReport,
+  type RtpCodecCapability,
+  type RtpEncodingParameters,
+  type RtpReceiver as NativeRtpReceiver,
+  type RtpSendParameters,
+  type RtpSender as NativeRtpSender,
+  type TransceiverDirection,
+} from 'nitro-ui-webrtc'
 import { MediaStreamTrack } from './MediaStreamTrack'
 
 export interface W3CRtpEncodingParameters {
@@ -50,6 +50,12 @@ export interface RTCRtpCapabilities {
 }
 
 export type TrackWrapperResolver = (nativeTrack: NativeMediaStreamTrack) => MediaStreamTrack
+
+interface DirectionalRtpTransceiverStatic {
+  getCapabilities(kind: MediaKind): RtpCodecCapability[]
+  getSenderCapabilities?(kind: MediaKind): RtpCodecCapability[]
+  getReceiverCapabilities?(kind: MediaKind): RtpCodecCapability[]
+}
 
 export function flattenStatsEntry(entry: RTCStatsEntry): Record<string, unknown> {
   const flat: Record<string, unknown> = {
@@ -103,12 +109,27 @@ function toW3CEncodingParameters(encoding: RtpEncodingParameters): W3CRtpEncodin
   return w3c
 }
 
-function queryCapabilities(kind: MediaKind): RTCRtpCapabilities | null {
+function queryCapabilities(
+  kind: MediaKind,
+  role: 'sender' | 'receiver'
+): RTCRtpCapabilities | null {
   if (kind !== 'audio' && kind !== 'video') {
     return null
   }
+  const transceiverStatic = NativeRtpTransceiver as unknown as DirectionalRtpTransceiverStatic
+  let codecs: RtpCodecCapability[]
+  if (role === 'sender' && typeof transceiverStatic.getSenderCapabilities === 'function') {
+    codecs = transceiverStatic.getSenderCapabilities(kind)
+  } else if (
+    role === 'receiver' &&
+    typeof transceiverStatic.getReceiverCapabilities === 'function'
+  ) {
+    codecs = transceiverStatic.getReceiverCapabilities(kind)
+  } else {
+    codecs = transceiverStatic.getCapabilities(kind)
+  }
   return {
-    codecs: NativeRtpTransceiver.getCapabilities(kind),
+    codecs,
     headerExtensions: [],
   }
 }
@@ -178,7 +199,7 @@ export class CompatRTCRtpSender {
   }
 
   static getCapabilities(kind: MediaKind): RTCRtpCapabilities | null {
-    return queryCapabilities(kind)
+    return queryCapabilities(kind, 'sender')
   }
 }
 
@@ -219,7 +240,7 @@ export class CompatRTCRtpReceiver {
   }
 
   static getCapabilities(kind: MediaKind): RTCRtpCapabilities | null {
-    return queryCapabilities(kind)
+    return queryCapabilities(kind, 'receiver')
   }
 }
 

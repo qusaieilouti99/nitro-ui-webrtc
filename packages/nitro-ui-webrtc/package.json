@@ -26,6 +26,7 @@
   ],
   "files": [
     "src",
+    "spi",
     "ios",
     "android",
     "nitrogen/generated",
@@ -73,14 +74,6 @@
     "./hooks": {
       "types": "./src/hooks/index.ts",
       "default": "./src/hooks/index.ts"
-    },
-    "./web-compat": {
-      "types": "./src/web-compat/index.ts",
-      "default": "./src/web-compat/index.ts"
-    },
-    "./web-compat/globals": {
-      "types": "./src/web-compat/globals.ts",
-      "default": "./src/web-compat/globals.ts"
     },
     "./package.json": "./package.json"
   },

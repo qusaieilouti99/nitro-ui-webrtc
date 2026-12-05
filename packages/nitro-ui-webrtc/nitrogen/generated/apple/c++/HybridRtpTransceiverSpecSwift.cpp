@@ -64,6 +64,26 @@ namespace margelo::nitro::webrtc {
 
   // Static methods
 
+  swift::Array<::NitroWebRTC::RtpCodecCapability> HybridRtpTransceiverSpecSwift::getSenderCapabilities(::NitroWebRTC::MediaKind kind) {
+    auto __result = receiveSwiftResult<swift::Array<::NitroWebRTC::RtpCodecCapability>>([&](const void* __onResult) {
+      return ::NitroWebRTC::HybridRtpTransceiverSpec_cxx::getSenderCapabilities(kind, __onResult);
+    });
+    if (__result.hasError()) [[unlikely]] {
+      std::rethrow_exception(__result.error());
+    }
+    return std::move(__result.value());
+  }
+
+  swift::Array<::NitroWebRTC::RtpCodecCapability> HybridRtpTransceiverSpecSwift::getReceiverCapabilities(::NitroWebRTC::MediaKind kind) {
+    auto __result = receiveSwiftResult<swift::Array<::NitroWebRTC::RtpCodecCapability>>([&](const void* __onResult) {
+      return ::NitroWebRTC::HybridRtpTransceiverSpec_cxx::getReceiverCapabilities(kind, __onResult);
+    });
+    if (__result.hasError()) [[unlikely]] {
+      std::rethrow_exception(__result.error());
+    }
+    return std::move(__result.value());
+  }
+
   swift::Array<::NitroWebRTC::RtpCodecCapability> HybridRtpTransceiverSpecSwift::getCapabilities(::NitroWebRTC::MediaKind kind) {
     auto __result = receiveSwiftResult<swift::Array<::NitroWebRTC::RtpCodecCapability>>([&](const void* __onResult) {
       return ::NitroWebRTC::HybridRtpTransceiverSpec_cxx::getCapabilities(kind, __onResult);
@@ -84,6 +104,8 @@ namespace margelo::nitro::webrtc {
       clazz.registerHybridProperty("receiver", &HybridRtpTransceiverSpecSwift::getReceiver);
       clazz.registerHybridMethod("setCodecPreferences", &HybridRtpTransceiverSpecSwift::setCodecPreferences);
       clazz.registerHybridMethod("stop", &HybridRtpTransceiverSpecSwift::stop);
+      clazz.registerStaticHybridMethod("getSenderCapabilities", &HybridRtpTransceiverSpecSwift::getSenderCapabilities);
+      clazz.registerStaticHybridMethod("getReceiverCapabilities", &HybridRtpTransceiverSpecSwift::getReceiverCapabilities);
       clazz.registerStaticHybridMethod("getCapabilities", &HybridRtpTransceiverSpecSwift::getCapabilities);
     });
     return hybridClass;

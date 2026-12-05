@@ -7,11 +7,18 @@ internal import WebRTC
 final class HybridAudioTrack: HybridAudioTrackSpec {
   private static let staleAudioLevelSeconds: CFTimeInterval = 0.3
 
+  private struct LevelListenerEntry {
+    let intervalSeconds: CFTimeInterval
+    var lastEmittedAt: CFTimeInterval
+    let listener: any Callback<(AudioLevelInfo), Void>
+  }
+
   let nativeAudioTrack: RTCAudioTrack
   let isLocal: Bool
 
   private let cachedId: String
   private let lock = NSLock()
+  private var _muted: Bool = false
   private var isStopped = false
   private var hasDecrementedCounter = false
   private var pushedAudioLevel: Double = 0.0
@@ -19,7 +26,7 @@ final class HybridAudioTrack: HybridAudioTrackSpec {
   private var nextListenerId: UInt64 = 1
   private var endedListeners: [UInt64: any Callback<(), Void>] = [:]
   private var muteListeners: [UInt64: any Callback<(Bool), Void>] = [:]
-  private var levelListeners: [UInt64: (timer: DispatchSourceTimer, listener: any Callback<(AudioLevelInfo), Void>)] = [:]
+  private var levelListeners: [UInt64: LevelListenerEntry] = [:]
 
   init(nativeTrack: RTCAudioTrack, isLocal: Bool = false) throws {
     self.nativeAudioTrack = nativeTrack
@@ -34,13 +41,11 @@ final class HybridAudioTrack: HybridAudioTrackSpec {
     lock.lock()
     shouldDecrement = !hasDecrementedCounter
     hasDecrementedCounter = true
-    let timers = levelListeners.values.map { $0.timer }
     levelListeners.removeAll()
+    endedListeners.removeAll()
+    muteListeners.removeAll()
     lock.unlock()
 
-    for timer in timers {
-      timer.cancel()
-    }
     if shouldDecrement {
       WebRTCEngine.shared.adjustAudioTracks(-1)
     }
@@ -63,7 +68,9 @@ final class HybridAudioTrack: HybridAudioTrackSpec {
   }
 
   var muted: Bool {
-    return !nativeAudioTrack.isEnabled
+    lock.lock()
+    defer { lock.unlock() }
+    return _muted
   }
 
   var readyState: TrackReadyState {
@@ -79,11 +86,7 @@ final class HybridAudioTrack: HybridAudioTrackSpec {
   var enabled: Bool {
     get { return nativeAudioTrack.isEnabled }
     set {
-      let previous = nativeAudioTrack.isEnabled
       nativeAudioTrack.isEnabled = newValue
-      if previous != newValue {
-        emitMuteChange(muted: !newValue)
-      }
     }
   }
 
@@ -94,18 +97,52 @@ final class HybridAudioTrack: HybridAudioTrackSpec {
     }
   }
 
-  /// Internal hook allowing PeerConnection stats or an audio processing tap to push real
-  /// normalized RMS audio levels in `[0.0, 1.0]`.
-  func updateAudioLevel(_ level: Double) {
-    let clamped = max(0.0, min(1.0, level))
-    let now = CFAbsoluteTimeGetCurrent()
+  /// Updates source-driven `muted` state independently of `enabled` and notifies listeners.
+  func setSourceMuted(_ muted: Bool) {
     lock.lock()
-    pushedAudioLevel = clamped
-    pushedAudioLevelTimestamp = now
+    let changed = (_muted != muted)
+    _muted = muted
     lock.unlock()
+    if changed {
+      emitMuteChange(muted: muted)
+    }
   }
 
-  private func currentAudioLevel() -> Double {
+  /// Internal hook allowing PeerConnection stats or Phase 3 `NitroAudioBridge` PCM taps
+  /// to push real normalized RMS audio levels in `[0.0, 1.0]` with per-listener throttling
+  /// (no idle background timer emitting fake `0.0` levels).
+  func updateAudioLevel(_ level: Double) {
+    let isLive = nativeAudioTrack.isEnabled && readyState == .live
+    let effective = isLive ? max(0.0, min(1.0, level)) : 0.0
+    let now = CFAbsoluteTimeGetCurrent()
+
+    var dueListeners: [any Callback<(AudioLevelInfo), Void>] = []
+    lock.lock()
+    if !isStopped {
+      pushedAudioLevel = effective
+      pushedAudioLevelTimestamp = now
+      for (key, var entry) in levelListeners {
+        if entry.lastEmittedAt == 0.0 || (now - entry.lastEmittedAt) >= entry.intervalSeconds {
+          entry.lastEmittedAt = now
+          levelListeners[key] = entry
+          dueListeners.append(entry.listener)
+        }
+      }
+    }
+    lock.unlock()
+
+    guard !dueListeners.isEmpty else { return }
+    let info = AudioLevelInfo(
+      level: effective,
+      voiceDetected: effective > 0.04,
+      timestampMs: Date().timeIntervalSince1970 * 1000.0
+    )
+    for listener in dueListeners {
+      listener.callAndForget(info)
+    }
+  }
+
+  func currentAudioLevel() -> Double {
     guard nativeAudioTrack.isEnabled, readyState == .live else {
       return 0.0
     }
@@ -122,7 +159,6 @@ final class HybridAudioTrack: HybridAudioTrackSpec {
 
   func stop() throws {
     let listenersToNotify: [any Callback<(), Void>]
-    let timers: [DispatchSourceTimer]
     let shouldDecrement: Bool
 
     lock.lock()
@@ -136,13 +172,9 @@ final class HybridAudioTrack: HybridAudioTrackSpec {
     listenersToNotify = Array(endedListeners.values)
     endedListeners.removeAll()
     muteListeners.removeAll()
-    timers = levelListeners.values.map { $0.timer }
     levelListeners.removeAll()
     lock.unlock()
 
-    for timer in timers {
-      timer.cancel()
-    }
     nativeAudioTrack.isEnabled = false
     if shouldDecrement {
       WebRTCEngine.shared.adjustAudioTracks(-1)
@@ -191,9 +223,7 @@ final class HybridAudioTrack: HybridAudioTrackSpec {
     intervalMs: Double,
     listener: any Callback<(AudioLevelInfo), Void>
   ) throws -> ListenerSubscription {
-    let clampedMs = max(20, min(1000, Int(intervalMs)))
-    let timer = DispatchSource.makeTimerSource(queue: WebRTCEngine.shared.audioQueue)
-    timer.schedule(deadline: .now(), repeating: .milliseconds(clampedMs))
+    let clampedSeconds = CFTimeInterval(max(20, min(1000, Int(intervalMs)))) / 1000.0
 
     lock.lock()
     if isStopped {
@@ -202,27 +232,18 @@ final class HybridAudioTrack: HybridAudioTrackSpec {
     }
     let id = nextListenerId
     nextListenerId += 1
-    levelListeners[id] = (timer: timer, listener: listener)
+    levelListeners[id] = LevelListenerEntry(
+      intervalSeconds: clampedSeconds,
+      lastEmittedAt: 0.0,
+      listener: listener
+    )
     lock.unlock()
-
-    timer.setEventHandler { [weak self] in
-      guard let self else { return }
-      let rawLevel = self.currentAudioLevel()
-      let info = AudioLevelInfo(
-        level: rawLevel,
-        voiceDetected: rawLevel > 0.04,
-        timestampMs: Date().timeIntervalSince1970 * 1000.0
-      )
-      listener.callAndForget(info)
-    }
-    timer.resume()
 
     return ListenerSubscription(remove: Callback_void.native { [weak self] in
       guard let self else { return }
       self.lock.lock()
-      let entry = self.levelListeners.removeValue(forKey: id)
+      self.levelListeners.removeValue(forKey: id)
       self.lock.unlock()
-      entry?.timer.cancel()
     })
   }
 

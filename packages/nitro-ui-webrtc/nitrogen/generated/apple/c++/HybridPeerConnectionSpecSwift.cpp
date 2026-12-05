@@ -94,6 +94,13 @@ namespace margelo::nitro::webrtc {
     return std::move(__result.value());
   }
 
+  void HybridPeerConnectionSpecSwift::setConfiguration(const ::NitroWebRTC::RTCConfiguration& configuration) {
+    auto __result = _swiftPart.setConfiguration(configuration);
+    if (__result.hasError()) [[unlikely]] {
+      std::rethrow_exception(__result.error());
+    }
+  }
+
   void HybridPeerConnectionSpecSwift::restartIce() {
     auto __result = _swiftPart.restartIce();
     if (__result.hasError()) [[unlikely]] {
@@ -298,6 +305,7 @@ namespace margelo::nitro::webrtc {
       clazz.registerHybridMethod("setLocalDescription", &HybridPeerConnectionSpecSwift::setLocalDescription);
       clazz.registerHybridMethod("setRemoteDescription", &HybridPeerConnectionSpecSwift::setRemoteDescription);
       clazz.registerHybridMethod("addIceCandidate", &HybridPeerConnectionSpecSwift::addIceCandidate);
+      clazz.registerHybridMethod("setConfiguration", &HybridPeerConnectionSpecSwift::setConfiguration);
       clazz.registerHybridMethod("restartIce", &HybridPeerConnectionSpecSwift::restartIce);
       clazz.registerHybridMethod("getStats", &HybridPeerConnectionSpecSwift::getStats);
       clazz.registerHybridMethod("addTrack", &HybridPeerConnectionSpecSwift::addTrack);

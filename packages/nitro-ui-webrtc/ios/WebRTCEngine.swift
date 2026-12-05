@@ -24,6 +24,7 @@ final class WebRTCEngine {
   private var _activeVideoViews = 0
 
   private init() {
+    NitroWebRTCSPIBootstrap.ensureRegistered()
     warmUpAsync()
   }
 

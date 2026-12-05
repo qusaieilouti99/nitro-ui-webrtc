@@ -1,0 +1,57 @@
+{
+  "name": "nitro-ui-webrtc-web-compat",
+  "version": "0.1.0",
+  "description": "W3C WebRTC compatibility shim (RTCPeerConnection, RTCDataChannel, MediaStream, mediaDevices, globals) for nitro-ui-webrtc",
+  "author": "Qusai Eilouti",
+  "license": "MIT",
+  "type": "module",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://github.com/qusaieilouti99/nitro-ui-webrtc/tree/main/packages/nitro-ui-webrtc-web-compat#readme",
+  "bugs": {
+    "url": "https://github.com/qusaieilouti99/nitro-ui-webrtc/issues"
+  },
+  "keywords": [
+    "nitro-ui",
+    "webrtc",
+    "web-compat",
+    "rtcpeerconnection",
+    "w3c",
+    "shim"
+  ],
+  "files": [
+    "src",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/qusaieilouti99/nitro-ui-webrtc.git",
+    "directory": "packages/nitro-ui-webrtc-web-compat"
+  },
+  "peerDependencies": {
+    "nitro-ui-webrtc": "^0.1.0"
+  },
+  "devDependencies": {
+    "nitro-ui-webrtc": "workspace:*",
+    "typescript": "catalog:"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./globals": {
+      "types": "./src/globals.ts",
+      "default": "./src/globals.ts"
+    },
+    "./package.json": "./package.json"
+  }
+}

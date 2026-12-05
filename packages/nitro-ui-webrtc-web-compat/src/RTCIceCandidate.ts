@@ -1,4 +1,4 @@
-import type { IceCandidate } from '../specs/types/PeerConnectionTypes'
+import type { IceCandidate } from 'nitro-ui-webrtc'
 
 export class RTCIceCandidate {
   readonly candidate: string

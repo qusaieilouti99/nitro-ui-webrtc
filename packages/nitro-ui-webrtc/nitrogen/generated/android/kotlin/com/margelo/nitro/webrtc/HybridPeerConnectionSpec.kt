@@ -76,6 +76,10 @@ abstract class HybridPeerConnectionSpec: HybridObject() {
 
   @DoNotStrip
   @Keep
+  abstract fun setConfiguration(configuration: RTCConfiguration): Unit
+
+  @DoNotStrip
+  @Keep
   abstract fun restartIce(): Unit
 
   @DoNotStrip

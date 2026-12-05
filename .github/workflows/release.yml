@@ -49,6 +49,7 @@ jobs:
             clang++ -std=c++20 -O2 -Wall -Wextra $MODE \
               -fsanitize=address,undefined -fno-omit-frame-pointer \
               -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
+              -Ipackages/nitro-ui-webrtc/spi/c/include \
               packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
               packages/nitro-ui-webrtc-e2ee/test/cpp/sframe_crypto_test.cpp \
               -o /tmp/sframe_crypto_test
@@ -58,6 +59,7 @@ jobs:
               -fsanitize=address,undefined -fno-omit-frame-pointer \
               -Ipackages/nitro-ui-webrtc-e2ee/test/cpp/stubs \
               -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
+              -Ipackages/nitro-ui-webrtc/spi/c/include \
               -Ipackages/nitro-ui-webrtc-e2ee/nitrogen/generated/shared/c++/include \
               packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
               packages/nitro-ui-webrtc-e2ee/cpp/HybridKeyProvider.cpp \

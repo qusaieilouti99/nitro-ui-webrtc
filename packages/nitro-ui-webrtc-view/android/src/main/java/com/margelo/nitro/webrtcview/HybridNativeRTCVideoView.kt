@@ -10,9 +10,8 @@ import com.margelo.nitro.renderer.AndroidHost
 import com.margelo.nitro.renderer.NativeView
 import com.margelo.nitro.renderer.ViewOperations
 import com.margelo.nitro.renderer.ViewState
-import com.margelo.nitro.webrtc.WebRTCEngine
-import com.margelo.nitro.webrtc.WebRTCInitializer
-import org.webrtc.VideoTrack as NativeVideoTrack
+import com.margelo.nitro.webrtc.spi.NitroRegistrationToken
+import com.margelo.nitro.webrtc.spi.NitroWebRTCSPI
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -24,7 +23,7 @@ private constructor(
   override val nativeState: ViewState,
 ) : HybridNativeRTCVideoViewSpec(), NativeView, ViewOperations by nativeState {
   private val disposed = AtomicBoolean(false)
-  private var attachedNativeTrack: NativeVideoTrack? = null
+  private var sinkToken: NitroRegistrationToken? = null
 
   override var trackId: String? = null
     set(value) {
@@ -32,12 +31,8 @@ private constructor(
       if (field == value) return
       detachCurrentTrack()
       field = value
-      if (value != null) {
-        val nativeTrack = WebRTCEngine.findVideoTrack(value)
-        if (nativeTrack != null) {
-          attachedNativeTrack = nativeTrack
-          nativeTrack.addSink(hostView)
-        }
+      if (!value.isNullOrEmpty()) {
+        sinkToken = NitroWebRTCSPI.attachVideoSink(value, hostView)
       }
     }
 
@@ -66,7 +61,7 @@ private constructor(
 
   init {
     nativeState.bind(this)
-    WebRTCEngine.adjustVideoViews(1)
+    NitroWebRTCSPI.adjustActiveVideoViews(1)
     hostView.onFirstFrameCallback = {
       onFirstFrameRendered?.callAndForget()
     }
@@ -92,7 +87,7 @@ private constructor(
       hostView.onVideoSizeCallback = null
       detachCurrentTrack()
       hostView.teardownRenderer()
-      WebRTCEngine.adjustVideoViews(-1)
+      NitroWebRTCSPI.adjustActiveVideoViews(-1)
     }
     super.dispose()
   }
@@ -101,7 +96,7 @@ private constructor(
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
       return Promise.rejected(UnsupportedOperationException("Android PiP requires API 26+."))
     }
-    val activity = WebRTCInitializer.currentActivity?.get()
+    val activity = NitroWebRTCSPI.currentActivity
       ?: return Promise.rejected(IllegalStateException("No active Activity for Picture-in-Picture."))
     val (videoW, videoH) = hostView.lastVideoDimensions()
     val aspectRatio = computePiPAspectRatio(videoW, videoH)
@@ -128,15 +123,15 @@ private constructor(
     return Promise.parallel(snapshotExecutor) {
       val png = hostView.capturePNGBytes()
         ?: throw IllegalStateException("No video frame has been rendered yet.")
-      val outFile = File(WebRTCEngine.requireContext().cacheDir, "webrtc-frame-${UUID.randomUUID()}.png")
+      val outFile = File(NitroWebRTCSPI.appContext.cacheDir, "webrtc-frame-${UUID.randomUUID()}.png")
       outFile.writeBytes(png)
       outFile.absolutePath
     }
   }
 
   private fun detachCurrentTrack() {
-    attachedNativeTrack?.removeSink(hostView)
-    attachedNativeTrack = null
+    sinkToken?.cancel()
+    sinkToken = null
     hostView.resetFrameState()
   }
 

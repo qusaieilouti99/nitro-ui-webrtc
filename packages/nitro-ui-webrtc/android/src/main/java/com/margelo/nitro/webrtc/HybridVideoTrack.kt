@@ -1,6 +1,7 @@
 package com.margelo.nitro.webrtc
 
 import android.content.Context
+import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import com.margelo.nitro.core.Callback
@@ -12,6 +13,7 @@ import org.webrtc.CameraVideoCapturer
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack as NativeVideoTrack
+import kotlin.math.abs
 
 class HybridVideoTrack(
   internal val nativeVideoTrack: NativeVideoTrack,
@@ -32,6 +34,7 @@ class HybridVideoTrack(
 
   private val cachedId: String = nativeVideoTrack.id()
   @Volatile private var _enabled: Boolean = nativeVideoTrack.enabled()
+  @Volatile private var _muted: Boolean = false
   @Volatile private var _readyState: TrackReadyState =
     WebRTCConverters.toTrackReadyState(nativeVideoTrack.state())
 
@@ -40,7 +43,10 @@ class HybridVideoTrack(
   private var hasUnregistered = false
   private var torchEnabled = false
   private var cachedHasTorch = initialHasTorch
-  private var cachedMaxZoom = initialMaxZoom.coerceAtLeast(1.0)
+  // Upstream Android Camera2Session does not expose digital zoom control; report honest 1.0x ceiling
+  // while preserving hardware query metadata for future engine hooks.
+  @Suppress("unused")
+  private var hardwareMaxZoom = initialMaxZoom.coerceAtLeast(1.0)
   private var nextListenerId = 1L
   private val endedListeners = LinkedHashMap<Long, Callback<() -> Unit>>()
   private val muteListeners = LinkedHashMap<Long, Callback<(Boolean) -> Unit>>()
@@ -69,7 +75,7 @@ class HybridVideoTrack(
     }
 
   override val muted: Boolean
-    get() = !_enabled
+    get() = _muted
 
   override val readyState: TrackReadyState
     get() = _readyState
@@ -77,16 +83,60 @@ class HybridVideoTrack(
   override var enabled: Boolean
     get() = _enabled
     set(value) {
-      val previous = _enabled
       _enabled = value
       try {
         nativeVideoTrack.setEnabled(value)
       } catch (_: Throwable) {
       }
-      if (previous != value) {
-        emitMuteChange(!value)
-      }
     }
+
+  /** Updates source-driven muted state independently of [enabled] and notifies listeners. */
+  internal fun setSourceMuted(muted: Boolean) {
+    val changed: Boolean
+    synchronized(lock) {
+      changed = (_muted != muted)
+      _muted = muted
+    }
+    if (changed) {
+      emitMuteChange(muted)
+    }
+  }
+
+  /** Propagates dynamic resolution/fps updates from an external SPI video source. */
+  internal fun updateExternalSettings(width: Int, height: Int, fps: Int) {
+    synchronized(lock) {
+      currentWidth = width
+      currentHeight = height
+      currentFps = fps
+    }
+  }
+
+  /** Marks this track ended when its backing external SPI video source terminates natively. */
+  internal fun notifyExternalEnded() {
+    val listenersToNotify: List<Callback<() -> Unit>>
+    val shouldUnregister: Boolean
+    synchronized(lock) {
+      if (isStopped) return
+      isStopped = true
+      _readyState = TrackReadyState.ENDED
+      _enabled = false
+      shouldUnregister = !hasUnregistered
+      hasUnregistered = true
+      onStopCallback = null
+      listenersToNotify = endedListeners.values.toList()
+      endedListeners.clear()
+      muteListeners.clear()
+    }
+    try {
+      nativeVideoTrack.setEnabled(false)
+    } catch (_: Throwable) {
+    }
+    if (shouldUnregister) {
+      WebRTCEngine.unregisterVideoTrack(cachedId)
+      WebRTCEngine.adjustVideoTracks(-1)
+    }
+    listenersToNotify.forEach { it.callAndForget() }
+  }
 
   override fun stop() {
     val listenersToNotify: List<Callback<() -> Unit>>
@@ -158,13 +208,16 @@ class HybridVideoTrack(
   }
 
   override fun dispose() {
-    if (isLocal) {
+    val ownsCameraCapturer = synchronized(lock) { capturer != null }
+    if (ownsCameraCapturer) {
       stop()
     } else {
+      // Wrapper GC/dispose must NEVER stop an external source (only explicit JS `track.stop()` does).
       val shouldUnregister: Boolean
       synchronized(lock) {
         shouldUnregister = !hasUnregistered
         hasUnregistered = true
+        onStopCallback = null
         endedListeners.clear()
         muteListeners.clear()
       }
@@ -220,7 +273,7 @@ class HybridVideoTrack(
         deviceId = currentDeviceName,
         zoom = 1.0,
         minZoom = 1.0,
-        maxZoom = cachedMaxZoom,
+        maxZoom = 1.0,
         hasTorch = cachedHasTorch,
         torchEnabled = torchEnabled
       )
@@ -259,23 +312,60 @@ class HybridVideoTrack(
         IllegalStateException("Zoom is only available on local camera VideoTracks.")
       )
     }
+    if (!zoom.isFinite() || zoom < 1.0) {
+      return Promise.rejected(
+        IllegalArgumentException("Zoom factor must be a finite number >= 1.0.")
+      )
+    }
+    if (abs(zoom - 1.0) <= 1e-6) {
+      return Promise.resolved(Unit)
+    }
     return Promise.rejected(
-      UnsupportedOperationException("Camera2 zoom control requires a custom Camera2Session hook; coming in v0.2.")
+      UnsupportedOperationException(
+        "UNSUPPORTED: Camera zoom (> 1.0x) is not supported on the active Android Camera2 capture session."
+      )
     )
   }
 
   override fun setTorch(enabled: Boolean): Promise<Unit> {
     return Promise.parallel(WebRTCEngine.captureExecutor) {
-      val cameraId = synchronized(lock) {
-        if (capturer == null) null else currentDeviceName
-      } ?: throw IllegalStateException("Torch is only available on local camera VideoTracks.")
+      val cameraId: String
+      val hasTorch: Boolean
+      val currentlyOn: Boolean
+      synchronized(lock) {
+        if (capturer == null || currentDeviceName == null) {
+          throw IllegalStateException("Torch is only available on local camera VideoTracks.")
+        }
+        cameraId = currentDeviceName!!
+        hasTorch = cachedHasTorch
+        currentlyOn = torchEnabled
+      }
+      if (!hasTorch) {
+        throw UnsupportedOperationException("UNSUPPORTED: Torch is not available on the current camera.")
+      }
       val manager = WebRTCEngine.requireContext().getSystemService(Context.CAMERA_SERVICE) as CameraManager
-      manager.setTorchMode(cameraId, enabled)
-      synchronized(lock) { torchEnabled = enabled }
+      try {
+        manager.setTorchMode(cameraId, enabled)
+        synchronized(lock) { torchEnabled = enabled }
+      } catch (e: CameraAccessException) {
+        if (e.reason == CameraAccessException.CAMERA_IN_USE ||
+          e.reason == CameraAccessException.MAX_CAMERAS_IN_USE
+        ) {
+          if (!enabled && !currentlyOn) {
+            return@parallel
+          }
+          throw UnsupportedOperationException(
+            "UNSUPPORTED: Torch cannot be toggled while the Android Camera2 capture session exclusively owns camera '$cameraId'."
+          )
+        }
+        throw RuntimeException("Failed to toggle torch on camera '$cameraId': ${e.message}", e)
+      } catch (e: IllegalArgumentException) {
+        throw UnsupportedOperationException("UNSUPPORTED: Torch is not available on camera '$cameraId'.", e)
+      }
     }
   }
 
-  private fun refreshCameraMetadataAsync(isFrontCamera: Boolean) {
+  private fun refreshCameraMetadataAsync(isFrontCamera: Boolean, explicitDeviceName: String? = null) {
     WebRTCEngine.captureExecutor.execute {
       try {
         val ctx = WebRTCEngine.requireContext()
@@ -284,7 +374,7 @@ class HybridVideoTrack(
         } else {
           Camera1Enumerator(false)
         }
-        val matchedName = enumerator.deviceNames.firstOrNull {
+        val matchedName = explicitDeviceName ?: enumerator.deviceNames.firstOrNull {
           enumerator.isFrontFacing(it) == isFrontCamera
         }
         val (hasFlash, maxZoomRatio) = queryCamera2Capabilities(ctx, matchedName)
@@ -294,7 +384,7 @@ class HybridVideoTrack(
               currentDeviceName = matchedName
             }
             cachedHasTorch = hasFlash
-            cachedMaxZoom = maxZoomRatio
+            hardwareMaxZoom = maxZoomRatio
           }
         }
       } catch (_: Throwable) {
@@ -303,22 +393,90 @@ class HybridVideoTrack(
   }
 
   override fun applyConstraints(constraints: VideoConstraints): Promise<Unit> {
-    val activeCapturer = synchronized(lock) { capturer }
-      ?: return Promise.rejected(
-        IllegalStateException("Cannot applyConstraints() on a non-camera, remote, or stopped VideoTrack.")
-      )
+    val activeCapturer: CameraVideoCapturer
+    val curDevice: String?
+    val curFacing: CameraFacing
+    val targetWidth: Int
+    val targetHeight: Int
+    val targetFps: Int
 
-    return Promise.parallel(WebRTCEngine.captureExecutor) {
-      val targetWidth = constraints.width?.toInt() ?: currentWidth
-      val targetHeight = constraints.height?.toInt() ?: currentHeight
-      val targetFps = constraints.fps?.toInt() ?: currentFps
-      activeCapturer.changeCaptureFormat(targetWidth, targetHeight, targetFps)
-      synchronized(lock) {
-        currentWidth = targetWidth
-        currentHeight = targetHeight
-        currentFps = targetFps
+    synchronized(lock) {
+      activeCapturer = capturer
+        ?: return Promise.rejected(
+          IllegalStateException("Cannot applyConstraints() on a non-camera, remote, or stopped VideoTrack.")
+        )
+      curDevice = currentDeviceName
+      curFacing = currentFacing
+      targetWidth = constraints.width?.toInt() ?: currentWidth
+      targetHeight = constraints.height?.toInt() ?: currentHeight
+      targetFps = constraints.fps?.toInt() ?: currentFps
+    }
+
+    val promise = Promise<Unit>()
+    WebRTCEngine.captureExecutor.execute {
+      try {
+        val ctx = WebRTCEngine.requireContext()
+        val enumerator = if (Camera2Enumerator.isSupported(ctx)) {
+          Camera2Enumerator(ctx)
+        } else {
+          Camera1Enumerator(false)
+        }
+
+        val desiredDevice: String? = when {
+          constraints.deviceId != null -> {
+            enumerator.deviceNames.firstOrNull { it == constraints.deviceId }
+              ?: throw IllegalArgumentException("Camera device '${constraints.deviceId}' not found.")
+          }
+          constraints.facing != null && constraints.facing != curFacing -> {
+            val wantFront = constraints.facing == CameraFacing.FRONT
+            enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) == wantFront }
+              ?: throw IllegalStateException("No ${constraints.facing} camera device available.")
+          }
+          else -> null
+        }
+
+        val applyFormat: () -> Unit = {
+          try {
+            activeCapturer.changeCaptureFormat(targetWidth, targetHeight, targetFps)
+            synchronized(lock) {
+              currentWidth = targetWidth
+              currentHeight = targetHeight
+              currentFps = targetFps
+            }
+            promise.resolve(Unit)
+          } catch (error: Throwable) {
+            promise.reject(error)
+          }
+        }
+
+        if (desiredDevice != null && desiredDevice != curDevice) {
+          activeCapturer.switchCamera(
+            object : CameraVideoCapturer.CameraSwitchHandler {
+              override fun onCameraSwitchDone(isFrontCamera: Boolean) {
+                val newFacing = if (isFrontCamera) CameraFacing.FRONT else CameraFacing.BACK
+                synchronized(lock) {
+                  currentDeviceName = desiredDevice
+                  currentFacing = newFacing
+                  torchEnabled = false
+                }
+                refreshCameraMetadataAsync(isFrontCamera, explicitDeviceName = desiredDevice)
+                WebRTCEngine.captureExecutor.execute(applyFormat)
+              }
+
+              override fun onCameraSwitchError(errorDescription: String?) {
+                promise.reject(RuntimeException(errorDescription ?: "Failed to switch camera."))
+              }
+            },
+            desiredDevice
+          )
+        } else {
+          applyFormat()
+        }
+      } catch (error: Throwable) {
+        promise.reject(error)
       }
     }
+    return promise
   }
 
   private fun emitMuteChange(isMuted: Boolean) {

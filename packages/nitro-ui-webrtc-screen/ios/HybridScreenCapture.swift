@@ -5,9 +5,9 @@ internal import Darwin
 internal import Foundation
 internal import ImageIO
 internal import NitroModules
+internal import NitroWebRTCSPI
 internal import ReplayKit
 internal import UIKit
-internal import WebRTC
 
 final class HybridScreenCapture: HybridScreenCaptureSpec {
   private static let socketFileName = "nw.sock"
@@ -18,10 +18,7 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
   private static let lock = NSLock()
   private static var currentState: ScreenCaptureState = .idle
   private static var activeTrackId: String?
-  private static var activeTrack: RTCVideoTrack?
-  private static var activeSource: RTCVideoSource?
-  private static var activeCapturer: RTCVideoCapturer?
-  private static var activeFactory: RTCPeerConnectionFactory?
+  private static var activeSource: NitroExternalVideoSource?
   private static var broadcastReceiver: BroadcastSocketReceiver?
   private static var isObservingBroadcastNotifications = false
   private static var lastError: String?
@@ -60,31 +57,45 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
     teardownActiveSession(emitStopped: false)
     updateStatus(state: .starting, trackId: nil, error: nil)
 
-    let factory = resolveSharedFactory()
-    let source = factory.videoSource()
-    applyOutputFormat(to: source, options: options)
+    let dimensions = resolveCaptureDimensions(options: options)
+    var createdTrackId: String?
+    let externalSource: NitroExternalVideoSource
+    do {
+      externalSource = try NitroWebRTCSPI.shared.createExternalVideoSource(
+        width: dimensions.width,
+        height: dimensions.height,
+        fps: dimensions.fps,
+        onStop: {
+          lock.lock()
+          let expectedId = createdTrackId
+          lock.unlock()
+          stopCaptureFromTrack(expectedTrackId: expectedId)
+        }
+      )
+    } catch {
+      let err = error.localizedDescription
+      updateStatus(state: .error, trackId: nil, error: err)
+      promise.reject(error: RuntimeError(err))
+      return promise
+    }
 
-    let trackId = "screen-\(UUID().uuidString)"
-    let track = factory.videoTrack(with: source, trackId: trackId)
-    let capturer = RTCVideoCapturer(delegate: source)
+    let trackId = externalSource.trackId
 
     lock.lock()
-    activeFactory = factory
-    activeSource = source
-    activeCapturer = capturer
-    activeTrack = track
+    createdTrackId = trackId
+    activeSource = externalSource
     activeTrackId = trackId
     lock.unlock()
 
-    registerTrackInCore(track)
-    registerStopHandlerInCore(trackId: trackId) {
-      stopCaptureFromTrack()
-    }
-
     recorder.startCapture(handler: { sampleBuffer, sampleBufferType, error in
       if let error {
-        teardownActiveSession(emitStopped: false)
-        updateStatus(state: .error, trackId: nil, error: error.localizedDescription)
+        lock.lock()
+        let isCurrentSession = (activeTrackId == trackId)
+        lock.unlock()
+        if isCurrentSession {
+          teardownActiveSession(emitStopped: false)
+          updateStatus(state: .error, trackId: nil, error: error.localizedDescription)
+        }
         return
       }
       guard sampleBufferType == .video,
@@ -93,15 +104,23 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
       }
       let timestampSec = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
       let timestampNs = timestampSec.isFinite ? Int64(timestampSec * 1_000_000_000) : 0
-      let rotation = extractRotation(from: sampleBuffer)
-      let rtcBuffer = RTCCVPixelBuffer(pixelBuffer: pixelBuffer)
-      let rawFrame = RTCVideoFrame(buffer: rtcBuffer, rotation: rotation, timeStampNs: timestampNs)
-      let processed = processFrameInCore(rawFrame, trackId: trackId)
-      source.capturer(capturer, didCapture: processed)
+      let rotation = extractRotationDegrees(from: sampleBuffer)
+      externalSource.pushFrame(
+        NitroVideoFrame(
+          pixelBuffer: pixelBuffer,
+          rotation: rotation,
+          timestampNs: timestampNs
+        )
+      )
     }, completionHandler: { error in
       if let error {
-        teardownActiveSession(emitStopped: false)
-        updateStatus(state: .error, trackId: nil, error: error.localizedDescription)
+        lock.lock()
+        let isCurrentSession = (activeTrackId == trackId)
+        lock.unlock()
+        if isCurrentSession {
+          teardownActiveSession(emitStopped: false)
+          updateStatus(state: .error, trackId: nil, error: error.localizedDescription)
+        }
         promise.reject(error: RuntimeError(error.localizedDescription))
       } else {
         updateStatus(state: .capturing, trackId: trackId, error: nil)
@@ -172,13 +191,29 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
       }
 
       let socketPath = buildSocketPath(containerURL: containerURL)
-      let factory = resolveSharedFactory()
-      let source = factory.videoSource()
-      applyOutputFormat(to: source, options: options)
+      let dimensions = resolveCaptureDimensions(options: options)
+      var createdTrackId: String?
+      let externalSource: NitroExternalVideoSource
+      do {
+        externalSource = try NitroWebRTCSPI.shared.createExternalVideoSource(
+          width: dimensions.width,
+          height: dimensions.height,
+          fps: dimensions.fps,
+          onStop: {
+            lock.lock()
+            let expectedId = createdTrackId
+            lock.unlock()
+            stopCaptureFromTrack(expectedTrackId: expectedId)
+          }
+        )
+      } catch {
+        let err = error.localizedDescription
+        updateStatus(state: .error, trackId: nil, error: err)
+        promise.reject(error: RuntimeError(err))
+        return
+      }
 
-      let trackId = "screen-\(UUID().uuidString)"
-      let track = factory.videoTrack(with: source, trackId: trackId)
-      let capturer = RTCVideoCapturer(delegate: source)
+      let trackId = externalSource.trackId
 
       let receiver = BroadcastSocketReceiver(socketPath: socketPath) { frame in
         lock.lock()
@@ -187,13 +222,13 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
         if needsCapturingTransition {
           updateStatus(state: .capturing, trackId: trackId, error: nil)
         }
-        let processed = processFrameInCore(frame, trackId: trackId)
-        source.capturer(capturer, didCapture: processed)
+        externalSource.pushFrame(frame)
       }
 
       do {
         try receiver.start()
       } catch {
+        externalSource.end()
         let err = "Failed to start broadcast socket receiver: \(error.localizedDescription)"
         updateStatus(state: .error, trackId: nil, error: err)
         promise.reject(error: RuntimeError(err))
@@ -201,18 +236,12 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
       }
 
       lock.lock()
-      activeFactory = factory
-      activeSource = source
-      activeCapturer = capturer
-      activeTrack = track
+      createdTrackId = trackId
+      activeSource = externalSource
       activeTrackId = trackId
       broadcastReceiver = receiver
       lock.unlock()
 
-      registerTrackInCore(track)
-      registerStopHandlerInCore(trackId: trackId) {
-        stopCaptureFromTrack()
-      }
       registerBroadcastDarwinObservers()
       preparedTrackId = trackId
     }
@@ -303,7 +332,12 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
     teardownActiveSession(emitStopped: true)
   }
 
-  private static func stopCaptureFromTrack() {
+  private static func stopCaptureFromTrack(expectedTrackId: String?) {
+    lock.lock()
+    let matchesActive = (expectedTrackId != nil && activeTrackId == expectedTrackId)
+    lock.unlock()
+    guard matchesActive else { return }
+
     teardownActiveSession(emitStopped: false)
     let recorder = RPScreenRecorder.shared()
     if recorder.isRecording {
@@ -319,29 +353,22 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
     unregisterBroadcastDarwinObservers()
 
     lock.lock()
-    let oldTrackId = activeTrackId
+    let oldSource = activeSource
     let oldReceiver = broadcastReceiver
     broadcastReceiver = nil
-    activeTrack = nil
     activeSource = nil
-    activeCapturer = nil
-    activeFactory = nil
     activeTrackId = nil
     lock.unlock()
 
     oldReceiver?.stop()
-
-    if let oldTrackId {
-      registerStopHandlerInCore(trackId: oldTrackId, handler: nil)
-      unregisterTrackInCore(oldTrackId)
-    }
+    oldSource?.end()
 
     if emitStopped {
       updateStatus(state: .stopped, trackId: nil, error: nil)
     }
   }
 
-  // MARK: - Helpers & Core Bridge
+  // MARK: - Helpers
 
   private static func buildSocketPath(containerURL: URL) -> String {
     // Normalize /private/var/ -> /var/ (saves 8 bytes) so the App Group socket path fits
@@ -353,31 +380,32 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
     return (basePath as NSString).appendingPathComponent(socketFileName)
   }
 
-  private static func applyOutputFormat(to source: RTCVideoSource, options: ScreenCaptureOptions) {
-    guard options.width != nil || options.height != nil || options.fps != nil else { return }
+  private static func resolveCaptureDimensions(
+    options: ScreenCaptureOptions
+  ) -> (width: Int32, height: Int32, fps: Int32) {
     let width = Int32(max(16, Int(options.width ?? 1280)))
     let height = Int32(max(16, Int(options.height ?? 720)))
     let fps = Int32(max(1, Int(options.fps ?? 30)))
-    source.adaptOutputFormat(toWidth: width, height: height, fps: fps)
+    return (width, height, fps)
   }
 
-  private static func extractRotation(from sampleBuffer: CMSampleBuffer) -> RTCVideoRotation {
+  private static func extractRotationDegrees(from sampleBuffer: CMSampleBuffer) -> Int32 {
     guard let raw = CMGetAttachment(
       sampleBuffer,
       key: RPVideoSampleOrientationKey as CFString,
       attachmentModeOut: nil
     ) else {
-      return ._0
+      return 0
     }
     guard let num = raw as? NSNumber,
           let orientation = CGImagePropertyOrientation(rawValue: num.uint32Value) else {
-      return ._0
+      return 0
     }
     switch orientation {
-    case .up, .upMirrored: return ._0
-    case .right, .rightMirrored: return ._90
-    case .down, .downMirrored: return ._180
-    case .left, .leftMirrored: return ._270
+    case .up, .upMirrored: return 0
+    case .right, .rightMirrored: return 90
+    case .down, .downMirrored: return 180
+    case .left, .leftMirrored: return 270
     }
   }
 
@@ -410,60 +438,6 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
       listener.callAndForget(status)
     }
   }
-
-  private static func resolveSharedFactory() -> RTCPeerConnectionFactory {
-    if let cls = NSClassFromString("NitroWebRTCTrackRegistry") as? NSObject.Type {
-      let sel = NSSelectorFromString("sharedFactory")
-      if cls.responds(to: sel),
-         let factory = cls.perform(sel)?.takeUnretainedValue() as? RTCPeerConnectionFactory {
-        return factory
-      }
-    }
-    RTCInitializeSSL()
-    return RTCPeerConnectionFactory(
-      encoderFactory: RTCDefaultVideoEncoderFactory(),
-      decoderFactory: RTCDefaultVideoDecoderFactory()
-    )
-  }
-
-  private static func processFrameInCore(_ frame: RTCVideoFrame, trackId: String) -> RTCVideoFrame {
-    guard let cls = NSClassFromString("NitroWebRTCTrackRegistry") as? NSObject.Type else {
-      return frame
-    }
-    let sel = NSSelectorFromString("processFrame:trackId:")
-    guard cls.responds(to: sel),
-          let result = cls.perform(sel, with: frame, with: trackId)?.takeUnretainedValue() as? RTCVideoFrame else {
-      return frame
-    }
-    return result
-  }
-
-  private static func registerTrackInCore(_ track: RTCVideoTrack) {
-    guard let cls = NSClassFromString("NitroWebRTCTrackRegistry") as? NSObject.Type else { return }
-    let sel = NSSelectorFromString("registerTrack:")
-    if cls.responds(to: sel) {
-      _ = cls.perform(sel, with: track)
-    }
-  }
-
-  private static func unregisterTrackInCore(_ trackId: String) {
-    guard let cls = NSClassFromString("NitroWebRTCTrackRegistry") as? NSObject.Type else { return }
-    let sel = NSSelectorFromString("unregisterTrackId:")
-    if cls.responds(to: sel) {
-      _ = cls.perform(sel, with: trackId)
-    }
-  }
-
-  private static func registerStopHandlerInCore(
-    trackId: String,
-    handler: (@convention(block) () -> Void)?
-  ) {
-    guard let cls = NSClassFromString("NitroWebRTCTrackRegistry") as? NSObject.Type else { return }
-    let sel = NSSelectorFromString("registerStopHandlerForTrackId:block:")
-    guard cls.responds(to: sel) else { return }
-    let blockObj: AnyObject? = handler.map { $0 as AnyObject }
-    _ = cls.perform(sel, with: trackId, with: blockObj)
-  }
 }
 
 // MARK: - App Group Unix Domain Socket Broadcast Receiver
@@ -475,7 +449,7 @@ private final class BroadcastSocketReceiver {
   private static let stopControlByte: UInt8 = 0x01
 
   private let socketPath: String
-  private let onFrame: (RTCVideoFrame) -> Void
+  private let onFrame: (NitroVideoFrame) -> Void
   private let queue = DispatchQueue(
     label: "com.nitroui.webrtcscreen.broadcast.receiver",
     qos: .userInteractive
@@ -491,7 +465,7 @@ private final class BroadcastSocketReceiver {
   private var poolFormat: OSType = 0
   private var payloadScratch = [UInt8]()
 
-  init(socketPath: String, onFrame: @escaping (RTCVideoFrame) -> Void) {
+  init(socketPath: String, onFrame: @escaping (NitroVideoFrame) -> Void) {
     self.socketPath = socketPath
     self.onFrame = onFrame
   }
@@ -666,9 +640,12 @@ private final class BroadcastSocketReceiver {
           return true
         }
 
-        let rotation = rtcRotation(fromDegrees: rotationDeg)
-        let rtcBuffer = RTCCVPixelBuffer(pixelBuffer: pixelBuffer)
-        let frame = RTCVideoFrame(buffer: rtcBuffer, rotation: rotation, timeStampNs: timestampNs)
+        let rotation = normalizedRotationDegrees(rotationDeg)
+        let frame = NitroVideoFrame(
+          pixelBuffer: pixelBuffer,
+          rotation: rotation,
+          timestampNs: timestampNs
+        )
         onFrame(frame)
         return true
       }
@@ -828,12 +805,12 @@ private final class BroadcastSocketReceiver {
     return Int64(bitPattern: value)
   }
 
-  private func rtcRotation(fromDegrees deg: UInt32) -> RTCVideoRotation {
+  private func normalizedRotationDegrees(_ deg: UInt32) -> Int32 {
     switch deg {
-    case 90: return ._90
-    case 180: return ._180
-    case 270: return ._270
-    default: return ._0
+    case 90: return 90
+    case 180: return 180
+    case 270: return 270
+    default: return 0
     }
   }
 }

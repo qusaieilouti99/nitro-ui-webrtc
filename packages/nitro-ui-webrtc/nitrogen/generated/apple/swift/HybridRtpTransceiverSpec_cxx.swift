@@ -184,6 +184,30 @@ public final class HybridRtpTransceiverSpec_cxx {
 
   // Static methods
 
+  public class func getSenderCapabilities(kind: MediaKind, __onResult: UnsafeRawPointer) -> bridge.Result_void {
+    do {
+      let value = try HybridRtpTransceiver.getSenderCapabilities(kind: kind)
+      withUnsafePointer(to: value) { pointer in
+        margelo.nitro.SwiftResultConsumer.consume(__onResult, UnsafeRawPointer(pointer))
+      }
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
+
+  public class func getReceiverCapabilities(kind: MediaKind, __onResult: UnsafeRawPointer) -> bridge.Result_void {
+    do {
+      let value = try HybridRtpTransceiver.getReceiverCapabilities(kind: kind)
+      withUnsafePointer(to: value) { pointer in
+        margelo.nitro.SwiftResultConsumer.consume(__onResult, UnsafeRawPointer(pointer))
+      }
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
+
   public class func getCapabilities(kind: MediaKind, __onResult: UnsafeRawPointer) -> bridge.Result_void {
     do {
       let value = try HybridRtpTransceiver.getCapabilities(kind: kind)

@@ -6,19 +6,19 @@ import android.content.Intent
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import com.margelo.nitro.core.Callback
 import com.margelo.nitro.core.Promise
 import com.margelo.nitro.core.callAndForget
-import com.margelo.nitro.webrtc.WebRTCEngine
-import com.margelo.nitro.webrtc.WebRTCInitializer
+import com.margelo.nitro.webrtc.spi.NitroExternalVideoSource
+import com.margelo.nitro.webrtc.spi.NitroVideoFrame
+import com.margelo.nitro.webrtc.spi.NitroWebRTCSPI
 import org.webrtc.CapturerObserver
 import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoFrame
-import org.webrtc.VideoSource
-import org.webrtc.VideoTrack as NativeVideoTrack
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 
@@ -30,8 +30,7 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
     private var lastError: String? = null
     private var capturer: ScreenCapturerAndroid? = null
     private var helper: SurfaceTextureHelper? = null
-    private var videoSource: VideoSource? = null
-    private var videoTrack: NativeVideoTrack? = null
+    private var externalSource: NitroExternalVideoSource? = null
     private var nextListenerId = 1L
     private val listeners = LinkedHashMap<Long, Callback<(ScreenCaptureStatus) -> Unit>>()
 
@@ -60,22 +59,22 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
     override fun getStatus(): ScreenCaptureStatus = snapshotStatus()
 
     override fun startCapture(options: ScreenCaptureOptions): Promise<ScreenCaptureStatus> {
-      val ctx = WebRTCEngine.requireContext()
+      val ctx = NitroWebRTCSPI.appContext
       val promise = Promise<ScreenCaptureStatus>()
 
       // Consume any legacy one-shot intent once without caching/reusing across sessions.
       val legacyIntent = legacyProjectionIntent.getAndSet(null)
       if (legacyIntent != null) {
         updateStatus(ScreenCaptureState.STARTING, null, null)
-        WebRTCEngine.captureExecutor.execute {
+        NitroWebRTCSPI.captureExecutor.execute {
           startWithConsentIntent(ctx, legacyIntent, options, promise)
         }
         return promise
       }
 
-      val activity = WebRTCInitializer.currentActivity?.get()
+      val activity = NitroWebRTCSPI.currentActivity as? ComponentActivity
       if (activity == null) {
-        val msg = "No active Activity available to request MediaProjection consent."
+        val msg = "No active ComponentActivity available to request MediaProjection consent."
         updateStatus(ScreenCaptureState.ERROR, null, msg)
         promise.reject(IllegalStateException(msg))
         return promise
@@ -100,7 +99,7 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
             }
 
             // Android 14+ single-use token compliance: consume consentIntent once on the capture thread.
-            WebRTCEngine.captureExecutor.execute {
+            NitroWebRTCSPI.captureExecutor.execute {
               startWithConsentIntent(ctx, consentIntent, options, promise)
             }
           }
@@ -120,7 +119,7 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
     }
 
     override fun stopCapture(): Promise<Unit> {
-      return Promise.parallel(WebRTCEngine.captureExecutor) {
+      return Promise.parallel(NitroWebRTCSPI.captureExecutor) {
         stopInternal()
       }
     }
@@ -149,9 +148,8 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
 
       var localCapturer: ScreenCapturerAndroid? = null
       var localHelper: SurfaceTextureHelper? = null
-      var localSource: VideoSource? = null
+      var localExternalSource: NitroExternalVideoSource? = null
       var foregroundStarted = false
-      val trackId = "screen-${UUID.randomUUID()}"
 
       try {
         // Wait until startForeground(..., FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) has actually
@@ -163,20 +161,46 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
         val height = (options.height?.toInt() ?: 720).coerceAtLeast(16)
         val fps = (options.fps?.toInt() ?: 30).coerceAtLeast(1)
 
+        val sourceRef = AtomicReference<NitroExternalVideoSource?>(null)
+        val source = NitroWebRTCSPI.createExternalVideoSource(
+          width = width,
+          height = height,
+          fps = fps,
+          isScreencast = true,
+        ) {
+          NitroWebRTCSPI.captureExecutor.execute {
+            stopInternal(emitStopped = true, expectedSource = sourceRef.get())
+          }
+        }
+        sourceRef.set(source)
+        localExternalSource = source
+        val trackId = source.trackId
+
         val screenCapturer = ScreenCapturerAndroid(consentIntent, object : MediaProjection.Callback() {
           override fun onStop() {
             // Never block the main thread during teardown.
-            WebRTCEngine.captureExecutor.execute {
-              stopInternal(emitStopped = true)
+            NitroWebRTCSPI.captureExecutor.execute {
+              stopInternal(emitStopped = true, expectedSource = sourceRef.get())
             }
           }
 
-          override fun onCapturedContentResize(width: Int, height: Int) {
-            if (width > 0 && height > 0) {
-              WebRTCEngine.captureExecutor.execute {
-                val active = synchronized(lock) { capturer }
+          override fun onCapturedContentResize(resizedWidth: Int, resizedHeight: Int) {
+            if (resizedWidth > 0 && resizedHeight > 0) {
+              NitroWebRTCSPI.captureExecutor.execute {
+                val activeCapturer: ScreenCapturerAndroid?
+                val activeSource: NitroExternalVideoSource?
+                synchronized(lock) {
+                  if (externalSource === sourceRef.get()) {
+                    activeCapturer = capturer
+                    activeSource = externalSource
+                  } else {
+                    activeCapturer = null
+                    activeSource = null
+                  }
+                }
                 try {
-                  active?.changeCaptureFormat(width, height, fps)
+                  activeCapturer?.changeCaptureFormat(resizedWidth, resizedHeight, fps)
+                  activeSource?.updateSettings(resizedWidth, resizedHeight, fps)
                 } catch (_: Throwable) {
                 }
               }
@@ -187,65 +211,36 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
 
         val surfaceHelper = SurfaceTextureHelper.create(
           "NitroWebRTC-ScreenCapture",
-          WebRTCEngine.eglBase.eglBaseContext
+          NitroWebRTCSPI.sharedEglBase.eglBaseContext
         )
         localHelper = surfaceHelper
 
-        val factory = WebRTCEngine.factory
-        val source = factory.createVideoSource(true)
-        localSource = source
+        val observer = object : CapturerObserver {
+          override fun onCapturerStarted(success: Boolean) {}
 
-        val delegateObserver = source.capturerObserver
-        val processingObserver = object : CapturerObserver {
-          override fun onCapturerStarted(success: Boolean) {
-            delegateObserver.onCapturerStarted(success)
-          }
-
-          override fun onCapturerStopped() {
-            delegateObserver.onCapturerStopped()
-          }
+          override fun onCapturerStopped() {}
 
           override fun onFrameCaptured(frame: VideoFrame) {
-            val processed = WebRTCEngine.processCapturedFrame(trackId, frame)
-            if (processed !== frame) {
-              try {
-                delegateObserver.onFrameCaptured(processed)
-              } finally {
-                processed.release()
-              }
-            } else {
-              delegateObserver.onFrameCaptured(frame)
-            }
+            source.pushFrame(NitroVideoFrame(frame))
           }
         }
 
-        screenCapturer.initialize(surfaceHelper, ctx, processingObserver)
+        screenCapturer.initialize(surfaceHelper, ctx, observer)
         screenCapturer.startCapture(width, height, fps)
-
-        val track = factory.createVideoTrack(trackId, source)
-        WebRTCEngine.registerVideoTrack(track)
-        WebRTCEngine.registerTrackStopHandler(trackId) {
-          WebRTCEngine.captureExecutor.execute {
-            stopInternal(emitStopped = true)
-          }
-        }
 
         synchronized(lock) {
           capturer = screenCapturer
           helper = surfaceHelper
-          videoSource = source
-          videoTrack = track
+          externalSource = source
         }
 
         updateStatus(ScreenCaptureState.CAPTURING, trackId, null)
         promise.resolve(snapshotStatus())
       } catch (error: Throwable) {
-        try { WebRTCEngine.unregisterTrackStopHandler(trackId) } catch (_: Throwable) {}
-        try { WebRTCEngine.unregisterVideoTrack(trackId) } catch (_: Throwable) {}
+        try { localExternalSource?.end() } catch (_: Throwable) {}
         try { localCapturer?.stopCapture() } catch (_: Throwable) {}
         try { localCapturer?.dispose() } catch (_: Throwable) {}
         try { localHelper?.dispose() } catch (_: Throwable) {}
-        try { localSource?.dispose() } catch (_: Throwable) {}
         if (foregroundStarted) {
           ScreenCaptureForegroundService.stop(ctx)
         }
@@ -255,32 +250,31 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
       }
     }
 
-    private fun stopInternal(emitStopped: Boolean = true) {
+    private fun stopInternal(
+      emitStopped: Boolean = true,
+      expectedSource: NitroExternalVideoSource? = null,
+    ) {
       val oldCapturer: ScreenCapturerAndroid?
       val oldHelper: SurfaceTextureHelper?
-      val oldSource: VideoSource?
-      val oldTrackId: String?
+      val oldExternalSource: NitroExternalVideoSource?
 
       synchronized(lock) {
+        if (expectedSource != null && externalSource !== expectedSource) {
+          return
+        }
         oldCapturer = capturer
         oldHelper = helper
-        oldSource = videoSource
-        oldTrackId = activeTrackId
+        oldExternalSource = externalSource
         capturer = null
         helper = null
-        videoSource = null
-        videoTrack = null
+        externalSource = null
       }
 
-      if (oldTrackId != null) {
-        WebRTCEngine.unregisterTrackStopHandler(oldTrackId)
-        WebRTCEngine.unregisterVideoTrack(oldTrackId)
-      }
+      try { oldExternalSource?.end() } catch (_: Throwable) {}
       try { oldCapturer?.stopCapture() } catch (_: Throwable) {}
       try { oldCapturer?.dispose() } catch (_: Throwable) {}
       try { oldHelper?.dispose() } catch (_: Throwable) {}
-      try { oldSource?.dispose() } catch (_: Throwable) {}
-      try { ScreenCaptureForegroundService.stop(WebRTCEngine.requireContext()) } catch (_: Throwable) {}
+      try { ScreenCaptureForegroundService.stop(NitroWebRTCSPI.appContext) } catch (_: Throwable) {}
 
       if (emitStopped) {
         updateStatus(ScreenCaptureState.STOPPED, null, null)

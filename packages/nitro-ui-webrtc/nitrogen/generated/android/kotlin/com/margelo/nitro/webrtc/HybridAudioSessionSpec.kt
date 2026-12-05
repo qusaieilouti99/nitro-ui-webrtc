@@ -71,6 +71,8 @@ abstract class HybridAudioSessionSpec: HybridObject() {
 
     fun selectRoute(kind: AudioRouteKind): Promise<Unit>
 
+    fun selectRouteById(routeId: String): Promise<Unit>
+
     fun addOnRouteChangeListener(listener: Callback<(routes: Array<AudioRoute>) -> Unit>): ListenerSubscription
   }
 
@@ -107,6 +109,13 @@ abstract class HybridAudioSessionSpec: HybridObject() {
     @Keep
     private fun selectRoute_cxx(kind: AudioRouteKind): Promise<Unit> {
       return HybridAudioSession.selectRoute(kind)
+    }
+
+    @JvmStatic
+    @DoNotStrip
+    @Keep
+    private fun selectRouteById_cxx(routeId: String): Promise<Unit> {
+      return HybridAudioSession.selectRouteById(routeId)
     }
 
     @JvmStatic

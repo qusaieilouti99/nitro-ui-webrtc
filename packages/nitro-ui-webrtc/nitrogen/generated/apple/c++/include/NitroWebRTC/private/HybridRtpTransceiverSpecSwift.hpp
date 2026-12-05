@@ -67,6 +67,8 @@ namespace margelo::nitro::webrtc {
     void setCodecPreferences(const swift::Array<::NitroWebRTC::RtpCodecCapability>& codecs);
     void stop();
     // Static methods
+    static swift::Array<::NitroWebRTC::RtpCodecCapability> getSenderCapabilities(::NitroWebRTC::MediaKind kind);
+    static swift::Array<::NitroWebRTC::RtpCodecCapability> getReceiverCapabilities(::NitroWebRTC::MediaKind kind);
     static swift::Array<::NitroWebRTC::RtpCodecCapability> getCapabilities(::NitroWebRTC::MediaKind kind);
 
   protected:

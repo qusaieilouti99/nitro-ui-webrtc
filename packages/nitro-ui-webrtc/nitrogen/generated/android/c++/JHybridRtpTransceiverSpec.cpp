@@ -24,6 +24,18 @@ namespace margelo::nitro::webrtc {
 
   JHybridRtpTransceiverSpec::~JHybridRtpTransceiverSpec() = default;
 
+  jni::local_ref<jni::JArrayClass<JRtpCodecCapability>> JHybridRtpTransceiverSpec::getSenderCapabilities(const jni::local_ref<JMediaKind>& kind) {
+    static const auto __method = JHybridRtpTransceiverSpec::JavaPart::javaClassStatic()->getStaticMethod<jni::local_ref<jni::JArrayClass<JRtpCodecCapability>>(jni::alias_ref<JMediaKind> /* kind */)>("getSenderCapabilities_cxx");
+    auto __result = __method(JHybridRtpTransceiverSpec::JavaPart::javaClassStatic(), kind);
+    return __result;
+  }
+
+  jni::local_ref<jni::JArrayClass<JRtpCodecCapability>> JHybridRtpTransceiverSpec::getReceiverCapabilities(const jni::local_ref<JMediaKind>& kind) {
+    static const auto __method = JHybridRtpTransceiverSpec::JavaPart::javaClassStatic()->getStaticMethod<jni::local_ref<jni::JArrayClass<JRtpCodecCapability>>(jni::alias_ref<JMediaKind> /* kind */)>("getReceiverCapabilities_cxx");
+    auto __result = __method(JHybridRtpTransceiverSpec::JavaPart::javaClassStatic(), kind);
+    return __result;
+  }
+
   jni::local_ref<jni::JArrayClass<JRtpCodecCapability>> JHybridRtpTransceiverSpec::getCapabilities(const jni::local_ref<JMediaKind>& kind) {
     static const auto __method = JHybridRtpTransceiverSpec::JavaPart::javaClassStatic()->getStaticMethod<jni::local_ref<jni::JArrayClass<JRtpCodecCapability>>(jni::alias_ref<JMediaKind> /* kind */)>("getCapabilities_cxx");
     auto __result = __method(JHybridRtpTransceiverSpec::JavaPart::javaClassStatic(), kind);
@@ -40,6 +52,8 @@ namespace margelo::nitro::webrtc {
       clazz.registerHybridProperty("receiver", &JHybridRtpTransceiverSpec::getReceiver);
       clazz.registerHybridMethod("setCodecPreferences", &JHybridRtpTransceiverSpec::setCodecPreferences);
       clazz.registerHybridMethod("stop", &JHybridRtpTransceiverSpec::stop);
+      clazz.registerStaticHybridMethod("getSenderCapabilities", &JHybridRtpTransceiverSpec::getSenderCapabilities);
+      clazz.registerStaticHybridMethod("getReceiverCapabilities", &JHybridRtpTransceiverSpec::getReceiverCapabilities);
       clazz.registerStaticHybridMethod("getCapabilities", &JHybridRtpTransceiverSpec::getCapabilities);
     });
     return hybridClass;

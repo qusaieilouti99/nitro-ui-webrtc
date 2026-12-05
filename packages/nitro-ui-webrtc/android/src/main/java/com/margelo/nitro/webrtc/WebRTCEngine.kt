@@ -2,14 +2,24 @@ package com.margelo.nitro.webrtc
 
 import android.content.Context
 import android.os.SystemClock
+import com.margelo.nitro.webrtc.spi.NitroExternalVideoSource
+import com.margelo.nitro.webrtc.spi.NitroRegistrationToken
+import com.margelo.nitro.webrtc.spi.NitroVideoFrame
+import com.margelo.nitro.webrtc.spi.NitroVideoFrameProcessor
+import com.margelo.nitro.webrtc.spi.NitroVideoProcessResult
+import com.margelo.nitro.webrtc.spi.NitroVideoProcessorStage
+import com.margelo.nitro.webrtc.spi.NitroVideoSink
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
 import org.webrtc.EglBase
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.VideoFrame
+import org.webrtc.VideoSink as NativeVideoSink
+import org.webrtc.VideoSource
 import org.webrtc.VideoTrack as NativeVideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.lang.ref.WeakReference
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -21,12 +31,246 @@ import kotlin.math.sqrt
 /**
  * Process-wide singleton managing the upstream Chromium WebRTC factory, a single shared
  * `EglBase` OpenGL context (preventing multi-view EGL OOM crashes), dedicated off-main-thread
- * executors, composable frame/audio processor chains, and live resource counters.
+ * executors, composable staged frame/audio processor chains, auto-binding video sinks,
+ * external video sources, and live resource counters.
  */
 object WebRTCEngine {
   const val CHROMIUM_MILESTONE = "M150"
   private const val DEFAULT_PROCESSOR_KEY = "__default__"
   private const val LOCAL_AUDIO_STALE_MS = 300L
+
+  internal data class ExternalTrackMetadata(
+    val width: Int,
+    val height: Int,
+    val fps: Int,
+  )
+
+  private class ProcessorEntry(
+    val registrationId: String,
+    val id: String,
+    val stage: NitroVideoProcessorStage,
+    val sequence: Long,
+    val legacyProcessor: ((VideoFrame) -> VideoFrame)? = null,
+    val spiProcessor: NitroVideoFrameProcessor? = null,
+  )
+
+  private class NativeSinkAdapter(
+    initialSink: NitroVideoSink,
+  ) : NativeVideoSink {
+    @Volatile
+    private var sink: NitroVideoSink? = initialSink
+
+    fun invalidate() {
+      sink = null
+    }
+
+    override fun onFrame(frame: VideoFrame) {
+      val activeSink = sink ?: return
+      activeSink.onFrame(NitroVideoFrame(frame))
+    }
+  }
+
+  private class VideoSinkBinding(
+    val trackId: String,
+    sink: NitroVideoSink,
+    private val onRemoveFromRegistry: () -> Unit,
+  ) : NitroRegistrationToken {
+    private val adapter = NativeSinkAdapter(sink)
+    private val attachLock = Any()
+    private var attachedTrack: NativeVideoTrack? = null
+    private var isCancelled = false
+
+    fun attach(track: NativeVideoTrack) {
+      synchronized(attachLock) {
+        if (isCancelled) return
+        if (attachedTrack === track) return
+        attachedTrack?.let { old ->
+          try {
+            old.removeSink(adapter)
+          } catch (_: Throwable) {
+          }
+        }
+        attachedTrack = track
+        try {
+          track.addSink(adapter)
+        } catch (_: Throwable) {
+          attachedTrack = null
+        }
+      }
+    }
+
+    fun detach(track: NativeVideoTrack?) {
+      synchronized(attachLock) {
+        val current = attachedTrack ?: return
+        if (track == null || current === track) {
+          try {
+            current.removeSink(adapter)
+          } catch (_: Throwable) {
+          }
+          attachedTrack = null
+        }
+      }
+    }
+
+    override fun cancel() {
+      val oldTrack: NativeVideoTrack?
+      synchronized(attachLock) {
+        if (isCancelled) return
+        isCancelled = true
+        oldTrack = attachedTrack
+        attachedTrack = null
+        adapter.invalidate()
+      }
+      onRemoveFromRegistry()
+      if (oldTrack != null) {
+        try {
+          oldTrack.removeSink(adapter)
+        } catch (_: Throwable) {
+        }
+      }
+    }
+  }
+
+  private class ExternalVideoSourceImpl(
+    width: Int,
+    height: Int,
+    fps: Int,
+    isScreencast: Boolean,
+    onStop: () -> Unit,
+  ) : NitroExternalVideoSource {
+    override val trackId: String
+
+    private val lock = Any()
+    private var source: VideoSource?
+    private var track: NativeVideoTrack?
+    private var onStopCallback: (() -> Unit)? = onStop
+    private var isEnded = false
+    private var didInvokeStop = false
+
+    init {
+      val resolvedWidth = width.coerceAtLeast(16)
+      val resolvedHeight = height.coerceAtLeast(16)
+      val resolvedFps = fps.coerceAtLeast(1)
+      val createdSource = factory.createVideoSource(isScreencast)
+      if (width > 0 && height > 0 && fps > 0) {
+        createdSource.adaptOutputFormat(resolvedWidth, resolvedHeight, resolvedFps)
+      }
+      createdSource.capturerObserver.onCapturerStarted(true)
+
+      val id = "ext-video-${UUID.randomUUID()}"
+      val createdTrack = factory.createVideoTrack(id, createdSource)
+
+      trackId = id
+      source = createdSource
+      track = createdTrack
+
+      setExternalTrackMetadata(id, resolvedWidth, resolvedHeight, resolvedFps)
+      registerVideoTrack(createdTrack)
+      registerTrackStopHandler(id) {
+        handleStopFromTrack()
+      }
+    }
+
+    override fun pushFrame(frame: NitroVideoFrame) {
+      val activeSource = synchronized(lock) {
+        if (isEnded) null else source
+      } ?: return
+
+      val nativeFrame = frame.nativeFrame
+      val processed = processCapturedFrameOrDrop(trackId, nativeFrame) ?: return
+      try {
+        activeSource.capturerObserver.onFrameCaptured(processed)
+      } finally {
+        if (processed !== nativeFrame) {
+          processed.release()
+        }
+      }
+    }
+
+    override fun updateSettings(width: Int, height: Int, fps: Int) {
+      val activeSource: VideoSource
+      val activeTrack: NativeVideoTrack
+      synchronized(lock) {
+        if (isEnded) return
+        activeSource = source ?: return
+        activeTrack = track ?: return
+      }
+
+      val resolvedWidth = width.coerceAtLeast(16)
+      val resolvedHeight = height.coerceAtLeast(16)
+      val resolvedFps = fps.coerceAtLeast(1)
+
+      setExternalTrackMetadata(trackId, resolvedWidth, resolvedHeight, resolvedFps)
+      try {
+        activeSource.adaptOutputFormat(resolvedWidth, resolvedHeight, resolvedFps)
+      } catch (_: Throwable) {
+      }
+      WebRTCConverters.cachedVideoTrack(activeTrack)?.updateExternalSettings(
+        width = resolvedWidth,
+        height = resolvedHeight,
+        fps = resolvedFps,
+      )
+    }
+
+    override fun end() {
+      val activeSource: VideoSource?
+      val activeTrack: NativeVideoTrack?
+      synchronized(lock) {
+        if (isEnded) return
+        isEnded = true
+        activeSource = source
+        activeTrack = track
+        source = null
+        track = null
+        onStopCallback = null
+      }
+
+      if (activeSource != null) {
+        try {
+          activeSource.capturerObserver.onCapturerStopped()
+        } catch (_: Throwable) {
+        }
+      }
+      if (activeTrack != null) {
+        try {
+          activeTrack.setEnabled(false)
+        } catch (_: Throwable) {
+        }
+        WebRTCConverters.cachedVideoTrack(activeTrack)?.notifyExternalEnded()
+      }
+
+      unregisterTrackStopHandler(trackId)
+      clearExternalTrackMetadata(trackId)
+      unregisterVideoTrack(trackId)
+
+      if (activeSource != null) {
+        captureExecutor.execute {
+          try {
+            activeSource.dispose()
+          } catch (_: Throwable) {
+          }
+        }
+      }
+    }
+
+    private fun handleStopFromTrack() {
+      val callback = synchronized(lock) {
+        if (didInvokeStop) {
+          null
+        } else {
+          didInvokeStop = true
+          val cb = onStopCallback
+          onStopCallback = null
+          cb
+        }
+      }
+      try {
+        callback?.invoke()
+      } finally {
+        end()
+      }
+    }
+  }
 
   val signalingExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
     Thread(r, "NitroWebRTC-Signaling").apply { isDaemon = true }
@@ -51,10 +295,13 @@ object WebRTCEngine {
   private val videoTrackRegistry = ConcurrentHashMap<String, WeakReference<NativeVideoTrack>>()
   private val videoTrackRefCounts = HashMap<String, Int>()
   private val trackStopHandlers = ConcurrentHashMap<String, () -> Unit>()
+  private val externalTrackMetadata = ConcurrentHashMap<String, ExternalTrackMetadata>()
+  private val sinkBindingsByTrackId = HashMap<String, HashMap<String, VideoSinkBinding>>()
 
   private val processorLock = Any()
-  private val frameProcessorChains = HashMap<String, LinkedHashMap<String, (VideoFrame) -> VideoFrame>>()
-  private val frameProcessorSnapshots = ConcurrentHashMap<String, List<(VideoFrame) -> VideoFrame>>()
+  private val processorSequence = AtomicLong(1L)
+  private val frameProcessorChains = HashMap<String, ArrayList<ProcessorEntry>>()
+  private val frameProcessorSnapshots = ConcurrentHashMap<String, List<ProcessorEntry>>()
   @Volatile
   var hasActiveFrameProcessors: Boolean = false
     private set
@@ -85,41 +332,129 @@ object WebRTCEngine {
   @JvmStatic
   private external fun nativeResolveCryptorBridge(token: Long): Long
 
+  @JvmStatic
+  private external fun nativeRetainCryptorBridge(token: Long): Long
+
+  @JvmStatic
+  private external fun nativeReleaseCryptorBridge(rawPtr: Long)
+
   fun resolveCryptorBridge(token: Long): Long? {
     if (token == 0L) return null
     val resolved = nativeResolveCryptorBridge(token)
     return if (resolved == 0L) null else resolved
   }
 
+  /**
+   * Resolves [token] and holds a temporary v2 `NitroFrameCryptorBridge.retain` across [block]
+   * so the bridge cannot be freed between handle lookup and Chromium attachment.
+   */
+  fun <T> withRetainedCryptorBridge(token: Long, block: (Long) -> T): T? {
+    if (token == 0L) return null
+    val rawPtr = nativeRetainCryptorBridge(token)
+    if (rawPtr == 0L) return null
+    return try {
+      block(rawPtr)
+    } finally {
+      nativeReleaseCryptorBridge(rawPtr)
+    }
+  }
+
   fun registerVideoTrack(track: NativeVideoTrack) {
     val id = track.id()
+    val bindingsToAttach: List<VideoSinkBinding>
     synchronized(registryLock) {
       videoTrackRegistry[id] = WeakReference(track)
       videoTrackRefCounts[id] = (videoTrackRefCounts[id] ?: 0) + 1
+      bindingsToAttach = sinkBindingsByTrackId[id]?.values?.toList() ?: emptyList()
+    }
+    for (binding in bindingsToAttach) {
+      binding.attach(track)
     }
   }
 
   fun unregisterVideoTrack(trackId: String) {
     val shouldEvict: Boolean
+    val evictedTrack: NativeVideoTrack?
+    val bindingsToDetach: List<VideoSinkBinding>
     synchronized(registryLock) {
       val remaining = (videoTrackRefCounts[trackId] ?: 1) - 1
       if (remaining <= 0) {
         videoTrackRefCounts.remove(trackId)
-        videoTrackRegistry.remove(trackId)
+        evictedTrack = videoTrackRegistry.remove(trackId)?.get()
         trackStopHandlers.remove(trackId)
+        externalTrackMetadata.remove(trackId)
+        bindingsToDetach = sinkBindingsByTrackId[trackId]?.values?.toList() ?: emptyList()
         shouldEvict = true
       } else {
         videoTrackRefCounts[trackId] = remaining
+        evictedTrack = null
+        bindingsToDetach = emptyList()
         shouldEvict = false
       }
     }
     if (shouldEvict) {
+      for (binding in bindingsToDetach) {
+        binding.detach(evictedTrack)
+      }
       clearFrameProcessors(trackId)
     }
   }
 
   fun findVideoTrack(trackId: String): NativeVideoTrack? {
     return videoTrackRegistry[trackId]?.get()
+  }
+
+  internal fun setExternalTrackMetadata(trackId: String, width: Int, height: Int, fps: Int) {
+    externalTrackMetadata[trackId] = ExternalTrackMetadata(width, height, fps)
+  }
+
+  internal fun findExternalTrackMetadata(trackId: String): ExternalTrackMetadata? {
+    return externalTrackMetadata[trackId]
+  }
+
+  internal fun clearExternalTrackMetadata(trackId: String) {
+    externalTrackMetadata.remove(trackId)
+  }
+
+  fun attachVideoSink(trackId: String, sink: NitroVideoSink): NitroRegistrationToken {
+    val bindingId = UUID.randomUUID().toString()
+    val binding = VideoSinkBinding(trackId, sink) {
+      synchronized(registryLock) {
+        val map = sinkBindingsByTrackId[trackId]
+        if (map != null) {
+          map.remove(bindingId)
+          if (map.isEmpty()) {
+            sinkBindingsByTrackId.remove(trackId)
+          }
+        }
+      }
+    }
+
+    val existingTrack = synchronized(registryLock) {
+      val map = sinkBindingsByTrackId.getOrPut(trackId) { HashMap() }
+      map[bindingId] = binding
+      videoTrackRegistry[trackId]?.get()
+    }
+    if (existingTrack != null) {
+      binding.attach(existingTrack)
+    }
+    return binding
+  }
+
+  fun createExternalVideoSource(
+    width: Int,
+    height: Int,
+    fps: Int,
+    isScreencast: Boolean = true,
+    onStop: () -> Unit,
+  ): NitroExternalVideoSource {
+    return ExternalVideoSourceImpl(
+      width = width,
+      height = height,
+      fps = fps,
+      isScreencast = isScreencast,
+      onStop = onStop,
+    )
   }
 
   fun registerTrackStopHandler(trackId: String, onStop: () -> Unit) {
@@ -150,37 +485,145 @@ object WebRTCEngine {
     processorId: String,
     processor: (VideoFrame) -> VideoFrame,
   ) {
+    var replacedSpi: NitroVideoFrameProcessor? = null
     synchronized(processorLock) {
-      val chain = frameProcessorChains.getOrPut(trackId) { LinkedHashMap() }
-      chain[processorId] = processor
-      frameProcessorSnapshots[trackId] = chain.values.toList()
+      val chain = frameProcessorChains.getOrPut(trackId) { ArrayList() }
+      val idx = chain.indexOfFirst { it.id == processorId }
+      if (idx >= 0) {
+        replacedSpi = chain.removeAt(idx).spiProcessor
+      }
+      chain.add(
+        ProcessorEntry(
+          registrationId = UUID.randomUUID().toString(),
+          id = processorId,
+          stage = NitroVideoProcessorStage.EFFECTS,
+          sequence = processorSequence.getAndIncrement(),
+          legacyProcessor = processor,
+        )
+      )
+      sortChainLocked(chain)
+      frameProcessorSnapshots[trackId] = chain.toList()
       hasActiveFrameProcessors = frameProcessorSnapshots.isNotEmpty()
+    }
+    replacedSpi?.onDetach(trackId)
+  }
+
+  fun addVideoProcessor(
+    trackId: String,
+    id: String,
+    stage: NitroVideoProcessorStage,
+    processor: NitroVideoFrameProcessor,
+  ): NitroRegistrationToken {
+    val regId = UUID.randomUUID().toString()
+    var replacedSpi: NitroVideoFrameProcessor? = null
+    synchronized(processorLock) {
+      val chain = frameProcessorChains.getOrPut(trackId) { ArrayList() }
+      val idx = chain.indexOfFirst { it.id == id }
+      if (idx >= 0) {
+        replacedSpi = chain.removeAt(idx).spiProcessor
+      }
+      chain.add(
+        ProcessorEntry(
+          registrationId = regId,
+          id = id,
+          stage = stage,
+          sequence = processorSequence.getAndIncrement(),
+          spiProcessor = processor,
+        )
+      )
+      sortChainLocked(chain)
+      frameProcessorSnapshots[trackId] = chain.toList()
+      hasActiveFrameProcessors = frameProcessorSnapshots.isNotEmpty()
+    }
+    if (replacedSpi != null && replacedSpi !== processor) {
+      replacedSpi?.onDetach(trackId)
+    }
+    processor.onAttach(trackId)
+
+    return object : NitroRegistrationToken {
+      private val cancelled = AtomicBoolean(false)
+      override fun cancel() {
+        if (!cancelled.compareAndSet(false, true)) return
+        removeVideoProcessorByRegistration(trackId, regId)
+      }
     }
   }
 
   fun removeFrameProcessor(trackId: String, processorId: String) {
+    val detached = ArrayList<NitroVideoFrameProcessor>()
     synchronized(processorLock) {
       val chain = frameProcessorChains[trackId] ?: return
-      chain.remove(processorId)
+      val iterator = chain.iterator()
+      while (iterator.hasNext()) {
+        val entry = iterator.next()
+        if (entry.id == processorId) {
+          entry.spiProcessor?.let { detached.add(it) }
+          iterator.remove()
+        }
+      }
       if (chain.isEmpty()) {
         frameProcessorChains.remove(trackId)
         frameProcessorSnapshots.remove(trackId)
       } else {
-        frameProcessorSnapshots[trackId] = chain.values.toList()
+        frameProcessorSnapshots[trackId] = chain.toList()
       }
       hasActiveFrameProcessors = frameProcessorSnapshots.isNotEmpty()
     }
-  }
-
-  private fun clearFrameProcessors(trackId: String) {
-    synchronized(processorLock) {
-      frameProcessorChains.remove(trackId)
-      frameProcessorSnapshots.remove(trackId)
-      hasActiveFrameProcessors = frameProcessorSnapshots.isNotEmpty()
+    for (proc in detached) {
+      proc.onDetach(trackId)
     }
   }
 
+  private fun removeVideoProcessorByRegistration(trackId: String, registrationId: String) {
+    var detached: NitroVideoFrameProcessor? = null
+    synchronized(processorLock) {
+      val chain = frameProcessorChains[trackId] ?: return
+      val idx = chain.indexOfFirst { it.registrationId == registrationId }
+      if (idx >= 0) {
+        detached = chain.removeAt(idx).spiProcessor
+      }
+      if (chain.isEmpty()) {
+        frameProcessorChains.remove(trackId)
+        frameProcessorSnapshots.remove(trackId)
+      } else {
+        frameProcessorSnapshots[trackId] = chain.toList()
+      }
+      hasActiveFrameProcessors = frameProcessorSnapshots.isNotEmpty()
+    }
+    detached?.onDetach(trackId)
+  }
+
+  private fun clearFrameProcessors(trackId: String) {
+    val detached = ArrayList<NitroVideoFrameProcessor>()
+    synchronized(processorLock) {
+      val removed = frameProcessorChains.remove(trackId)
+      if (removed != null) {
+        for (entry in removed) {
+          entry.spiProcessor?.let { detached.add(it) }
+        }
+      }
+      frameProcessorSnapshots.remove(trackId)
+      hasActiveFrameProcessors = frameProcessorSnapshots.isNotEmpty()
+    }
+    for (proc in detached) {
+      proc.onDetach(trackId)
+    }
+  }
+
+  private fun sortChainLocked(chain: ArrayList<ProcessorEntry>) {
+    chain.sortWith(compareBy<ProcessorEntry> { it.stage.order }.thenBy { it.sequence })
+  }
+
   fun processCapturedFrame(trackId: String, frame: VideoFrame): VideoFrame {
+    return processCapturedFrameOrDrop(trackId, frame) ?: frame
+  }
+
+  /**
+   * Executes track-specific then wildcard (`"*"`) video processors in stage order.
+   * Returns `null` if a processor requested [NitroVideoProcessResult.Drop].
+   * Caller must release the returned frame if it is not identical (`!==`) to [frame].
+   */
+  fun processCapturedFrameOrDrop(trackId: String, frame: VideoFrame): VideoFrame? {
     if (!hasActiveFrameProcessors) return frame
     val specific = frameProcessorSnapshots[trackId]
     val wildcard = if (trackId != "*") frameProcessorSnapshots["*"] else null
@@ -188,18 +631,45 @@ object WebRTCEngine {
 
     var current = frame
     if (specific != null) {
-      for (proc in specific) {
-        val next = proc(current)
-        if (next !== current && current !== frame) {
-          current.release()
-        }
-        current = next
-      }
+      val next = runProcessorChain(specific, current, frame) ?: return null
+      current = next
     }
     if (wildcard != null) {
-      for (proc in wildcard) {
-        val next = proc(current)
-        if (next !== current && current !== frame) {
+      val next = runProcessorChain(wildcard, current, frame) ?: return null
+      current = next
+    }
+    return current
+  }
+
+  private fun runProcessorChain(
+    chain: List<ProcessorEntry>,
+    startFrame: VideoFrame,
+    originalFrame: VideoFrame,
+  ): VideoFrame? {
+    var current = startFrame
+    for (entry in chain) {
+      val spi = entry.spiProcessor
+      if (spi != null) {
+        when (val result = spi.process(NitroVideoFrame(current))) {
+          is NitroVideoProcessResult.PassThrough -> Unit
+          is NitroVideoProcessResult.Transformed -> {
+            val next = result.frame.nativeFrame
+            if (next !== current && current !== originalFrame) {
+              current.release()
+            }
+            current = next
+          }
+          is NitroVideoProcessResult.Drop -> {
+            if (current !== originalFrame) {
+              current.release()
+            }
+            return null
+          }
+        }
+      } else {
+        val legacy = entry.legacyProcessor ?: continue
+        val next = legacy(current)
+        if (next !== current && current !== originalFrame) {
           current.release()
         }
         current = next

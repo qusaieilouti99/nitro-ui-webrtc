@@ -308,11 +308,28 @@ enum WebRTCConverters {
     }
   }
 
-  static func toStatsReport(_ report: RTCStatisticsReport) -> RTCStatsReport {
-    var entries: [RTCStatsEntry] = []
-    entries.reserveCapacity(report.statistics.count)
+  private static let wrapperCacheLock = NSLock()
+  private static let wrapperCache = NSMapTable<AnyObject, AnyObject>.weakToWeakObjects()
 
-    for (key, stat) in report.statistics {
+  static func toStatsReport(
+    _ report: RTCStatisticsReport,
+    filterTrackId: String? = nil
+  ) -> RTCStatsReport {
+    let statsMap = report.statistics
+    let includedIds: Set<String>?
+    if let filterTrackId {
+      includedIds = collectTrackStatIds(statsMap, trackId: filterTrackId)
+    } else {
+      includedIds = nil
+    }
+
+    var entries: [RTCStatsEntry] = []
+    entries.reserveCapacity(includedIds?.count ?? statsMap.count)
+
+    for (key, stat) in statsMap {
+      if let includedIds, !includedIds.contains(key) {
+        continue
+      }
       var values: [String: StatsValue] = [:]
       values.reserveCapacity(stat.values.count)
       for (fieldKey, rawVal) in stat.values {
@@ -344,13 +361,169 @@ enum WebRTCConverters {
     )
   }
 
+  private static func collectTrackStatIds(
+    _ statsMap: [String: RTCStatistics],
+    trackId: String
+  ) -> Set<String> {
+    var seedIds = Set<String>()
+    var matchingMediaSourceIds = Set<String>()
+
+    for (key, stat) in statsMap {
+      let trackIdentifier = (stat.values["trackIdentifier"] as? String)
+        ?? (stat.values["trackId"] as? String)
+      if trackIdentifier == trackId {
+        seedIds.insert(key)
+        if stat.type == "media-source" {
+          matchingMediaSourceIds.insert(key)
+        }
+      }
+    }
+
+    if !matchingMediaSourceIds.isEmpty {
+      for (key, stat) in statsMap {
+        if let mediaSourceId = stat.values["mediaSourceId"] as? String,
+           matchingMediaSourceIds.contains(mediaSourceId) {
+          seedIds.insert(key)
+        }
+      }
+    }
+
+    let refFields = [
+      "mediaSourceId",
+      "codecId",
+      "transportId",
+      "remoteId",
+      "selectedCandidatePairId",
+      "localCandidateId",
+      "remoteCandidateId",
+      "localCertificateId",
+      "remoteCertificateId",
+      "rtcpTransportStatsId",
+    ]
+
+    var included = seedIds
+    var queue = Array(seedIds)
+    var head = 0
+    while head < queue.count {
+      let currentId = queue[head]
+      head += 1
+      guard let stat = statsMap[currentId] else { continue }
+      for field in refFields {
+        if let refId = stat.values[field] as? String,
+           statsMap[refId] != nil,
+           included.insert(refId).inserted {
+          queue.append(refId)
+        }
+      }
+    }
+
+    return included
+  }
+
+  static func registerCanonicalVideoTrack(_ track: HybridVideoTrack) {
+    wrapperCacheLock.lock()
+    wrapperCache.setObject(track, forKey: track.nativeVideoTrack)
+    wrapperCacheLock.unlock()
+  }
+
+  static func registerCanonicalAudioTrack(_ track: HybridAudioTrack) {
+    wrapperCacheLock.lock()
+    wrapperCache.setObject(track, forKey: track.nativeAudioTrack)
+    wrapperCacheLock.unlock()
+  }
+
+  static func cachedVideoTrack(for nativeTrack: RTCVideoTrack) -> HybridVideoTrack? {
+    wrapperCacheLock.lock()
+    defer { wrapperCacheLock.unlock() }
+    return wrapperCache.object(forKey: nativeTrack) as? HybridVideoTrack
+  }
+
+  static func cachedAudioTrack(for nativeTrack: RTCAudioTrack) -> HybridAudioTrack? {
+    wrapperCacheLock.lock()
+    defer { wrapperCacheLock.unlock() }
+    return wrapperCache.object(forKey: nativeTrack) as? HybridAudioTrack
+  }
+
+  static func getOrRegisterVideoTrack(
+    for nativeTrack: RTCVideoTrack,
+    create: () throws -> HybridVideoTrack
+  ) throws -> HybridVideoTrack {
+    wrapperCacheLock.lock()
+    if let existing = wrapperCache.object(forKey: nativeTrack) as? HybridVideoTrack {
+      wrapperCacheLock.unlock()
+      return existing
+    }
+    let created = try create()
+    wrapperCache.setObject(created, forKey: nativeTrack)
+    wrapperCacheLock.unlock()
+    return created
+  }
+
   static func wrapTrack(_ nativeTrack: RTCMediaStreamTrack) throws -> any HybridMediaStreamTrackSpec {
+    wrapperCacheLock.lock()
+    if let existing = wrapperCache.object(forKey: nativeTrack) as? any HybridMediaStreamTrackSpec {
+      wrapperCacheLock.unlock()
+      return existing
+    }
+    let wrapped: any HybridMediaStreamTrackSpec
     if let videoTrack = nativeTrack as? RTCVideoTrack {
-      return try HybridVideoTrack(nativeTrack: videoTrack)
+      wrapped = try HybridVideoTrack(nativeTrack: videoTrack)
+    } else if let audioTrack = nativeTrack as? RTCAudioTrack {
+      wrapped = try HybridAudioTrack(nativeTrack: audioTrack)
+    } else {
+      wrapperCacheLock.unlock()
+      throw RuntimeError("Unsupported RTCMediaStreamTrack subclass: \(nativeTrack.kind)")
     }
-    if let audioTrack = nativeTrack as? RTCAudioTrack {
-      return try HybridAudioTrack(nativeTrack: audioTrack)
+    wrapperCache.setObject(wrapped as AnyObject, forKey: nativeTrack)
+    wrapperCacheLock.unlock()
+    return wrapped
+  }
+
+  static func wrapSender(
+    _ nativeSender: RTCRtpSender,
+    peerConnection: RTCPeerConnection?
+  ) throws -> HybridRtpSender {
+    wrapperCacheLock.lock()
+    if let existing = wrapperCache.object(forKey: nativeSender) as? HybridRtpSender {
+      wrapperCacheLock.unlock()
+      return existing
     }
-    throw RuntimeError("Unsupported RTCMediaStreamTrack subclass: \(nativeTrack.kind)")
+    let wrapped = try HybridRtpSender(nativeSender: nativeSender, peerConnection: peerConnection)
+    wrapperCache.setObject(wrapped, forKey: nativeSender)
+    wrapperCacheLock.unlock()
+    return wrapped
+  }
+
+  static func wrapReceiver(
+    _ nativeReceiver: RTCRtpReceiver,
+    peerConnection: RTCPeerConnection?
+  ) throws -> HybridRtpReceiver {
+    wrapperCacheLock.lock()
+    if let existing = wrapperCache.object(forKey: nativeReceiver) as? HybridRtpReceiver {
+      wrapperCacheLock.unlock()
+      return existing
+    }
+    let wrapped = try HybridRtpReceiver(nativeReceiver: nativeReceiver, peerConnection: peerConnection)
+    wrapperCache.setObject(wrapped, forKey: nativeReceiver)
+    wrapperCacheLock.unlock()
+    return wrapped
+  }
+
+  static func wrapTransceiver(
+    _ nativeTransceiver: RTCRtpTransceiver,
+    peerConnection: RTCPeerConnection?
+  ) throws -> HybridRtpTransceiver {
+    wrapperCacheLock.lock()
+    if let existing = wrapperCache.object(forKey: nativeTransceiver) as? HybridRtpTransceiver {
+      wrapperCacheLock.unlock()
+      return existing
+    }
+    let wrapped = try HybridRtpTransceiver(
+      nativeTransceiver: nativeTransceiver,
+      peerConnection: peerConnection
+    )
+    wrapperCache.setObject(wrapped, forKey: nativeTransceiver)
+    wrapperCacheLock.unlock()
+    return wrapped
   }
 }

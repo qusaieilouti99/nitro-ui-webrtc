@@ -62,6 +62,7 @@ namespace margelo::nitro::webrtc {
     static Promise<void> setActive(bool active);
     static swift::Array<::NitroWebRTC::AudioRoute> getAvailableRoutes();
     static Promise<void> selectRoute(::NitroWebRTC::AudioRouteKind kind);
+    static Promise<void> selectRouteById(const swift::String& routeId);
     static ::NitroWebRTC::ListenerSubscription addOnRouteChangeListener(const Callback<void(const ::NitroWebRTC::SwiftContainer_swift__Array___NitroWebRTC__AudioRoute_&)>& listener);
 
   protected:

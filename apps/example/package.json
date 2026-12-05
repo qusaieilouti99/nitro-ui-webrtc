@@ -23,6 +23,7 @@
     "nitro-ui-webrtc-processors": "workspace:*",
     "nitro-ui-webrtc-screen": "workspace:*",
     "nitro-ui-webrtc-view": "workspace:*",
+    "nitro-ui-webrtc-web-compat": "workspace:*",
     "react": "catalog:"
   },
   "devDependencies": {

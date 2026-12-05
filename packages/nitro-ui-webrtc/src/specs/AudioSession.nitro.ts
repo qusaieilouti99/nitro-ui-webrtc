@@ -19,6 +19,7 @@ export declare class AudioSession extends HybridObject {
   static setActive(active: boolean): Promise<void>
   static getAvailableRoutes(): AudioRoute[]
   static selectRoute(kind: AudioRouteKind): Promise<void>
+  static selectRouteById(routeId: string): Promise<void>
   static addOnRouteChangeListener(
     listener: (routes: AudioRoute[]) => void
   ): ListenerSubscription

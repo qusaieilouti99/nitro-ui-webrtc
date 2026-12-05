@@ -27,7 +27,7 @@ let package = Package(
   dependencies: [
     .package(path: "../nitro-core"),
     .package(path: "../nitro-ui-renderer"),
-    .package(url: "https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework.git", "150.7871.2"..<"150.7872.0"),
+    .package(path: "../app-nitrowebrtc"),
   ],
   targets: [
     .target(
@@ -48,7 +48,7 @@ let package = Package(
       name: name,
       dependencies: [
         .target(name: "\(name)AppleCxx"),
-        .product(name: "WebRTC", package: "nitro-ui-webrtc-xcframework"),
+        .product(name: "NitroWebRTCSPI", package: "app-nitrowebrtc"),
       ] + nitroDependencies,
       path: ".",
       exclude: excludes(in: ".", keeping: swiftSources),

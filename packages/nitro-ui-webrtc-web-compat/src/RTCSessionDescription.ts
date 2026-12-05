@@ -1,4 +1,4 @@
-import type { SdpType, SessionDescription } from '../specs/types/PeerConnectionTypes'
+import type { SdpType, SessionDescription } from 'nitro-ui-webrtc'
 
 export class RTCSessionDescription {
   readonly type: SdpType

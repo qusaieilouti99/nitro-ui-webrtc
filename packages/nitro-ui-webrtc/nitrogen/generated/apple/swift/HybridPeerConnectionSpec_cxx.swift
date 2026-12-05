@@ -210,6 +210,15 @@ public final class HybridPeerConnectionSpec_cxx {
     }
   }
 
+  public final func setConfiguration(configuration: RTCConfiguration) -> bridge.Result_void {
+    do {
+      try __implementation.setConfiguration(configuration: configuration)
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
+
   public final func restartIce() -> bridge.Result_void {
     do {
       try __implementation.restartIce()

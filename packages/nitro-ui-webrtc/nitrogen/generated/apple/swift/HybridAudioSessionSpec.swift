@@ -26,6 +26,7 @@ public protocol HybridAudioSessionSpec_protocol: HybridAudioSessionSpec_base, Hy
   static func setActive(active: Bool) throws -> any Promise<Void>
   static func getAvailableRoutes() throws -> [AudioRoute]
   static func selectRoute(kind: AudioRouteKind) throws -> any Promise<Void>
+  static func selectRouteById(routeId: String) throws -> any Promise<Void>
   static func addOnRouteChangeListener(listener: any Callback<(/* routes */ [AudioRoute]), Void>) throws -> ListenerSubscription
 }
 

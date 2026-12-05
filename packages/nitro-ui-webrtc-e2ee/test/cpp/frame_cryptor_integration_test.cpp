@@ -1,6 +1,7 @@
 #include <NitroWebRTCE2EE/HybridFrameCryptor.hpp>
 #include <NitroWebRTCE2EE/HybridKeyProvider.hpp>
 #include <NitroWebRTCE2EE/NitroFrameCryptorBridge.h>
+#include <NitroWebRTCSPI/NitroWebRTCSPI.h>
 
 #include <atomic>
 #include <cassert>
@@ -30,8 +31,8 @@ const std::shared_ptr<const HybridClass>& HybridFrameCryptorSpec::Class::get() {
 }
 } // namespace margelo::nitro::webrtce2ee
 
-// Simulated core opaque handle registry (exported via extern "C" so dlsym(RTLD_DEFAULT, ...)
-// inside HybridFrameCryptor.cpp finds it identically to iOS NitroWebRTCTrackRegistry / Android JNI).
+// Simulated core opaque handle registry providing the canonical NitroWebRTCSPI C symbols
+// linked directly by HybridFrameCryptor.cpp (identical to iOS NitroWebRTCTrackRegistry / Android JNI).
 namespace {
 std::mutex gRegistryMutex;
 int64_t gNextToken = 100;

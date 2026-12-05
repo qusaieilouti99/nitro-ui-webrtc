@@ -195,6 +195,56 @@ final class HybridAudioSession: HybridAudioSessionSpec {
     }
   }
 
+  static func selectRouteById(routeId: String) throws -> any Promise<Void> {
+    if routeId == "speaker" {
+      return try selectRoute(kind: .speaker)
+    }
+    if routeId == "earpiece" {
+      return try selectRoute(kind: .earpiece)
+    }
+
+    return Promise_void.parallel(WebRTCEngine.shared.audioQueue) {
+      let avSession = AVAudioSession.sharedInstance()
+      let rtcSession = RTCAudioSession.sharedInstance()
+
+      lock.lock()
+      let btAllowed = allowBluetooth
+      lock.unlock()
+
+      rtcSession.lockForConfiguration()
+      defer { rtcSession.unlockForConfiguration() }
+
+      if let matchedInput = avSession.availableInputs?.first(where: { $0.uid == routeId }) {
+        let isBluetooth =
+          matchedInput.portType == .bluetoothHFP ||
+          matchedInput.portType == .bluetoothLE ||
+          matchedInput.portType == .bluetoothA2DP
+        if isBluetooth && !btAllowed {
+          return
+        }
+        try removeDefaultToSpeakerIfNeeded(avSession)
+        try avSession.overrideOutputAudioPort(.none)
+        try avSession.setPreferredInput(matchedInput)
+        return
+      }
+
+      if let matchedOutput = avSession.currentRoute.outputs.first(where: { $0.uid == routeId }) {
+        let isBluetooth =
+          matchedOutput.portType == .bluetoothHFP ||
+          matchedOutput.portType == .bluetoothLE ||
+          matchedOutput.portType == .bluetoothA2DP
+        if isBluetooth && !btAllowed {
+          return
+        }
+        try removeDefaultToSpeakerIfNeeded(avSession)
+        try avSession.overrideOutputAudioPort(.none)
+        return
+      }
+
+      throw RuntimeError("Audio route '\(routeId)' is not currently available.")
+    }
+  }
+
   static func addOnRouteChangeListener(
     listener: any Callback<([AudioRoute]), Void>
   ) throws -> ListenerSubscription {

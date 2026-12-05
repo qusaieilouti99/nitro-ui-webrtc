@@ -78,6 +78,12 @@
 #include <NitroWebRTC/private/OfferOptions-Swift.hpp>
 #include <NitroWebRTC/private/AnswerOptions-Swift.hpp>
 #include <NitroWebRTC/private/IceCandidate-Swift.hpp>
+#include <NitroWebRTC/private/IceServer-Swift.hpp>
+#include <NitroWebRTC/private/IceTransportPolicy-Swift.hpp>
+#include <NitroWebRTC/private/BundlePolicy-Swift.hpp>
+#include <NitroWebRTC/private/RtcpMuxPolicy-Swift.hpp>
+#include <NitroWebRTC/private/ContinualGatheringPolicy-Swift.hpp>
+#include <NitroWebRTC/private/RTCConfiguration-Swift.hpp>
 #include <NitroWebRTC/private/Variant__any_HybridMediaStreamTrackSpec__MediaKind-Swift.hpp>
 #include <NitroWebRTC/private/TransceiverDirection-Swift.hpp>
 #include <NitroWebRTC/private/RtpEncodingParameters-Swift.hpp>
@@ -85,12 +91,6 @@
 #include <NitroWebRTC/private/DataChannelInit-Swift.hpp>
 #include <NitroWebRTC/private/SwiftContainer_swift__Optional___NitroWebRTC__IceCandidate_-Swift.hpp>
 #include <NitroWebRTC/private/TrackEvent-Swift.hpp>
-#include <NitroWebRTC/private/IceServer-Swift.hpp>
-#include <NitroWebRTC/private/IceTransportPolicy-Swift.hpp>
-#include <NitroWebRTC/private/BundlePolicy-Swift.hpp>
-#include <NitroWebRTC/private/RtcpMuxPolicy-Swift.hpp>
-#include <NitroWebRTC/private/ContinualGatheringPolicy-Swift.hpp>
-#include <NitroWebRTC/private/RTCConfiguration-Swift.hpp>
 #include <NitroWebRTC/private/DegradationPreference-Swift.hpp>
 #include <NitroWebRTC/private/RtpSendParameters-Swift.hpp>
 #include <NitroWebRTC/private/RtpCodecCapability-Swift.hpp>

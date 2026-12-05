@@ -1,8 +1,8 @@
 internal import Foundation
 internal import NitroModules
 internal import NitroUIRenderer
+internal import NitroWebRTCSPI
 internal import UIKit
-internal import WebRTC
 
 final class HybridNativeRTCVideoView: HybridNativeRTCVideoViewSpec {
   typealias AllowedChildrenType = any View
@@ -14,11 +14,11 @@ final class HybridNativeRTCVideoView: HybridNativeRTCVideoViewSpec {
   var parentReference: (any HybridViewSpec)?
   var gestureRecognizers: [any HybridGestureRecognizerSpec] = []
 
-  private var attachedNativeTrack: RTCVideoTrack?
+  private var sinkToken: NitroRegistrationToken?
 
   override init() throws {
     try super.init()
-    Self.notifyVideoViewsDelta(1)
+    NitroWebRTCSPI.shared.adjustActiveVideoViews(1)
     view.onFirstFrameCallback = { [weak self] in
       self?.onFirstFrameRendered?.callAndForget(())
     }
@@ -33,16 +33,16 @@ final class HybridNativeRTCVideoView: HybridNativeRTCVideoViewSpec {
   }
 
   deinit {
-    let track = attachedNativeTrack
+    let token = sinkToken
     let videoView = view
-    attachedNativeTrack = nil
-    track?.remove(videoView)
+    sinkToken = nil
+    token?.cancel()
     DispatchQueue.main.async {
       videoView.stopPiP()
       videoView.isPiPEnabled = false
       videoView.resetFrameState()
     }
-    Self.notifyVideoViewsDelta(-1)
+    NitroWebRTCSPI.shared.adjustActiveVideoViews(-1)
   }
 
   var memorySize: Int {
@@ -53,9 +53,8 @@ final class HybridNativeRTCVideoView: HybridNativeRTCVideoViewSpec {
     didSet {
       guard trackId != oldValue else { return }
       detachCurrentTrack()
-      if let id = trackId, let resolved = Self.resolveVideoTrack(id: id) {
-        attachedNativeTrack = resolved
-        resolved.add(view)
+      if let id = trackId, !id.isEmpty {
+        sinkToken = NitroWebRTCSPI.shared.attachVideoSink(trackId: id, sink: view)
       }
     }
   }
@@ -119,31 +118,11 @@ final class HybridNativeRTCVideoView: HybridNativeRTCVideoViewSpec {
   }
 
   private func detachCurrentTrack() {
-    if let existing = attachedNativeTrack {
-      existing.remove(view)
-      attachedNativeTrack = nil
+    if let existing = sinkToken {
+      existing.cancel()
+      sinkToken = nil
     }
     view.resetFrameState()
-  }
-
-  private static func resolveVideoTrack(id: String) -> RTCVideoTrack? {
-    guard let registryClass = NSClassFromString("NitroWebRTCTrackRegistry") as? NSObject.Type else {
-      return nil
-    }
-    let selector = NSSelectorFromString("trackForId:")
-    guard registryClass.responds(to: selector) else { return nil }
-    let unmanaged = registryClass.perform(selector, with: id)
-    return unmanaged?.takeUnretainedValue() as? RTCVideoTrack
-  }
-
-  private static func notifyVideoViewsDelta(_ delta: Int) {
-    guard let registryClass = NSClassFromString("NitroWebRTCTrackRegistry") as? NSObject.Type else {
-      return
-    }
-    let selector = NSSelectorFromString("adjustVideoViews:")
-    if registryClass.responds(to: selector) {
-      _ = registryClass.perform(selector, with: NSNumber(value: delta))
-    }
   }
 
   func appendChild(child: any HybridViewSpec) throws {

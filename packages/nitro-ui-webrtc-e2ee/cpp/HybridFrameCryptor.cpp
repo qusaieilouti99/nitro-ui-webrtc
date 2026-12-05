@@ -1,4 +1,5 @@
 #include <NitroWebRTCE2EE/HybridFrameCryptor.hpp>
+#include <NitroWebRTCSPI/NitroWebRTCSPI.h>
 
 #include <algorithm>
 #include <array>
@@ -12,10 +13,6 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
-
-#if defined(__APPLE__) || defined(__linux__) || defined(__ANDROID__)
-#include <dlfcn.h>
-#endif
 
 #if defined(__APPLE__) || defined(__ANDROID__)
 #include <stdlib.h>
@@ -302,27 +299,6 @@ std::array<uint8_t, 3> buildMediaExtraAad(int mediaType) noexcept {
   };
 }
 
-using RegisterBridgeFn = int64_t (*)(int64_t);
-using UnregisterBridgeFn = void (*)(int64_t);
-
-RegisterBridgeFn resolveRegisterBridgeFn() noexcept {
-#if defined(__APPLE__) || defined(__linux__) || defined(__ANDROID__)
-  return reinterpret_cast<RegisterBridgeFn>(
-      ::dlsym(RTLD_DEFAULT, "nitro_webrtc_register_frame_cryptor_bridge"));
-#else
-  return nullptr;
-#endif
-}
-
-UnregisterBridgeFn resolveUnregisterBridgeFn() noexcept {
-#if defined(__APPLE__) || defined(__linux__) || defined(__ANDROID__)
-  return reinterpret_cast<UnregisterBridgeFn>(
-      ::dlsym(RTLD_DEFAULT, "nitro_webrtc_unregister_frame_cryptor_bridge"));
-#else
-  return nullptr;
-#endif
-}
-
 struct ReplayKey {
   uint64_t generation;
   uint64_t keyId;
@@ -458,7 +434,6 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
   size_t externalRefs{0};
   NitroFrameCryptorBridge bridge{};
   int64_t opaqueHandle{0};
-  UnregisterBridgeFn unregisterBridgeFn{nullptr};
 
   static int bridgeEncryptThunk(
       void* context,
@@ -591,21 +566,13 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     bridge.encryptV2 = &bridgeEncryptV2Thunk;
     bridge.decryptV2 = &bridgeDecryptV2Thunk;
 
-    if (auto registerFn = resolveRegisterBridgeFn(); registerFn != nullptr) {
-      const int64_t handle = registerFn(reinterpret_cast<int64_t>(&bridge));
-      if (handle != 0) {
-        opaqueHandle = handle;
-        unregisterBridgeFn = resolveUnregisterBridgeFn();
-      }
-    }
+    opaqueHandle = nitro_webrtc_register_frame_cryptor_bridge(
+        reinterpret_cast<int64_t>(&bridge));
   }
 
   ~CryptorCore() {
     if (opaqueHandle != 0) {
-      auto fn = unregisterBridgeFn ? unregisterBridgeFn : resolveUnregisterBridgeFn();
-      if (fn != nullptr) {
-        fn(opaqueHandle);
-      }
+      nitro_webrtc_unregister_frame_cryptor_bridge(opaqueHandle);
       opaqueHandle = 0;
     }
   }

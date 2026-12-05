@@ -1,13 +1,13 @@
-import type { MediaStreamTrack as NativeMediaStreamTrack } from '../specs/MediaStreamTrack.nitro'
-import type { VideoTrack as NativeVideoTrack } from '../specs/VideoTrack.nitro'
-import type { ListenerSubscription } from '../specs/types/ListenerSubscription'
 import type {
   CameraFacing,
+  ListenerSubscription,
   MediaKind,
+  MediaStreamTrack as NativeMediaStreamTrack,
   TrackReadyState,
   VideoConstraints,
+  VideoTrack as NativeVideoTrack,
   VideoTrackSettings,
-} from '../specs/types/MediaTypes'
+} from 'nitro-ui-webrtc'
 import { CompatEventTarget, type CompatEvent } from './EventTarget'
 
 export interface CompatMediaTrackSettings {

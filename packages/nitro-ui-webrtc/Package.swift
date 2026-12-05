@@ -21,7 +21,8 @@ let package = Package(
   name: name,
   platforms: [.iOS(.v16), .macOS(.v13)],
   products: [
-    .library(name: name, targets: ["\(name)Cxx", name, "\(name)SwiftBridge"])
+    .library(name: name, targets: ["\(name)Cxx", name, "\(name)SwiftBridge"]),
+    .library(name: "NitroWebRTCSPI", targets: ["NitroWebRTCSPIC", "NitroWebRTCSPI"]),
   ],
   dependencies: [
     .package(path: "../nitro-core"),
@@ -29,6 +30,20 @@ let package = Package(
     .package(url: "https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework.git", "150.7871.2"..<"150.7872.0"),
   ],
   targets: [
+    .target(
+      name: "NitroWebRTCSPIC",
+      path: "spi/c",
+      publicHeadersPath: "include"
+    ),
+    .target(
+      name: "NitroWebRTCSPI",
+      dependencies: [.target(name: "NitroWebRTCSPIC")],
+      path: "spi/swift",
+      swiftSettings: [
+        .swiftLanguageMode(.v5),
+        .unsafeFlags(["-strict-concurrency=minimal"]),
+      ]
+    ),
     .target(
       name: "\(name)Cxx",
       dependencies: nitroDependencies,
@@ -47,6 +62,8 @@ let package = Package(
       name: name,
       dependencies: [
         .target(name: "\(name)AppleCxx"),
+        .target(name: "NitroWebRTCSPIC"),
+        .target(name: "NitroWebRTCSPI"),
         .product(name: "WebRTC", package: "nitro-ui-webrtc-xcframework"),
       ] + nitroDependencies,
       path: ".",
@@ -63,6 +80,12 @@ let package = Package(
         .unsafeFlags([
           "-Xfrontend", "-clang-header-expose-module",
           "-Xfrontend", "NitroModules=NitroModules-Swift.h",
+        ]),
+      ],
+      linkerSettings: [
+        .unsafeFlags([
+          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_register_frame_cryptor_bridge",
+          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_unregister_frame_cryptor_bridge",
         ]),
       ]
     ),

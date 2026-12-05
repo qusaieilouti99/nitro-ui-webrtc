@@ -17,6 +17,7 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
   private var currentFps: Int = 30
   private var currentFacing: CameraFacing = .front
   private var onStopCallback: (() -> Void)?
+  private var _muted: Bool = false
   private var isStopped = false
   private var hasUnregistered = false
 
@@ -55,13 +56,12 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
   deinit {
     let shouldUnregister: Bool
     let capturerToStop: RTCCameraVideoCapturer?
-    let stopHandler: (() -> Void)?
 
     lock.lock()
     shouldUnregister = !hasUnregistered
     hasUnregistered = true
     capturerToStop = isStopped ? nil : capturer
-    stopHandler = isStopped ? nil : onStopCallback
+    // Wrapper GC/deinit must NEVER stop an external source (only explicit JS `track.stop()` does).
     isStopped = true
     capturer = nil
     capturerDelegateProxy = nil
@@ -73,7 +73,6 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
         capturerToStop.stopCapture()
       }
     }
-    stopHandler?()
     if shouldUnregister {
       NitroWebRTCTrackRegistry.unregister(trackId: cachedId)
       WebRTCEngine.shared.adjustVideoTracks(-1)
@@ -105,7 +104,9 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
   }
 
   var muted: Bool {
-    return !nativeVideoTrack.isEnabled
+    lock.lock()
+    defer { lock.unlock() }
+    return _muted
   }
 
   var readyState: TrackReadyState {
@@ -121,11 +122,55 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
   var enabled: Bool {
     get { return nativeVideoTrack.isEnabled }
     set {
-      let previous = nativeVideoTrack.isEnabled
       nativeVideoTrack.isEnabled = newValue
-      if previous != newValue {
-        emitMuteChange(muted: !newValue)
-      }
+    }
+  }
+
+  /// Updates the source-driven `muted` state independently of `enabled` and notifies listeners.
+  func setSourceMuted(_ muted: Bool) {
+    lock.lock()
+    let changed = (_muted != muted)
+    _muted = muted
+    lock.unlock()
+    if changed {
+      emitMuteChange(muted: muted)
+    }
+  }
+
+  /// Propagates dynamic resolution/fps updates from an external SPI video source.
+  func updateExternalSettings(width: Int32, height: Int32, fps: Int32) {
+    lock.lock()
+    currentWidth = Int(width)
+    currentHeight = Int(height)
+    currentFps = Int(fps)
+    lock.unlock()
+  }
+
+  /// Marks this track ended when its backing external SPI video source terminates natively.
+  func notifyExternalEnded() {
+    let listenersToNotify: [any Callback<(), Void>]
+    let shouldUnregister: Bool
+    lock.lock()
+    if isStopped {
+      lock.unlock()
+      return
+    }
+    isStopped = true
+    shouldUnregister = !hasUnregistered
+    hasUnregistered = true
+    onStopCallback = nil
+    listenersToNotify = Array(endedListeners.values)
+    endedListeners.removeAll()
+    muteListeners.removeAll()
+    lock.unlock()
+
+    nativeVideoTrack.isEnabled = false
+    if shouldUnregister {
+      NitroWebRTCTrackRegistry.unregister(trackId: cachedId)
+      WebRTCEngine.shared.adjustVideoTracks(-1)
+    }
+    for listener in listenersToNotify {
+      listener.callAndForget(())
     }
   }
 

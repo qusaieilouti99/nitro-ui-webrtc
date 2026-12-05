@@ -1,24 +1,30 @@
-import type { MediaStreamTrack as NativeMediaStreamTrack } from '../specs/MediaStreamTrack.nitro'
-import { PeerConnection } from '../specs/PeerConnection.nitro'
-import type { RtpReceiver as NativeRtpReceiver } from '../specs/RtpReceiver.nitro'
-import type { RtpSender as NativeRtpSender } from '../specs/RtpSender.nitro'
-import type { RtpTransceiver as NativeRtpTransceiver } from '../specs/RtpTransceiver.nitro'
-import type { DataChannelInit } from '../specs/types/DataChannelTypes'
-import type { ListenerSubscription } from '../specs/types/ListenerSubscription'
-import type { MediaKind } from '../specs/types/MediaTypes'
-import type {
-  AnswerOptions,
-  IceCandidate,
-  IceConnectionState,
-  IceGatheringState,
-  OfferOptions,
-  PeerConnectionState,
-  SessionDescription,
-  SignalingState,
-} from '../specs/types/PeerConnectionTypes'
-import type { RTCConfiguration } from '../specs/types/RTCConfiguration'
-import type { RtpTransceiverInit, TransceiverDirection } from '../specs/types/RtpTypes'
-import { CompatEventTarget, type CompatEvent } from './EventTarget'
+import {
+  PeerConnection,
+  type AnswerOptions,
+  type DataChannelInit,
+  type IceCandidate,
+  type IceConnectionState,
+  type IceGatheringState,
+  type ListenerSubscription,
+  type MediaKind,
+  type MediaStreamTrack as NativeMediaStreamTrack,
+  type OfferOptions,
+  type PeerConnectionState,
+  type RTCConfiguration,
+  type RtpReceiver as NativeRtpReceiver,
+  type RtpSender as NativeRtpSender,
+  type RtpTransceiver as NativeRtpTransceiver,
+  type RtpTransceiverInit,
+  type SessionDescription,
+  type SignalingState,
+  type TransceiverDirection,
+} from 'nitro-ui-webrtc'
+import {
+  CompatEventTarget,
+  type CompatEvent,
+  type CompatEventListener,
+  type CompatEventListenerOptions,
+} from './EventTarget'
 import { MediaStream } from './MediaStream'
 import { MediaStreamTrack } from './MediaStreamTrack'
 import { RTCDataChannel } from './RTCDataChannel'
@@ -141,15 +147,24 @@ function normalizeTransceiverInit(init?: W3CRtpTransceiverInit): RtpTransceiverI
 export class RTCPeerConnection extends CompatEventTarget {
   readonly nativePeerConnection: PeerConnection
 
-  onicecandidate: ((event: RTCPeerConnectionIceEvent) => void) | null = null
   onicecandidateerror: ((event: RTCPeerConnectionIceErrorEvent) => void) | null = null
-  ontrack: ((event: RTCTrackEvent) => void) | null = null
-  ondatachannel: ((event: RTCDataChannelEvent) => void) | null = null
   onnegotiationneeded: ((event: CompatEvent) => void) | null = null
   onconnectionstatechange: ((event: CompatEvent) => void) | null = null
   oniceconnectionstatechange: ((event: CompatEvent) => void) | null = null
   onicegatheringstatechange: ((event: CompatEvent) => void) | null = null
   onsignalingstatechange: ((event: CompatEvent) => void) | null = null
+
+  private _onicecandidate: ((event: RTCPeerConnectionIceEvent) => void) | null = null
+  private _ontrack: ((event: RTCTrackEvent) => void) | null = null
+  private _ondatachannel: ((event: RTCDataChannelEvent) => void) | null = null
+
+  private iceCandidateSub: ListenerSubscription | null = null
+  private trackSub: ListenerSubscription | null = null
+  private dataChannelSub: ListenerSubscription | null = null
+  private iceCandidateListenerAttached = false
+  private trackListenerAttached = false
+  private dataChannelListenerAttached = false
+  private closed = false
 
   private configuration: W3CConfiguration
   private readonly subscriptions: ListenerSubscription[]
@@ -175,49 +190,10 @@ export class RTCPeerConnection extends CompatEventTarget {
         ? new PeerConnection(normalizeConfig(configuration))
         : nativePeerConnection
 
+    // NOTE: `addOnIceCandidateListener`, `addOnTrackListener`, and `addOnDataChannelListener`
+    // are attached lazily when the user assigns `onicecandidate`/`ontrack`/`ondatachannel` or
+    // registers an event listener for them, preserving native pre-listener FIFO buffering.
     this.subscriptions = [
-      this.nativePeerConnection.addOnIceCandidateListener((candidate) => {
-        const event: RTCPeerConnectionIceEvent = {
-          type: 'icecandidate',
-          candidate: candidate === undefined ? null : new RTCIceCandidate(candidate),
-        }
-        this.emitCompatEvent(event, this.onicecandidate)
-      }),
-      this.nativePeerConnection.addOnTrackListener((ev) => {
-        const wrappedTrack = this.wrapTrack(ev.track)
-        const wrappedReceiver = this.wrapReceiver(ev.receiver)
-        const wrappedTransceiver =
-          ev.transceiver === undefined ? undefined : this.wrapTransceiver(ev.transceiver)
-        const streams =
-          ev.streamIds.length > 0
-            ? ev.streamIds.map((streamId) => {
-                let stream = this.remoteStreams.get(streamId)
-                if (stream === undefined) {
-                  stream = new MediaStream([wrappedTrack], streamId)
-                  this.remoteStreams.set(streamId, stream)
-                } else {
-                  stream.addTrack(wrappedTrack)
-                }
-                return stream
-              })
-            : [new MediaStream([wrappedTrack])]
-
-        const event: RTCTrackEvent = {
-          type: 'track',
-          track: wrappedTrack,
-          receiver: wrappedReceiver,
-          transceiver: wrappedTransceiver,
-          streams,
-        }
-        this.emitCompatEvent(event, this.ontrack)
-      }),
-      this.nativePeerConnection.addOnDataChannelListener((channel) => {
-        const event: RTCDataChannelEvent = {
-          type: 'datachannel',
-          channel: new RTCDataChannel(channel),
-        }
-        this.emitCompatEvent(event, this.ondatachannel)
-      }),
       this.nativePeerConnection.addOnNegotiationNeededListener(() => {
         this.emitCompatEvent({ type: 'negotiationneeded' }, this.onnegotiationneeded)
       }),
@@ -234,6 +210,55 @@ export class RTCPeerConnection extends CompatEventTarget {
         this.emitCompatEvent({ type: 'signalingstatechange' }, this.onsignalingstatechange)
       }),
     ]
+  }
+
+  get onicecandidate(): ((event: RTCPeerConnectionIceEvent) => void) | null {
+    return this._onicecandidate
+  }
+
+  set onicecandidate(handler: ((event: RTCPeerConnectionIceEvent) => void) | null) {
+    this._onicecandidate = handler
+    if (handler !== null) {
+      this.ensureIceCandidateListenerAttached()
+    }
+  }
+
+  get ontrack(): ((event: RTCTrackEvent) => void) | null {
+    return this._ontrack
+  }
+
+  set ontrack(handler: ((event: RTCTrackEvent) => void) | null) {
+    this._ontrack = handler
+    if (handler !== null) {
+      this.ensureTrackListenerAttached()
+    }
+  }
+
+  get ondatachannel(): ((event: RTCDataChannelEvent) => void) | null {
+    return this._ondatachannel
+  }
+
+  set ondatachannel(handler: ((event: RTCDataChannelEvent) => void) | null) {
+    this._ondatachannel = handler
+    if (handler !== null) {
+      this.ensureDataChannelListenerAttached()
+    }
+  }
+
+  override addEventListener<T extends CompatEvent>(
+    type: string,
+    listener: CompatEventListener<T> | null | undefined,
+    options?: boolean | CompatEventListenerOptions
+  ): void {
+    super.addEventListener(type, listener, options)
+    if (listener === null || listener === undefined) return
+    if (type === 'icecandidate') {
+      this.ensureIceCandidateListenerAttached()
+    } else if (type === 'track') {
+      this.ensureTrackListenerAttached()
+    } else if (type === 'datachannel') {
+      this.ensureDataChannelListenerAttached()
+    }
   }
 
   get connectionState(): PeerConnectionState {
@@ -311,13 +336,14 @@ export class RTCPeerConnection extends CompatEventTarget {
   }
 
   setConfiguration(configuration?: W3CConfiguration): void {
-    this.configuration = configuration === undefined ? {} : { ...configuration }
+    const normalized = normalizeConfig(configuration)
     const maybeNative = this.nativePeerConnection as unknown as {
       setConfiguration?: (cfg: RTCConfiguration) => void
     }
     if (typeof maybeNative.setConfiguration === 'function') {
-      maybeNative.setConfiguration(normalizeConfig(configuration))
+      maybeNative.setConfiguration(normalized)
     }
+    this.configuration = configuration === undefined ? {} : { ...configuration }
   }
 
   async createOffer(options?: OfferOptions): Promise<RTCSessionDescription> {
@@ -460,11 +486,90 @@ export class RTCPeerConnection extends CompatEventTarget {
   }
 
   close(): void {
+    this.closed = true
+    this.iceCandidateSub?.remove()
+    this.iceCandidateSub = null
+    this.trackSub?.remove()
+    this.trackSub = null
+    this.dataChannelSub?.remove()
+    this.dataChannelSub = null
     for (const sub of this.subscriptions) {
       sub.remove()
     }
     this.remoteStreams.clear()
     this.nativePeerConnection.close()
+  }
+
+  private ensureIceCandidateListenerAttached(): void {
+    if (this.closed || this.iceCandidateListenerAttached) return
+    this.iceCandidateListenerAttached = true
+    const sub = this.nativePeerConnection.addOnIceCandidateListener((candidate) => {
+      const event: RTCPeerConnectionIceEvent = {
+        type: 'icecandidate',
+        candidate: candidate === undefined ? null : new RTCIceCandidate(candidate),
+      }
+      this.emitCompatEvent(event, this._onicecandidate)
+    })
+    if (this.closed) {
+      sub.remove()
+      return
+    }
+    this.iceCandidateSub = sub
+  }
+
+  private ensureTrackListenerAttached(): void {
+    if (this.closed || this.trackListenerAttached) return
+    this.trackListenerAttached = true
+    const sub = this.nativePeerConnection.addOnTrackListener((ev) => {
+      const wrappedTrack = this.wrapTrack(ev.track)
+      const wrappedReceiver = this.wrapReceiver(ev.receiver)
+      const wrappedTransceiver =
+        ev.transceiver === undefined ? undefined : this.wrapTransceiver(ev.transceiver)
+      const streams =
+        ev.streamIds.length > 0
+          ? ev.streamIds.map((streamId) => {
+              let stream = this.remoteStreams.get(streamId)
+              if (stream === undefined) {
+                stream = new MediaStream([wrappedTrack], streamId)
+                this.remoteStreams.set(streamId, stream)
+              } else {
+                stream.addTrack(wrappedTrack)
+              }
+              return stream
+            })
+          : [new MediaStream([wrappedTrack])]
+
+      const event: RTCTrackEvent = {
+        type: 'track',
+        track: wrappedTrack,
+        receiver: wrappedReceiver,
+        transceiver: wrappedTransceiver,
+        streams,
+      }
+      this.emitCompatEvent(event, this._ontrack)
+    })
+    if (this.closed) {
+      sub.remove()
+      return
+    }
+    this.trackSub = sub
+  }
+
+  private ensureDataChannelListenerAttached(): void {
+    if (this.closed || this.dataChannelListenerAttached) return
+    this.dataChannelListenerAttached = true
+    const sub = this.nativePeerConnection.addOnDataChannelListener((channel) => {
+      const event: RTCDataChannelEvent = {
+        type: 'datachannel',
+        channel: new RTCDataChannel(channel),
+      }
+      this.emitCompatEvent(event, this._ondatachannel)
+    })
+    if (this.closed) {
+      sub.remove()
+      return
+    }
+    this.dataChannelSub = sub
   }
 
   private wrapTrack(nativeTrack: NativeMediaStreamTrack): MediaStreamTrack {

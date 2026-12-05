@@ -7,11 +7,26 @@ import org.webrtc.RtpTransceiver as NativeRtpTransceiver
 import java.lang.ref.WeakReference
 
 class HybridRtpTransceiver(
-  internal val nativeTransceiver: NativeRtpTransceiver,
+  nativeTransceiver: NativeRtpTransceiver,
   peerConnection: NativePeerConnection?,
 ) : HybridRtpTransceiverSpec() {
-  private val peerConnectionRef: WeakReference<NativePeerConnection>? =
+  @Volatile
+  internal var nativeTransceiver: NativeRtpTransceiver = nativeTransceiver
+    private set
+
+  @Volatile
+  private var peerConnectionRef: WeakReference<NativePeerConnection>? =
     peerConnection?.let { WeakReference(it) }
+
+  internal fun updateNativeTransceiver(
+    freshTransceiver: NativeRtpTransceiver,
+    peerConnection: NativePeerConnection?,
+  ) {
+    nativeTransceiver = freshTransceiver
+    if (peerConnection != null) {
+      peerConnectionRef = WeakReference(peerConnection)
+    }
+  }
 
   override val mid: String?
     get() = nativeTransceiver.mid?.takeIf { it.isNotEmpty() }
@@ -29,13 +44,19 @@ class HybridRtpTransceiver(
     get() = nativeTransceiver.currentDirection?.let { WebRTCConverters.toTransceiverDirection(it) }
 
   override val sender: HybridRtpSenderSpec
-    get() = HybridRtpSender(nativeTransceiver.sender, peerConnectionRef?.get())
+    get() = WebRTCConverters.wrapSender(nativeTransceiver.sender, peerConnectionRef?.get())
 
   override val receiver: HybridRtpReceiverSpec
-    get() = HybridRtpReceiver(nativeTransceiver.receiver, peerConnectionRef?.get())
+    get() = WebRTCConverters.wrapReceiver(nativeTransceiver.receiver, peerConnectionRef?.get())
 
   override fun setCodecPreferences(codecs: Array<RtpCodecCapability>) {
-    val available = WebRTCEngine.factory.getRtpSenderCapabilities(nativeTransceiver.mediaType).codecs
+    val mediaType = nativeTransceiver.mediaType
+    val senderCaps = WebRTCEngine.factory.getRtpSenderCapabilities(mediaType).codecs
+    val receiverCaps = WebRTCEngine.factory.getRtpReceiverCapabilities(mediaType).codecs
+    val available = ArrayList<RtpCapabilities.CodecCapability>(senderCaps.size + receiverCaps.size).apply {
+      addAll(senderCaps)
+      addAll(receiverCaps)
+    }
     val matched = ArrayList<RtpCapabilities.CodecCapability>()
     for (requested in codecs) {
       val targetMime = requested.mimeType.lowercase()
@@ -65,13 +86,34 @@ class HybridRtpTransceiver(
   }
 
   companion object : HybridRtpTransceiverSpec.Companion {
+    override fun getSenderCapabilities(kind: MediaKind): Array<RtpCodecCapability> {
+      val mediaType = toNativeMediaType(kind)
+      val caps = WebRTCEngine.factory.getRtpSenderCapabilities(mediaType).codecs
+      return mapCapabilities(kind, caps)
+    }
+
+    override fun getReceiverCapabilities(kind: MediaKind): Array<RtpCodecCapability> {
+      val mediaType = toNativeMediaType(kind)
+      val caps = WebRTCEngine.factory.getRtpReceiverCapabilities(mediaType).codecs
+      return mapCapabilities(kind, caps)
+    }
+
     override fun getCapabilities(kind: MediaKind): Array<RtpCodecCapability> {
-      val mediaType = if (kind == MediaKind.AUDIO) {
+      return getSenderCapabilities(kind)
+    }
+
+    private fun toNativeMediaType(kind: MediaKind): NativeMediaStreamTrack.MediaType {
+      return if (kind == MediaKind.AUDIO) {
         NativeMediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO
       } else {
         NativeMediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO
       }
-      val caps = WebRTCEngine.factory.getRtpSenderCapabilities(mediaType).codecs
+    }
+
+    private fun mapCapabilities(
+      kind: MediaKind,
+      caps: List<RtpCapabilities.CodecCapability>,
+    ): Array<RtpCodecCapability> {
       return caps.map { cap ->
         val fmtp = formatFmtp(cap.parameters)
         RtpCodecCapability(

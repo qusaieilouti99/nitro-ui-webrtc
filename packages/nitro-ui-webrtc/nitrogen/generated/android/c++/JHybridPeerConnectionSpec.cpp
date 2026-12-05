@@ -28,6 +28,7 @@
 #include <NitroWebRTC/private/JOfferOptions.hpp>
 #include <NitroWebRTC/private/JAnswerOptions.hpp>
 #include <NitroWebRTC/private/JIceCandidate.hpp>
+#include <NitroWebRTC/private/JRTCConfiguration.hpp>
 #include <NitroWebRTC/private/JHybridMediaStreamTrackSpec.hpp>
 #include <NitroModules/JNIConverter+String.hpp>
 #include <NitroModules/JSIConverter+JString.hpp>
@@ -45,7 +46,6 @@
 #include <NitroWebRTC/private/JCallback_void_IceConnectionState.hpp>
 #include <NitroWebRTC/private/JCallback_void_IceGatheringState.hpp>
 #include <NitroWebRTC/private/JCallback_void_SignalingState.hpp>
-#include <NitroWebRTC/private/JRTCConfiguration.hpp>
 #include <memory>
 
 namespace margelo::nitro::webrtc {
@@ -71,6 +71,7 @@ namespace margelo::nitro::webrtc {
       clazz.registerHybridMethod("setLocalDescription", &JHybridPeerConnectionSpec::setLocalDescription);
       clazz.registerHybridMethod("setRemoteDescription", &JHybridPeerConnectionSpec::setRemoteDescription);
       clazz.registerHybridMethod("addIceCandidate", &JHybridPeerConnectionSpec::addIceCandidate);
+      clazz.registerHybridMethod("setConfiguration", &JHybridPeerConnectionSpec::setConfiguration);
       clazz.registerHybridMethod("restartIce", &JHybridPeerConnectionSpec::restartIce);
       clazz.registerHybridMethod("getStats", &JHybridPeerConnectionSpec::getStats);
       clazz.registerHybridMethod("addTrack", &JHybridPeerConnectionSpec::addTrack);
@@ -184,6 +185,10 @@ namespace margelo::nitro::webrtc {
     static const auto __method = CxxPart::getClass()->getNonvirtualMethod<jni::local_ref<JTypedPromise<void>>(jni::alias_ref<JIceCandidate> /* candidate */)>("addIceCandidate");
     auto __result = __method(_javaPart, CxxPart::getClass(), candidate);
     return __result;
+  }
+  void JHybridPeerConnectionSpec::setConfiguration(const jni::local_ref<JRTCConfiguration>& configuration) {
+    static const auto __method = CxxPart::getClass()->getNonvirtualMethod<void(jni::alias_ref<JRTCConfiguration> /* configuration */)>("setConfiguration");
+    __method(_javaPart, CxxPart::getClass(), configuration);
   }
   void JHybridPeerConnectionSpec::restartIce() {
     static const auto __method = CxxPart::getClass()->getNonvirtualMethod<void()>("restartIce");

@@ -68,6 +68,7 @@ namespace margelo::nitro::webrtc {
     Promise<void> setLocalDescription(const swift::Optional<::NitroWebRTC::SessionDescription>& description);
     Promise<void> setRemoteDescription(const ::NitroWebRTC::SessionDescription& description);
     Promise<void> addIceCandidate(const ::NitroWebRTC::IceCandidate& candidate);
+    void setConfiguration(const ::NitroWebRTC::RTCConfiguration& configuration);
     void restartIce();
     Promise<::NitroWebRTC::RTCStatsReport> getStats(const swift::Optional<::NitroWebRTC::HybridMediaStreamTrackSpec_cxx>& track);
     ::NitroWebRTC::HybridRtpSenderSpec_cxx addTrack(const ::NitroWebRTC::HybridMediaStreamTrackSpec_cxx& track, const swift::Optional<swift::Array<swift::String>>& streamIds);

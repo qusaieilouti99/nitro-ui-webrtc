@@ -8,38 +8,40 @@ internal import CoreVideo
 internal import Foundation
 internal import ImageIO
 internal import Metal
+internal import NitroWebRTCSPI
 internal import QuartzCore
 internal import UIKit
-internal import WebRTC
 
 /// High-performance hardware compositor video view powered by `AVSampleBufferDisplayLayer`.
-/// - Zero-copy direct scanout for `RTCCVPixelBuffer` frames using `CATransform3D` rotation
-///   (no GPU BGRA copy/rotation pass) whenever rendering inline (even if `enablePiP` is true).
+/// - Zero-copy direct scanout for `CVPixelBuffer`-backed `NitroVideoFrame` frames using
+///   `CATransform3D` rotation (no GPU BGRA copy/rotation pass) whenever rendering inline
+///   (even if `enablePiP` is true).
 /// - Metal-accelerated orientation normalization (capped IOSurface BGRA pool) ONLY while iOS
 ///   Picture-in-Picture is actively presenting (`isPiPActive == true`), plus lazy snapshot
 ///   rotation in `capturePNGData()`.
 /// - Accelerate (`vImageConvert_PlanarToChunky8`) + pooled NV12 conversion for software-decoded
-///   I420 frames (VP8/VP9/AV1).
+///   I420 frames (VP8/VP9/AV1) supplied via `NitroVideoFrame.i420Provider`.
 /// - Frame conversion, `CMSampleBuffer` creation, and `AVSampleBufferDisplayLayer` enqueue run
 ///   on a dedicated serial `renderQueue` with latest-frame coalescing (zero main-thread per-frame
 ///   dispatching); main thread is touched only on layout/window changes, rotation/dimension
 ///   changes, and first-frame callbacks.
 final class SampleBufferVideoView:
   UIView,
-  RTCVideoRenderer,
+  NitroVideoSink,
   AVPictureInPictureControllerDelegate,
   AVPictureInPictureSampleBufferPlaybackDelegate
 {
   private struct CapturedFrame {
     let pixelBuffer: CVPixelBuffer
-    let rotation: RTCVideoRotation
+    let rotation: Int32
+    let timestampNs: Int64
     let isUpright: Bool
   }
 
   private typealias SnapshotCompletion = (CapturedFrame?) -> Void
 
   private static let sharedCIContext: CIContext = {
-    if let device = MTLCreateSystemDefaultDevice() {
+    if let device = NitroWebRTCSPI.shared.sharedMetalDevice {
       return CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
     }
     return CIContext(options: [.useSoftwareRenderer: false])
@@ -61,14 +63,15 @@ final class SampleBufferVideoView:
   private var isPiPActive = false
   private var frameGeneration: UInt64 = 0
 
-  private var pendingFrame: RTCVideoFrame?
+  private var pendingFrame: NitroVideoFrame?
   private var isDrainingRenderQueue = false
 
   private var hasRenderedFirstFrame = false
   private var lastWidth: Int32 = 0
   private var lastHeight: Int32 = 0
   private var lastRotation: Int32 = 0
-  private var currentLayerRotation: RTCVideoRotation = ._0
+  private var lastTimestampNs: Int64 = 0
+  private var currentLayerRotation: Int32 = 0
 
   // Retained ONLY while not yet attached to a visible window (copied off external pools);
   // cleared immediately once enqueued onto a visible display layer.
@@ -256,7 +259,8 @@ final class SampleBufferVideoView:
     lastWidth = 0
     lastHeight = 0
     lastRotation = 0
-    currentLayerRotation = ._0
+    lastTimestampNs = 0
+    currentLayerRotation = 0
     preAttachReplayFrame = nil
     lastReplayCopyTimestamp = 0
     cachedFormatDescription = nil
@@ -295,8 +299,8 @@ final class SampleBufferVideoView:
     let pipActive = isPiPActive
     lock.unlock()
 
-    let applyRotation = !pipActive && rotation != ._0
-    let isQuarterTurn = applyRotation && (rotation == ._90 || rotation == ._270)
+    let applyRotation = !pipActive && rotation != 0
+    let isQuarterTurn = applyRotation && (rotation == 90 || rotation == 270)
     let targetBounds = isQuarterTurn
       ? CGRect(x: 0, y: 0, width: bounds.height, height: bounds.width)
       : bounds
@@ -305,9 +309,9 @@ final class SampleBufferVideoView:
     if applyRotation {
       let angle: CGFloat
       switch rotation {
-      case ._90: angle = .pi / 2.0
-      case ._180: angle = .pi
-      case ._270: angle = -.pi / 2.0
+      case 90: angle = .pi / 2.0
+      case 180: angle = .pi
+      case 270: angle = -.pi / 2.0
       default: angle = 0
       }
       transform = CATransform3DMakeRotation(angle, 0, 0, 1)
@@ -480,7 +484,7 @@ final class SampleBufferVideoView:
 
     guard let frame = captured else { return nil }
     var ciImage = CIImage(cvPixelBuffer: frame.pixelBuffer)
-    if !frame.isUpright && frame.rotation != ._0 {
+    if !frame.isUpright && frame.rotation != 0 {
       if let orientation = Self.cgImageOrientation(for: frame.rotation) {
         ciImage = ciImage.oriented(orientation)
       }
@@ -491,13 +495,9 @@ final class SampleBufferVideoView:
     return UIImage(cgImage: cgImage).pngData()
   }
 
-  // MARK: - RTCVideoRenderer
+  // MARK: - NitroVideoSink
 
-  func setSize(_ size: CGSize) {}
-
-  func renderFrame(_ frame: RTCVideoFrame?) {
-    guard let frame else { return }
-
+  func onFrame(_ frame: NitroVideoFrame) {
     let shouldSchedule: Bool
     lock.lock()
     pendingFrame = frame
@@ -518,7 +518,7 @@ final class SampleBufferVideoView:
 
   private func drainPendingFrames() {
     while true {
-      let frame: RTCVideoFrame?
+      let frame: NitroVideoFrame?
       lock.lock()
       if let next = pendingFrame {
         frame = next
@@ -536,7 +536,15 @@ final class SampleBufferVideoView:
     }
   }
 
-  private func processAndEnqueueFrameOnRenderQueue(_ frame: RTCVideoFrame) {
+  private static func normalizedRotation(_ degrees: Int32) -> Int32 {
+    let normalized = ((degrees % 360) + 360) % 360
+    switch normalized {
+    case 90, 180, 270: return normalized
+    default: return 0
+    }
+  }
+
+  private func processAndEnqueueFrameOnRenderQueue(_ frame: NitroVideoFrame) {
     let now = CFAbsoluteTimeGetCurrent()
     lock.lock()
     let generation = frameGeneration
@@ -547,14 +555,15 @@ final class SampleBufferVideoView:
       (preAttachReplayFrame == nil || (now - lastReplayCopyTimestamp) >= Self.preAttachReplayMinIntervalSeconds)
     lock.unlock()
 
-    let rotation = frame.rotation
-    let rotationDeg = Int32(rotation.rawValue)
+    let rotation = Self.normalizedRotation(frame.rotation)
+    let rotationDeg = rotation
+    let timestampNs = frame.timestampNs
 
     if !canEnqueueInitially && !hasSnapshotsWaiting && !shouldCopyReplayInitially {
-      let rawW = Int32(frame.width)
-      let rawH = Int32(frame.height)
-      let displayWidth: Int32 = (rotation == ._90 || rotation == ._270) ? rawH : rawW
-      let displayHeight: Int32 = (rotation == ._90 || rotation == ._270) ? rawW : rawH
+      let rawW = frame.width
+      let rawH = frame.height
+      let displayWidth: Int32 = (rotation == 90 || rotation == 270) ? rawH : rawW
+      let displayHeight: Int32 = (rotation == 90 || rotation == 270) ? rawW : rawH
       var rotationChanged = false
       var shouldEmitSize = false
 
@@ -563,6 +572,7 @@ final class SampleBufferVideoView:
         lock.unlock()
         return
       }
+      lastTimestampNs = timestampNs
       if currentLayerRotation != rotation {
         currentLayerRotation = rotation
         rotationChanged = true
@@ -597,9 +607,9 @@ final class SampleBufferVideoView:
     // Only run the Metal BGRA rotation pass when PiP is actually active (since
     // AVPictureInPictureController ignores CATransform3D on the display layer).
     // While inline, always stay on the zero-copy NV12 + CATransform3D fast path.
-    if !pipActive || rotation == ._0 {
+    if !pipActive || rotation == 0 {
       pixelBuffer = rawPixelBuffer
-      bufferIsUpright = (rotation == ._0)
+      bufferIsUpright = (rotation == 0)
     } else if let upright = rotatePixelBuffer(rawPixelBuffer, rotation: rotation) {
       pixelBuffer = upright
       bufferIsUpright = true
@@ -610,8 +620,8 @@ final class SampleBufferVideoView:
 
     let rawW = Int32(CVPixelBufferGetWidth(pixelBuffer))
     let rawH = Int32(CVPixelBufferGetHeight(pixelBuffer))
-    let displayWidth: Int32 = (!bufferIsUpright && (rotation == ._90 || rotation == ._270)) ? rawH : rawW
-    let displayHeight: Int32 = (!bufferIsUpright && (rotation == ._90 || rotation == ._270)) ? rawW : rawH
+    let displayWidth: Int32 = (!bufferIsUpright && (rotation == 90 || rotation == 270)) ? rawH : rawW
+    let displayHeight: Int32 = (!bufferIsUpright && (rotation == 90 || rotation == 270)) ? rawW : rawH
 
     var snapshotWaiters: [SnapshotCompletion] = []
     var shouldEmitSize = false
@@ -624,6 +634,7 @@ final class SampleBufferVideoView:
       lock.unlock()
       return
     }
+    lastTimestampNs = timestampNs
     if !pendingSnapshotCompletions.isEmpty {
       snapshotWaiters = Array(pendingSnapshotCompletions.values)
       pendingSnapshotCompletions.removeAll()
@@ -653,6 +664,7 @@ final class SampleBufferVideoView:
       let snapshotFrame = CapturedFrame(
         pixelBuffer: snapshotBuffer,
         rotation: rotation,
+        timestampNs: timestampNs,
         isUpright: bufferIsUpright
       )
       for waiter in snapshotWaiters {
@@ -683,6 +695,7 @@ final class SampleBufferVideoView:
         preAttachReplayFrame = CapturedFrame(
           pixelBuffer: copied,
           rotation: rotation,
+          timestampNs: timestampNs,
           isUpright: bufferIsUpright
         )
         lastReplayCopyTimestamp = copyTime
@@ -782,16 +795,16 @@ final class SampleBufferVideoView:
     return copy
   }
 
-  private static func cgImageOrientation(for rotation: RTCVideoRotation) -> CGImagePropertyOrientation? {
+  private static func cgImageOrientation(for rotation: Int32) -> CGImagePropertyOrientation? {
     switch rotation {
-    case ._90: return .right
-    case ._180: return .down
-    case ._270: return .left
+    case 90: return .right
+    case 180: return .down
+    case 270: return .left
     default: return nil
     }
   }
 
-  private func rotatePixelBuffer(_ source: CVPixelBuffer, rotation: RTCVideoRotation) -> CVPixelBuffer? {
+  private func rotatePixelBuffer(_ source: CVPixelBuffer, rotation: Int32) -> CVPixelBuffer? {
     guard let orientation = Self.cgImageOrientation(for: rotation) else {
       return source
     }
@@ -886,15 +899,21 @@ final class SampleBufferVideoView:
     return status == kCVReturnSuccess ? out : nil
   }
 
-  private func extractPixelBuffer(from frame: RTCVideoFrame) -> CVPixelBuffer? {
-    if let cvBuffer = frame.buffer as? RTCCVPixelBuffer {
-      return cvBuffer.pixelBuffer
+  private func extractPixelBuffer(from frame: NitroVideoFrame) -> CVPixelBuffer? {
+    if let pixelBuffer = frame.pixelBuffer {
+      return pixelBuffer
     }
-    let i420 = frame.buffer.toI420()
-    return convertI420ToNV12PixelBuffer(i420)
+    guard let i420Provider = frame.i420Provider else {
+      return nil
+    }
+    var converted: CVPixelBuffer?
+    let supplied = i420Provider { [weak self] planes in
+      converted = self?.convertI420ToNV12PixelBuffer(planes)
+    }
+    return supplied ? converted : nil
   }
 
-  private func convertI420ToNV12PixelBuffer(_ i420: any RTCI420BufferProtocol) -> CVPixelBuffer? {
+  private func convertI420ToNV12PixelBuffer(_ i420: NitroI420Planes) -> CVPixelBuffer? {
     let width = Int(i420.width)
     let height = Int(i420.height)
     guard width > 0, height > 0 else { return nil }

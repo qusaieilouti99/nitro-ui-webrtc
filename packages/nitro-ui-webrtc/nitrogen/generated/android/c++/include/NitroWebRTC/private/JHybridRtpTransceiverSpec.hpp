@@ -86,6 +86,8 @@ namespace margelo::nitro::webrtc {
 
   public:
     // Constructor and static members
+    static jni::local_ref<jni::JArrayClass<JRtpCodecCapability>> getSenderCapabilities(const jni::local_ref<JMediaKind>& kind);
+    static jni::local_ref<jni::JArrayClass<JRtpCodecCapability>> getReceiverCapabilities(const jni::local_ref<JMediaKind>& kind);
     static jni::local_ref<jni::JArrayClass<JRtpCodecCapability>> getCapabilities(const jni::local_ref<JMediaKind>& kind);
 
   protected:

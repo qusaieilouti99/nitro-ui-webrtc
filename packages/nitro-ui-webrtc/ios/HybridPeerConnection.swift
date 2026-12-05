@@ -262,6 +262,16 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     return promise
   }
 
+  func setConfiguration(configuration: RTCConfiguration) throws {
+    if isClosedLocked() {
+      throw RuntimeError("PeerConnection is closed.")
+    }
+    let nativeConfig = WebRTCConverters.toNativeConfiguration(configuration)
+    if !nativePeerConnection.setConfiguration(nativeConfig) {
+      throw RuntimeError("setConfiguration() rejected by Chromium RTCPeerConnection.")
+    }
+  }
+
   func restartIce() throws {
     if isClosedLocked() { return }
     WebRTCEngine.shared.signalingQueue.async { [weak self] in
@@ -298,7 +308,7 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
         }
       }
       self.nativePeerConnection.statistics { report in
-        promise.resolve(result: WebRTCConverters.toStatsReport(report))
+        promise.resolve(result: WebRTCConverters.toStatsReport(report, filterTrackId: nativeId))
       }
     }
     return promise
@@ -316,7 +326,7 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     guard let sender = nativePeerConnection.add(nativeTrack, streamIds: streamIds ?? []) else {
       throw RuntimeError("addTrack() failed to create RTCRtpSender.")
     }
-    return try HybridRtpSender(nativeSender: sender, peerConnection: nativePeerConnection)
+    return try WebRTCConverters.wrapSender(sender, peerConnection: nativePeerConnection)
   }
 
   func removeTrack(sender: any HybridRtpSenderSpec) throws {
@@ -374,24 +384,24 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     guard let transceiver else {
       throw RuntimeError("addTransceiver() failed to create RTCRtpTransceiver.")
     }
-    return try HybridRtpTransceiver(nativeTransceiver: transceiver, peerConnection: nativePeerConnection)
+    return try WebRTCConverters.wrapTransceiver(transceiver, peerConnection: nativePeerConnection)
   }
 
   func getSenders() throws -> [any HybridRtpSenderSpec] {
     return try nativePeerConnection.senders.map {
-      try HybridRtpSender(nativeSender: $0, peerConnection: nativePeerConnection)
+      try WebRTCConverters.wrapSender($0, peerConnection: nativePeerConnection)
     }
   }
 
   func getReceivers() throws -> [any HybridRtpReceiverSpec] {
     return try nativePeerConnection.receivers.map {
-      try HybridRtpReceiver(nativeReceiver: $0, peerConnection: nativePeerConnection)
+      try WebRTCConverters.wrapReceiver($0, peerConnection: nativePeerConnection)
     }
   }
 
   func getTransceivers() throws -> [any HybridRtpTransceiverSpec] {
     return try nativePeerConnection.transceivers.map {
-      try HybridRtpTransceiver(nativeTransceiver: $0, peerConnection: nativePeerConnection)
+      try WebRTCConverters.wrapTransceiver($0, peerConnection: nativePeerConnection)
     }
   }
 
@@ -915,12 +925,12 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     lock.unlock()
 
     guard let wrappedTrack = try? WebRTCConverters.wrapTrack(nativeTrack),
-          let wrappedReceiver = try? HybridRtpReceiver(
-            nativeReceiver: transceiver.receiver,
+          let wrappedReceiver = try? WebRTCConverters.wrapReceiver(
+            transceiver.receiver,
             peerConnection: nativePeerConnection
           ),
-          let wrappedTransceiver = try? HybridRtpTransceiver(
-            nativeTransceiver: transceiver,
+          let wrappedTransceiver = try? WebRTCConverters.wrapTransceiver(
+            transceiver,
             peerConnection: nativePeerConnection
           ) else {
       return

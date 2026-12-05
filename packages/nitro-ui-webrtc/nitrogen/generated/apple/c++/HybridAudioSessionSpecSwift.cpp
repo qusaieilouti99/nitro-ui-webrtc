@@ -62,6 +62,16 @@ namespace margelo::nitro::webrtc {
     return std::move(__result.value());
   }
 
+  Promise<void> HybridAudioSessionSpecSwift::selectRouteById(const swift::String& routeId) {
+    auto __result = withCxxResult<Promise<void>>([&](void* __outResult) {
+      return ::NitroWebRTC::HybridAudioSessionSpec_cxx::selectRouteById(routeId, __outResult);
+    });
+    if (__result.hasError()) [[unlikely]] {
+      std::rethrow_exception(__result.error());
+    }
+    return std::move(__result.value());
+  }
+
   ::NitroWebRTC::ListenerSubscription HybridAudioSessionSpecSwift::addOnRouteChangeListener(const Callback<void(const ::NitroWebRTC::SwiftContainer_swift__Array___NitroWebRTC__AudioRoute_&)>& listener) {
     auto __result = ([&](const void* listener) {
       return receiveSwiftResult<::NitroWebRTC::ListenerSubscription>([&](const void* __onResult) {
@@ -80,6 +90,7 @@ namespace margelo::nitro::webrtc {
       clazz.registerStaticHybridMethod("setActive", &HybridAudioSessionSpecSwift::setActive);
       clazz.registerStaticHybridMethod("getAvailableRoutes", &HybridAudioSessionSpecSwift::getAvailableRoutes);
       clazz.registerStaticHybridMethod("selectRoute", &HybridAudioSessionSpecSwift::selectRoute);
+      clazz.registerStaticHybridMethod("selectRouteById", &HybridAudioSessionSpecSwift::selectRouteById);
       clazz.registerStaticHybridMethod("addOnRouteChangeListener", &HybridAudioSessionSpecSwift::addOnRouteChangeListener);
     });
     return hybridClass;

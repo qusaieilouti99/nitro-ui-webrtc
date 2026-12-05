@@ -1,11 +1,11 @@
-import { MediaDevices } from '../specs/MediaDevices.nitro'
-import type {
-  AudioConstraints,
-  CameraFacing,
-  MediaDeviceInfo,
-  UserMediaConstraints,
-  VideoConstraints,
-} from '../specs/types/MediaTypes'
+import {
+  MediaDevices,
+  type AudioConstraints,
+  type CameraFacing,
+  type MediaDeviceInfo,
+  type UserMediaConstraints,
+  type VideoConstraints,
+} from 'nitro-ui-webrtc'
 import { CompatEventTarget, type CompatEvent } from './EventTarget'
 import { MediaStream } from './MediaStream'
 import { MediaStreamTrack, type CompatMediaTrackConstraints } from './MediaStreamTrack'

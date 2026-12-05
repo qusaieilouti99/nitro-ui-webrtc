@@ -157,7 +157,9 @@ class HybridMediaDevices : HybridMediaDevicesSpec() {
           }
           val audioSource = factory.createAudioSource(audioConstraints)
           val nativeAudio = factory.createAudioTrack("audio-${UUID.randomUUID()}", audioSource)
-          audioTrack = HybridAudioTrack(nativeAudio, audioSource, isLocal = true)
+          val hybridAudio = HybridAudioTrack(nativeAudio, audioSource, isLocal = true)
+          WebRTCConverters.registerCanonicalAudioTrack(hybridAudio)
+          audioTrack = hybridAudio
         }
 
         if (wantVideo) {
@@ -194,7 +196,7 @@ class HybridMediaDevices : HybridMediaDevicesSpec() {
               downstreamObserver.onCapturerStopped()
             }
             override fun onFrameCaptured(frame: VideoFrame) {
-              val processed = WebRTCEngine.processCapturedFrame(trackId, frame)
+              val processed = WebRTCEngine.processCapturedFrameOrDrop(trackId, frame) ?: return
               downstreamObserver.onFrameCaptured(processed)
               if (processed !== frame) {
                 processed.release()
@@ -206,7 +208,7 @@ class HybridMediaDevices : HybridMediaDevicesSpec() {
 
           val nativeVideo = factory.createVideoTrack(trackId, videoSource)
           val resolvedFacing = if (enumerator.isFrontFacing(deviceName)) CameraFacing.FRONT else CameraFacing.BACK
-          videoTrack = HybridVideoTrack(
+          val hybridVideo = HybridVideoTrack(
             nativeVideoTrack = nativeVideo,
             capturer = capturer,
             surfaceTextureHelper = helper,
@@ -220,6 +222,8 @@ class HybridMediaDevices : HybridMediaDevicesSpec() {
             initialHasTorch = hasFlash,
             initialMaxZoom = maxZoomRatio
           )
+          WebRTCConverters.registerCanonicalVideoTrack(hybridVideo)
+          videoTrack = hybridVideo
         }
 
         UserMediaResult(audioTrack = audioTrack, videoTrack = videoTrack)
@@ -228,12 +232,18 @@ class HybridMediaDevices : HybridMediaDevicesSpec() {
 
     override fun getVideoTrack(trackId: String): HybridVideoTrackSpec? {
       val nativeTrack = WebRTCEngine.findVideoTrack(trackId) ?: return null
-      val stopHandler = WebRTCEngine.findTrackStopHandler(trackId)
-      return HybridVideoTrack(
-        nativeVideoTrack = nativeTrack,
-        isLocalSource = stopHandler != null,
-        onStopCallback = stopHandler
-      )
+      return WebRTCConverters.getOrRegisterVideoTrack(nativeTrack) {
+        val stopHandler = WebRTCEngine.findTrackStopHandler(trackId)
+        val metadata = WebRTCEngine.findExternalTrackMetadata(trackId)
+        HybridVideoTrack(
+          nativeVideoTrack = nativeTrack,
+          currentWidth = metadata?.width ?: 1280,
+          currentHeight = metadata?.height ?: 720,
+          currentFps = metadata?.fps ?: 30,
+          isLocalSource = stopHandler != null,
+          onStopCallback = stopHandler
+        )
+      }
     }
 
     private fun readCurrentPermissions(): MediaPermissions {
