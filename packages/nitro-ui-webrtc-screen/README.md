@@ -53,11 +53,11 @@ Add the foreground service permissions and `<service>` declaration to your app's
 import { useEffect, useState } from 'react'
 import {
   MediaDevices,
-  RTCVideoView,
   type PeerConnection,
   type VideoTrack,
 } from 'nitro-ui-webrtc'
 import { ScreenCapture, type ScreenCaptureStatus } from 'nitro-ui-webrtc-screen'
+import { RTCVideoView } from 'nitro-ui-webrtc-view'
 
 export function ScreenShareStage({
   pc,

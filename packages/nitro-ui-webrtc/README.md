@@ -2,9 +2,9 @@
 
 **Chromium M150 WebRTC core for [NitroUI](https://nitro-ui.com), built on Nitro v1.**
 
-`nitro-ui-webrtc` runs capture, encoding/decoding, signaling, ICE/DTLS/SCTP, and stats polling off NitroUI's synchronous main UI thread.
-- **iOS:** Links our prebuilt upstream Chromium **M150** `WebRTC.xcframework` via SwiftPM from the zero-media [`qusaieilouti99/nitro-ui-webrtc-xcframework`](https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework) repo (`"150.7871.1"..<"150.7872.0"`) with `NitroFrameCryptorBridge` v2 E2EE hooks and an opaque handle registry.
-- **Android:** Downloads and SHA-256-verifies our prebuilt upstream Chromium **M150** `libwebrtc.aar` (`webrtc-M150-e2ee`) into Gradle's cache under a `FileLock` with `--offline` support, ships `consumer-rules.pro` for R8 release builds, and supports Maven Central (`io.github.qusaieilouti99:nitro-webrtc-android`) or internal mirrors via `-PnitroWebRtcMavenCoord=<group:artifact:version>`.
+`nitro-ui-webrtc` runs capture, encoding/decoding, signaling, ICE/DTLS/SCTP, and stats polling off NitroUI's synchronous main UI thread. All media and DataChannels are encrypted in transit by default using standard WebRTC **DTLS-SRTP** / **DTLS-SCTP**; optional application-level SFrame E2EE (for untrusted SFUs) lives in [`nitro-ui-webrtc-e2ee`](../nitro-ui-webrtc-e2ee/README.md).
+- **iOS:** Links our prebuilt upstream Chromium **M150** `WebRTC.xcframework` (`webrtc-M150-v2-e2ee`) via SwiftPM from [`qusaieilouti99/nitro-ui-webrtc-xcframework`](https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework) (`"150.7871.1"..<"150.7872.0"`), which includes optional `NitroFrameCryptorBridge` v2 hooks and an opaque handle registry.
+- **Android:** Downloads and SHA-256-verifies our prebuilt upstream Chromium **M150** `libwebrtc.aar` (`webrtc-M150-e2ee`) into Gradle's cache under a `FileLock` with `--offline` support, ships `consumer-rules.pro` for R8 release builds, and lets you override the download with any Maven coordinate via `-PnitroWebRtcMavenCoord=<group:artifact:version>`.
 
 `nitro-ui-webrtc` is a **pure headless core**: it has no dependency on [`nitro-ui-webrtc-view`](../nitro-ui-webrtc-view/README.md) and declares `react` (`>=19.0.0`) as an **optional `peerDependency`**. Audio-only, voice-AI, and DataChannel apps can install only `nitro-ui-webrtc`; video apps install `nitro-ui-webrtc-view` alongside it for `<RTCVideoView />`, and React apps import hooks from `nitro-ui-webrtc/hooks`.
 

@@ -4,16 +4,16 @@
 
 Because Google stopped publishing official prebuilt mobile binaries after M80, this directory provides reproducible scripts and a GitHub Actions workflow (`.github/workflows/build-chromium-webrtc.yml`) to compile any upstream Chromium Stable milestone (`branch-heads/<milestone>`) into:
 
-- **iOS:** `WebRTC.xcframework` (device `arm64` + simulator `arm64`/`x64`, distributed via the dedicated zero-media SwiftPM repo [`qusaieilouti99/nitro-ui-webrtc-xcframework`](https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework) using patch-compatible version ranges `"150.7871.1"..<"150.7872.0"`, built with `enable_dsyms=true` and `BUILD_INFO.txt` recording the exact upstream Chromium commit SHA)
-- **Android:** `libwebrtc.aar` (`arm64-v8a`, `armeabi-v7a`, `x86_64`, distributed via GitHub Releases and Maven Central `io.github.qusaieilouti99:nitro-webrtc-android`, with bundled consumer `proguard.txt` keeping `org.webrtc.**` and `@org.webrtc.CalledByNative`, plus `BUILD_INFO.txt`)
+- **iOS:** `WebRTC.xcframework` (device `arm64` + simulator `arm64`/`x64`, distributed via the lightweight SwiftPM manifest repo [`qusaieilouti99/nitro-ui-webrtc-xcframework`](https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework) using patch-compatible version ranges `"150.7871.1"..<"150.7872.0"`, built with `enable_dsyms=true` and `BUILD_INFO.txt` recording the exact upstream Chromium commit SHA)
+- **Android:** `libwebrtc.aar` (`arm64-v8a`, `armeabi-v7a`, `x86_64`, distributed via GitHub Releases with optional Maven Central / private Maven publishing tooling in `engine/maven/`, bundled consumer `proguard.txt` keeping `org.webrtc.**` and `@org.webrtc.CalledByNative`, plus `BUILD_INFO.txt`)
 
 ## Prebuilt Releases (No Local Compilation Required)
 
-App developers and custom E2EE plugin authors **never** need to compile Chromium. We compile upstream Chromium once in GitHub Actions with our ABI-stable `NitroFrameCryptorBridge` adapter and publish the binary to GitHub Releases, our lightweight SwiftPM XCFramework repo, and Maven Central:
+App developers and custom E2EE plugin authors **never** need to compile Chromium. We compile upstream Chromium once in GitHub Actions with our ABI-stable `NitroFrameCryptorBridge` adapter and publish the binary to GitHub Releases and our SwiftPM XCFramework repo (with optional Maven Central publishing scripts in `engine/maven/`):
 
-- **iOS & Android M150 with E2EE FrameCryptor Hooks (`webrtc-M150-e2ee`):**
-  - Release: <https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/tag/webrtc-M150-e2ee>
-  - **iOS SwiftPM Package (`qusaieilouti99/nitro-ui-webrtc-xcframework`, ~1.1 KB zero-media repo):**
+- **iOS M150 with `NitroFrameCryptorBridge` v2 hooks (`webrtc-M150-v2-e2ee`):**
+  - Release: <https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/tag/webrtc-M150-v2-e2ee>
+  - **iOS SwiftPM Package (`qusaieilouti99/nitro-ui-webrtc-xcframework`, tag `150.7871.2`):**
     ```swift
     .package(
       url: "https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework.git",
@@ -24,14 +24,15 @@ App developers and custom E2EE plugin authors **never** need to compile Chromium
     ```swift
     .binaryTarget(
       name: "WebRTC",
-      url: "https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/download/webrtc-M150-e2ee/WebRTC.xcframework.zip",
-      checksum: "f70f1954a7bf69ed346e043abd9ab83afbe0cd162f2c68e243bdcfe4f37918ea"
+      url: "https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/download/webrtc-M150-v2-e2ee/WebRTC.xcframework.zip",
+      checksum: "376aa83fe7c52dbdc2fe388be2158953af42413b1c531b31b725c9d28e48a9dc"
     )
     ```
-  - **Android `libwebrtc.aar` (arm64-v8a, armeabi-v7a, x86_64):**
-    - URL: `https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/download/webrtc-M150-e2ee/libwebrtc.aar`
-    - SHA-256: `76dd55c99095f6f5e8a89ac0502a2a7903437fa02d4c35e188df7a57d08e1e22`
-    - Maven Central / Enterprise mirror override: `-PnitroWebRtcMavenCoord=io.github.qusaieilouti99:nitro-webrtc-android:150.7871.1`
+- **Android M150 `libwebrtc.aar` (arm64-v8a, armeabi-v7a, x86_64):**
+  - Currently pinned release: <https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/tag/webrtc-M150-e2ee>
+  - URL: `https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/download/webrtc-M150-e2ee/libwebrtc.aar`
+  - SHA-256: `76dd55c99095f6f5e8a89ac0502a2a7903437fa02d4c35e188df7a57d08e1e22`
+  - Optional Maven repository override: `-PnitroWebRtcMavenCoord=<group:artifact:version>`
 
 ## Publishing Android AARs to Maven Central (`engine/maven/`)
 

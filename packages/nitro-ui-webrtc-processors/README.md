@@ -19,7 +19,7 @@ Because processing runs **pre-encode** and **off NitroUI's UI thread**:
 - You can apply, change, or clear filters before or after `pc.addTrack(videoTrack)` with no SDP renegotiation.
 
 ### Native Video Engines
-- **iOS:** Metal `CIContext` with cached `CIFilter` instances and per-resolution capped (`kCVPixelBufferPoolAllocationThresholdKey: 6`) IOSurface-backed NV12 `CVPixelBufferPool`s, flushed cleanly on `clearFilter`.
+- **iOS:** Shared Metal `CIContext` using immutable `CIImage.applyingFilter(...)` pipelines, `CVBufferPropagateAttachments` color-space preservation, and per-resolution capped (`maxPoolBufferCount: 16`, with fallback allocation on exhaustion) IOSurface-backed NV12 `CVPixelBufferPool`s, flushed cleanly on `clearFilter`.
 - **Android:** OpenGL ES 2.0/3.0 unified `GlShader` with cached uniform locations, per-track GL resource release on `clearFilter`, and a 6-slot `AtomicBoolean`-tracked FBO pool synchronized via per-slot `GLES30.glFenceSync` + `glFlush()` (zero-stall GPU pipelining with passthrough on backpressure instead of CPU `toI420()` fallback). Genuine CPU `I420Buffer` frames use pooled scratch buffers and a cache-friendly row-major separable box blur.
 - **Built-in filters:** `'none' | 'blur' | 'noir' | 'sepia' | 'pixelate' | 'vivid' | 'invert'` (intensity `0.0` to `1.0`).
 
@@ -40,7 +40,8 @@ Apply a filter to any live local `VideoTrack` (or pass `'*'` to apply to all loc
 
 ```tsx
 import { useEffect } from 'react'
-import { RTCVideoView, type VideoTrack } from 'nitro-ui-webrtc'
+import type { VideoTrack } from 'nitro-ui-webrtc'
+import { RTCVideoView } from 'nitro-ui-webrtc-view'
 import {
   applyVideoFilter,
   clearVideoFilter,

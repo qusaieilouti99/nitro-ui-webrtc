@@ -1,6 +1,18 @@
 # `nitro-ui-webrtc-e2ee`
 
-**Shared C++20 End-to-End Encryption plugin for [`nitro-ui-webrtc`](../nitro-ui-webrtc/README.md).**
+**Optional C++20 SFrame 1.0 (IETF RFC 9605) End-to-End Encryption plugin for [`nitro-ui-webrtc`](../nitro-ui-webrtc/README.md).**
+
+---
+
+## Do You Need This Package? (DTLS-SRTP vs. SFrame E2EE)
+
+- **WebRTC is already encrypted on the wire by default.** `nitro-ui-webrtc` uses standard **DTLS-SRTP** for audio/video and **DTLS-SCTP** for DataChannels even without this package. In a direct 1:1 peer-to-peer call, traffic is already encrypted end-to-end between the two devices.
+- **Why you might still add `nitro-ui-webrtc-e2ee`:** When calls are routed through an **SFU or media server** (LiveKit, mediasoup, Janus, Cloudflare Calls, or a custom relay/recorder), the server terminates DTLS-SRTP and can inspect or record plaintext media and DataChannel messages. SFrame encrypts each frame or message *before* it leaves the device using keys the server never holds.
+- **Strictly opt-in & bring-your-own key exchange:** Installing `nitro-ui-webrtc-e2ee` does **not** automatically encrypt anything. Nothing is SFrame-encrypted until your app agrees on keys out-of-band (for example via MLS, Signal Protocol, or an authenticated key channel) and explicitly wires `KeyProvider` + `FrameCryptor` (for RTP media) or `EncryptedDataChannel` (for DataChannels).
+
+---
+
+## Cryptographic Implementation
 
 Compiled from a single zero-dependency C++20 codebase for both iOS and Android via Nitro v1 C++ `HybridObject`s:
 
@@ -16,7 +28,7 @@ Compiled from a single zero-dependency C++20 codebase for both iOS and Android v
   - `sframe_key = HKDF-Expand(sframe_secret, "SFrame 1.0 Secret key " || BE64(KID) || BE16(cipher_suite), Nk)`
   - `sframe_salt = HKDF-Expand(sframe_secret, "SFrame 1.0 Secret salt " || BE64(KID) || BE16(cipher_suite), Nn)`
   - Forward-secret automatic key ratcheting (`HKDF(..., salt=ratchetSalt, info="SFrame 1.0 Ratchet", Nk)`) with a 2-epoch grace window for in-flight packets, monotonic generation tracking, and ratchet-flood DoS rate limiting.
-- **Canonical RFC 9605 §4.3 SFrame wire framing** (`X|K|Y|C` config byte, compact big-endian 64-bit KID & CTR with strict non-canonical header rejection, `nonce = sframe_salt XOR BE96(CTR)`, `AAD = header || metadata`), 52-bit CSPRNG-prefixed monotonic frame counters, 128-bit sliding-window replay protection per `(keyId, mediaType, epoch)`, and authenticated H.264 Annex-B framing for native video RTP streams.
+- **Canonical RFC 9605 §4.3 SFrame wire framing** (`X|K|Y|C` config byte, compact big-endian 64-bit KID & CTR with strict non-canonical header rejection, `nonce = sframe_salt XOR BE96(CTR)`, `AAD = header || metadata`), 52-bit CSPRNG-prefixed monotonic frame counters, 128-bit sliding-window replay protection per `(keyId, mediaType, epoch)`, and H.264 Annex-B RTP framing with `mediaType` AAD binding.
 - **Opaque validated native handle tokens:** When linked alongside `nitro-ui-webrtc`, `FrameCryptor` registers its `NitroFrameCryptorBridge` via `nitro_webrtc_register_frame_cryptor_bridge` and exposes only an opaque validated `int64` handle token to JS (never raw heap addresses), unregistering automatically on destruction.
 - **Off-UI-thread async APIs** (`encryptFrameAsync`, `decryptFrameAsync`, `EncryptedDataChannel.sendTextAsync`) so large DataChannel payloads never block NitroUI's Main/UI thread.
 
@@ -24,22 +36,23 @@ Compiled from a single zero-dependency C++20 codebase for both iOS and Android v
 
 ---
 
-## Platform Support Today
+## Platform Support (Opt-In)
 
-| Mode | iOS (default) | Android (default) |
+| Mode | iOS | Android |
 |---|---|---|
-| **DataChannel E2EE** (`EncryptedDataChannel`) | Ready (sync + async) | Ready (sync + async) |
-| **Raw Buffer E2EE** (`encryptFrame` / `decryptFrame` + `Async`) | Ready | Ready |
-| **Native RTP Media E2EE** (`attachFrameCryptor` / `attachFrameDecryptor`) | Ready (H.264 + Opus + generic) | Ready (H.264 + Opus + generic) |
+| **DataChannel E2EE** (`EncryptedDataChannel`) | Supported — opt-in (sync + async) | Supported — opt-in (sync + async) |
+| **Raw Buffer E2EE** (`encryptFrame` / `decryptFrame` + `Async`) | Supported — opt-in | Supported — opt-in |
+| **Native RTP Media E2EE** (`attachFrameCryptor` / `attachFrameDecryptor`) | Supported — opt-in (H.264 + Opus with default RTP; other video codecs need `requireFrameEncryption: true`) | Supported — opt-in (H.264 + Opus with default RTP; other video codecs need `requireFrameEncryption: true`) |
 
-- Native RTP media E2EE runs on Chromium's C++ media worker thread via `NitroFrameCryptorBridge` v2 (with native `retain`/`release` reference counting, opaque registry handle tokens, and backward compatibility with v1 Chromium binaries).
-- Always check `isNativeMediaEncryptionSupported(sender)` / `isNativeMediaEncryptionSupported(receiver)` before attaching. On builds without `NitroFrameCryptorBridge`, `attachFrameCryptor` throws a descriptive error instead of crashing.
+- Nothing is SFrame-encrypted automatically; calls use standard WebRTC DTLS-SRTP until you attach `FrameCryptor` or wrap channels with `EncryptedDataChannel`.
+- When attached, native RTP media E2EE runs on Chromium's C++ media worker thread via `NitroFrameCryptorBridge` (built into our prebuilt Chromium M150 binaries, using opaque registry handle tokens so JS never passes raw heap pointers).
+- Always check `isNativeMediaEncryptionSupported(sender)` / `isNativeMediaEncryptionSupported(receiver)` before attaching. On stock Chromium binaries without `NitroFrameCryptorBridge`, `attachFrameCryptor` throws a descriptive error instead of crashing.
 
 ---
 
 ## Key Separation & Nonce Safety
 
-- Each `FrameCryptor` initializes its monotonic frame counter with a **20-bit CSPRNG session prefix** (`arc4random_buf` on Apple / `getrandom` on Linux/Android) in bits 32..51, leaving 2^32 sequential frames per session strictly below `2^53`. Even across reconnects, app restarts, or shared-key rooms, senders avoid colliding at counter `1, 2, 3…`.
+- Each `FrameCryptor` initializes its monotonic frame counter with a **20-bit CSPRNG session prefix** (`arc4random_buf` on Apple and Android; `getrandom` on Linux) in bits 32..51, leaving 2^32 sequential frames per session strictly below `2^53`. Even across reconnects, app restarts, or shared-key rooms, senders avoid colliding at counter `1, 2, 3…`.
 - For strongest cryptographic isolation, still assign:
   - Keys of at least **16 bytes** (32 bytes recommended; `KeyProvider.setKey` enforces `>= 16` bytes and integer `keyIndex` in `[0, 255]`, clamping `ratchetWindowSize` to `[0, 64]`).
   - A distinct 32-byte key per direction (`caller -> callee` vs `callee -> caller`) when `sharedKeyMode: false`.

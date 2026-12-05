@@ -11,7 +11,7 @@
 
 ## Installation
 
-`nitro-ui-webrtc` already includes and re-exports `RTCVideoView`, or you can import from `nitro-ui-webrtc-view` directly:
+`nitro-ui-webrtc-view` is installed separately from the headless `nitro-ui-webrtc` core (so audio-only and DataChannel apps don't pull in UI/renderer dependencies):
 
 ```bash
 bun add nitro-ui-webrtc nitro-ui-webrtc-view

@@ -29,8 +29,8 @@ func attachMyVideoProcessor(trackId: String) {
     return frame
   }
 
-  let blockObj = unsafeBitCast(block, to: AnyObject.self)
-  _ = registry.perform(selector, with: trackId, with: blockObj)
+  // Use `as AnyObject` (not `unsafeBitCast`) so Swift properly heap-copies the block under `-O`.
+  _ = registry.perform(selector, with: trackId, with: block as AnyObject)
 }
 ```
 
@@ -75,8 +75,8 @@ let block: @convention(block) (UnsafeMutablePointer<Int16>, Int32, Int32, Int32)
   samples, frameCount, sampleRate, channels in
   // Invoked when a custom RTCAudioDevice forwards captured PCM16 buffers here.
 }
-let blockObj = unsafeBitCast(block, to: AnyObject.self)
-_ = registry.perform(selector, with: "*", with: blockObj)
+// Use `as AnyObject` (not `unsafeBitCast`) so Swift properly heap-copies the block under `-O`.
+_ = registry.perform(selector, with: "*", with: block as AnyObject)
 ```
 
 ### Android (Kotlin / C++ JNI)
