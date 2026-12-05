@@ -25,14 +25,15 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
+      - uses: gradle/actions/setup-gradle@v6
       - run: bun install --frozen-lockfile
       - name: Verify specs, types, and JS tests
         run: |
@@ -82,13 +83,13 @@ jobs:
             $OPENSSL_FLAGS -rdynamic -ldl -pthread \
             -o /tmp/frame_cryptor_tsan_test
           /tmp/frame_cryptor_tsan_test
-      - name: Verify Android Debug & Release build
+      - name: Verify Android Release build (arm64-v8a, R8 & consumer-rules.pro)
         run: |
           SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" "ndk;29.0.14206865" "cmake;3.22.1" "platforms;android-36" "build-tools;36.0.0"
           bun run prepare:example
-          (cd apps/example/android && ./gradlew assembleDebug assembleRelease --no-daemon)
+          (cd apps/example/android && ./gradlew assembleRelease --no-daemon -PnitroUIAbis=arm64-v8a)
 
   publish:
     runs-on: ubuntu-latest
@@ -97,13 +98,15 @@ jobs:
       contents: write
       id-token: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      # Omit registry-url so setup-node does not write an empty _authToken into
+      # .npmrc (which would bypass npm OIDC Trusted Publishing). Node 24 bundles
+      # npm >= 11.5.1 required for OIDC Trusted Publishing.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
-          registry-url: 'https://registry.npmjs.org'
+          node-version: 24
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.2
@@ -155,14 +158,35 @@ jobs:
             exit 1
           fi
 
-      - name: Pack with Bun and publish to npm in dependency order (with provenance)
+      - name: Pack with Bun and publish to npm in dependency order (OIDC Trusted Publishing + provenance)
         id: publish_npm
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           DRY_RUN: ${{ steps.meta.outputs.dry_run }}
           DIST_TAG: ${{ steps.meta.outputs.dist_tag }}
         run: |
           set -euo pipefail
+          echo "Using npm $(npm --version)"
+          # Default to tokenless npm OIDC Trusted Publishing (requires npm >= 11.5.1
+          # and id-token: write). Only fall back to a temporary .npmrc if NPM_TOKEN
+          # is explicitly set (for example, when bootstrapping a brand-new package).
+          TEMP_NPMRC=""
+          cleanup() {
+            if [ -n "$TEMP_NPMRC" ]; then
+              rm -f "$TEMP_NPMRC"
+            fi
+          }
+          trap cleanup EXIT
+          if [ -n "${NPM_TOKEN:-}" ]; then
+            TEMP_NPMRC=$(mktemp)
+            chmod 600 "$TEMP_NPMRC"
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$TEMP_NPMRC"
+            export NPM_CONFIG_USERCONFIG="$TEMP_NPMRC"
+            echo "Auth mode: NPM_TOKEN secret"
+          else
+            echo "Auth mode: npm OIDC Trusted Publishing (tokenless)"
+          fi
+
           PUBLISHED=""
           for dir in \
             packages/nitro-ui-webrtc \

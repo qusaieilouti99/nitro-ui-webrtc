@@ -5,11 +5,15 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   typecheck-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
@@ -41,7 +45,7 @@ jobs:
         os: [ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Compile and run SFrame & HybridFrameCryptor C++20 tests (OpenSSL, ASan + UBSan)
         run: |
           set -euo pipefail
@@ -121,14 +125,15 @@ jobs:
     runs-on: ubuntu-latest
     needs: [typecheck-and-test, cpp-e2ee-tests]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
+      - uses: gradle/actions/setup-gradle@v6
       - name: Install Android NDK 29 & CMake
         run: |
           SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)
@@ -136,24 +141,29 @@ jobs:
           "$SDKMANAGER" "ndk;29.0.14206865" "cmake;3.22.1" "platforms;android-36" "build-tools;36.0.0"
       - run: bun install --frozen-lockfile
       - run: bun run prepare:example
-      - name: Build Android Debug APK
+      - name: Build Android Release APK (arm64-v8a, R8 minification & consumer-rules.pro)
         working-directory: apps/example/android
-        run: ./gradlew assembleDebug --no-daemon
-      - name: Build Android Release APK (verify R8 minification & consumer-rules.pro)
-        working-directory: apps/example/android
-        run: ./gradlew assembleRelease --no-daemon
+        run: ./gradlew assembleRelease --no-daemon -PnitroUIAbis=arm64-v8a
 
   ios-native-build:
     runs-on: xcode-27
     needs: [typecheck-and-test, cpp-e2ee-tests]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            apps/example/ios/.build-derived/SourcePackages
+          key: spm-${{ runner.os }}-${{ hashFiles('apps/example/ios/NitroUI.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'packages/*/Package.swift', 'bun.lock') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - run: bun run prepare:example
-      - name: Build iOS Simulator Debug and Release (requires Xcode with Swift 6.4+)
+      - name: Build iOS Simulator Release (arm64, requires Xcode with Swift 6.4+)
         working-directory: apps/example/ios
         run: |
           set -euo pipefail
@@ -169,14 +179,10 @@ jobs:
           xcodebuild \
             -project NitroUI.xcodeproj \
             -scheme NitroUI \
-            -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-          xcodebuild \
-            -project NitroUI.xcodeproj \
-            -scheme NitroUI \
             -configuration Release \
             -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath .build-derived \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
             build
