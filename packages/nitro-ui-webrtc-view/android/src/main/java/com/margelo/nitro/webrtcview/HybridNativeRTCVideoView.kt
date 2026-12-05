@@ -10,7 +10,6 @@ import com.margelo.nitro.renderer.AndroidHost
 import com.margelo.nitro.renderer.NativeView
 import com.margelo.nitro.renderer.ViewOperations
 import com.margelo.nitro.renderer.ViewState
-import com.margelo.nitro.webrtc.spi.NitroRegistrationToken
 import com.margelo.nitro.webrtc.spi.NitroWebRTCSPI
 import java.io.File
 import java.util.UUID
@@ -23,17 +22,13 @@ private constructor(
   override val nativeState: ViewState,
 ) : HybridNativeRTCVideoViewSpec(), NativeView, ViewOperations by nativeState {
   private val disposed = AtomicBoolean(false)
-  private var sinkToken: NitroRegistrationToken? = null
 
   override var trackId: String? = null
     set(value) {
       if (disposed.get()) return
       if (field == value) return
-      detachCurrentTrack()
       field = value
-      if (!value.isNullOrEmpty()) {
-        sinkToken = NitroWebRTCSPI.attachVideoSink(value, hostView)
-      }
+      hostView.setTrackId(value)
     }
 
   override var mirror: Boolean = false
@@ -61,7 +56,6 @@ private constructor(
 
   init {
     nativeState.bind(this)
-    NitroWebRTCSPI.adjustActiveVideoViews(1)
     hostView.onFirstFrameCallback = {
       onFirstFrameRendered?.callAndForget()
     }
@@ -85,9 +79,7 @@ private constructor(
       onVideoSizeChanged = null
       hostView.onFirstFrameCallback = null
       hostView.onVideoSizeCallback = null
-      detachCurrentTrack()
-      hostView.teardownRenderer()
-      NitroWebRTCSPI.adjustActiveVideoViews(-1)
+      hostView.dispose()
     }
     super.dispose()
   }
@@ -127,12 +119,6 @@ private constructor(
       outFile.writeBytes(png)
       outFile.absolutePath
     }
-  }
-
-  private fun detachCurrentTrack() {
-    sinkToken?.cancel()
-    sinkToken = null
-    hostView.resetFrameState()
   }
 
   companion object : HybridNativeRTCVideoViewSpec.Companion {

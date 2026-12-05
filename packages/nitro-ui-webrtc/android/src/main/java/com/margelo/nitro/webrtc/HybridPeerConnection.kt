@@ -20,10 +20,14 @@ import java.util.concurrent.atomic.AtomicLong
 class HybridPeerConnection private constructor(
   configuration: RTCConfiguration,
 ) : HybridPeerConnectionSpec() {
+  internal val instanceId: Long = nextInstanceId.getAndIncrement()
+  internal val pcNativeLock = Any()
+
   private val lock = Any()
   @Volatile private var isClosed = false
   private val nativeDisposed = AtomicBoolean(false)
-  private val nativePeerConnection: NativePeerConnection
+  internal val nativePeerConnection: NativePeerConnection
+  @Volatile private var lastNativeConfig: NativePeerConnection.RTCConfiguration
 
   @Volatile private var _connectionState: PeerConnectionState = PeerConnectionState.NEW
   @Volatile private var _iceConnectionState: IceConnectionState = IceConnectionState.NEW
@@ -44,7 +48,11 @@ class HybridPeerConnection private constructor(
   private var hasDataChannelListener = false
   private var isDrainingDataChannels = false
   private val pendingDataChannels = ArrayDeque<HybridDataChannelSpec>()
-  private val receiverStreamIds = HashMap<String, Array<String>>()
+  private val pendingTrackTransceivers = HashMap<String, NativeRtpTransceiver>()
+  private val pendingAddTrackStreamIds = HashMap<String, Array<String>>()
+  /// Strongly retains active `HybridRtpSender`s (each holding its canonical `HybridMediaStreamTrackSpec`)
+  /// so attached camera tracks keep capturing even if JS drops its references to both track and sender.
+  private val retainedSenders = HashMap<String, HybridRtpSender>()
 
   private val iceCandidateListeners = LinkedHashMap<Long, Callback<(IceCandidate?) -> Unit>>()
   private val trackListeners = LinkedHashMap<Long, Callback<(TrackEvent) -> Unit>>()
@@ -57,6 +65,7 @@ class HybridPeerConnection private constructor(
 
   init {
     val nativeConfig = WebRTCConverters.toNativeConfiguration(configuration)
+    lastNativeConfig = nativeConfig
     nativePeerConnection = WebRTCEngine.factory.createPeerConnection(
       nativeConfig,
       PeerConnectionObserverProxy(this)
@@ -85,6 +94,8 @@ class HybridPeerConnection private constructor(
 
   override val remoteDescription: SessionDescription?
     get() = _remoteDescription
+
+  internal fun isDisposed(): Boolean = nativeDisposed.get()
 
   private fun isClosedOrDisposed(): Boolean = isClosed || nativeDisposed.get()
 
@@ -210,6 +221,9 @@ class HybridPeerConnection private constructor(
               } catch (_: Throwable) {
                 description
               }
+              // Race-free fallback: if Chromium emitted `onTrack` without a paired `onAddTrack`,
+              // flush those tracks with empty `streamIds` before resolving.
+              flushPendingTracksWithoutStreams()
             }
             promise.resolve(Unit)
           }
@@ -254,12 +268,15 @@ class HybridPeerConnection private constructor(
   }
 
   override fun setConfiguration(configuration: RTCConfiguration) {
-    if (isClosedOrDisposed()) {
-      throw IllegalStateException("PeerConnection is closed.")
-    }
-    val nativeConfig = WebRTCConverters.toNativeConfiguration(configuration)
-    if (!nativePeerConnection.setConfiguration(nativeConfig)) {
-      throw IllegalStateException("setConfiguration() rejected by Chromium PeerConnection.")
+    synchronized(pcNativeLock) {
+      if (isClosedOrDisposed()) {
+        throw IllegalStateException("PeerConnection is closed.")
+      }
+      val nativeConfig = WebRTCConverters.toNativeConfiguration(configuration, base = lastNativeConfig)
+      if (!nativePeerConnection.setConfiguration(nativeConfig)) {
+        throw IllegalStateException("setConfiguration() rejected by Chromium PeerConnection.")
+      }
+      lastNativeConfig = nativeConfig
     }
   }
 
@@ -296,34 +313,62 @@ class HybridPeerConnection private constructor(
     return promise
   }
 
-  override fun addTrack(track: HybridMediaStreamTrackSpec, streamIds: Array<String>?): HybridRtpSenderSpec {
-    if (nativeDisposed.get()) {
-      throw IllegalStateException("PeerConnection is closed.")
+  internal fun retainSender(sender: HybridRtpSender) {
+    val shouldClear = synchronized(lock) {
+      if (isClosedOrDisposed()) {
+        true
+      } else {
+        retainedSenders[sender.id] = sender
+        false
+      }
     }
+    if (shouldClear) {
+      sender.setRetainedTrack(null)
+    }
+  }
+
+  internal fun releaseRetainedSender(senderId: String) {
+    synchronized(lock) {
+      retainedSenders.remove(senderId)
+    }
+  }
+
+  override fun addTrack(track: HybridMediaStreamTrackSpec, streamIds: Array<String>?): HybridRtpSenderSpec {
     val nativeTrack = when (track) {
       is HybridVideoTrack -> track.nativeVideoTrack
       is HybridAudioTrack -> track.nativeAudioTrack
       else -> throw IllegalArgumentException("Unsupported MediaStreamTrack passed to addTrack().")
     }
-    val sender = nativePeerConnection.addTrack(nativeTrack, streamIds?.toList() ?: emptyList())
-      ?: throw RuntimeException("addTrack() returned null RtpSender.")
-    return WebRTCConverters.wrapSender(sender, nativePeerConnection)
+    val wrappedSender = synchronized(pcNativeLock) {
+      if (isClosedOrDisposed()) {
+        throw IllegalStateException("PeerConnection is closed.")
+      }
+      val sender = nativePeerConnection.addTrack(nativeTrack, streamIds?.toList() ?: emptyList())
+        ?: throw RuntimeException("addTrack() returned null RtpSender.")
+      WebRTCConverters.wrapSender(sender, this, initialTrack = track)
+    }
+    retainSender(wrappedSender)
+    return wrappedSender
   }
 
   override fun removeTrack(sender: HybridRtpSenderSpec) {
-    if (nativeDisposed.get()) return
     val hybridSender = sender as? HybridRtpSender
       ?: throw IllegalArgumentException("Invalid RtpSender passed to removeTrack().")
-    nativePeerConnection.removeTrack(hybridSender.nativeSender)
+    synchronized(pcNativeLock) {
+      if (isClosedOrDisposed()) return
+      val currentSender = hybridSender.nativeSender
+      if (WebRTCConverters.isSenderAlive(currentSender)) {
+        nativePeerConnection.removeTrack(currentSender)
+      }
+    }
+    hybridSender.setRetainedTrack(null)
+    releaseRetainedSender(hybridSender.id)
   }
 
   override fun addTransceiver(
     trackOrKind: Variant_HybridMediaStreamTrackSpec_MediaKind,
     options: RtpTransceiverInit?
   ): HybridRtpTransceiverSpec {
-    if (nativeDisposed.get()) {
-      throw IllegalStateException("PeerConnection is closed.")
-    }
     val direction = options?.direction?.let { WebRTCConverters.toNativeTransceiverDirection(it) }
       ?: NativeRtpTransceiver.RtpTransceiverDirection.SEND_RECV
     val streamIds = options?.streamIds?.toList() ?: emptyList()
@@ -336,42 +381,60 @@ class HybridPeerConnection private constructor(
     } ?: emptyList()
 
     val nativeInit = NativeRtpTransceiver.RtpTransceiverInit(direction, streamIds, encodings)
-    val transceiver = trackOrKind.match(
-      first = { track ->
-        val nativeTrack = when (track) {
-          is HybridVideoTrack -> track.nativeVideoTrack
-          is HybridAudioTrack -> track.nativeAudioTrack
-          else -> throw IllegalArgumentException("Unsupported track passed to addTransceiver().")
-        }
-        nativePeerConnection.addTransceiver(nativeTrack, nativeInit)
-      },
-      second = { kind ->
-        nativePeerConnection.addTransceiver(WebRTCConverters.toNativeMediaType(kind), nativeInit)
+    var attachedTrack: HybridMediaStreamTrackSpec? = null
+    val (wrappedTransceiver, wrappedSender) = synchronized(pcNativeLock) {
+      if (isClosedOrDisposed()) {
+        throw IllegalStateException("PeerConnection is closed.")
       }
-    ) ?: throw RuntimeException("addTransceiver() failed.")
+      val transceiver = trackOrKind.match(
+        first = { track ->
+          val nativeTrack = when (track) {
+            is HybridVideoTrack -> track.nativeVideoTrack
+            is HybridAudioTrack -> track.nativeAudioTrack
+            else -> throw IllegalArgumentException("Unsupported track passed to addTransceiver().")
+          }
+          attachedTrack = track
+          nativePeerConnection.addTransceiver(nativeTrack, nativeInit)
+        },
+        second = { kind ->
+          nativePeerConnection.addTransceiver(WebRTCConverters.toNativeMediaType(kind), nativeInit)
+        }
+      ) ?: throw RuntimeException("addTransceiver() failed.")
 
-    return WebRTCConverters.wrapTransceiver(transceiver, nativePeerConnection)
+      val wrappedT = WebRTCConverters.wrapTransceiver(transceiver, this)
+      val wrappedS = attachedTrack?.let { tr ->
+        WebRTCConverters.wrapSender(transceiver.sender, this, initialTrack = tr)
+      }
+      Pair(wrappedT, wrappedS)
+    }
+    if (wrappedSender != null) {
+      retainSender(wrappedSender)
+    }
+    return wrappedTransceiver
   }
 
   override fun getSenders(): Array<HybridRtpSenderSpec> {
-    if (nativeDisposed.get()) return emptyArray()
-    return nativePeerConnection.senders.map { WebRTCConverters.wrapSender(it, nativePeerConnection) }.toTypedArray()
+    return synchronized(pcNativeLock) {
+      if (isClosedOrDisposed()) return@synchronized emptyArray()
+      nativePeerConnection.senders.map { WebRTCConverters.wrapSender(it, this) }.toTypedArray()
+    }
   }
 
   override fun getReceivers(): Array<HybridRtpReceiverSpec> {
-    if (nativeDisposed.get()) return emptyArray()
-    return nativePeerConnection.receivers.map { WebRTCConverters.wrapReceiver(it, nativePeerConnection) }.toTypedArray()
+    return synchronized(pcNativeLock) {
+      if (isClosedOrDisposed()) return@synchronized emptyArray()
+      nativePeerConnection.receivers.map { WebRTCConverters.wrapReceiver(it, this) }.toTypedArray()
+    }
   }
 
   override fun getTransceivers(): Array<HybridRtpTransceiverSpec> {
-    if (nativeDisposed.get()) return emptyArray()
-    return nativePeerConnection.transceivers.map { WebRTCConverters.wrapTransceiver(it, nativePeerConnection) }.toTypedArray()
+    return synchronized(pcNativeLock) {
+      if (isClosedOrDisposed()) return@synchronized emptyArray()
+      nativePeerConnection.transceivers.map { WebRTCConverters.wrapTransceiver(it, this) }.toTypedArray()
+    }
   }
 
   override fun createDataChannel(label: String, options: DataChannelInit?): HybridDataChannelSpec {
-    if (nativeDisposed.get()) {
-      throw IllegalStateException("PeerConnection is closed.")
-    }
     val config = NativeDataChannel.Init().apply {
       options?.ordered?.let { ordered = it }
       options?.maxPacketLifeTime?.let { maxRetransmitTimeMs = it.toInt() }
@@ -380,8 +443,13 @@ class HybridPeerConnection private constructor(
       options?.negotiated?.let { negotiated = it }
       options?.id?.let { id = it.toInt() }
     }
-    val channel = nativePeerConnection.createDataChannel(label, config)
-      ?: throw RuntimeException("Failed to create DataChannel '$label'.")
+    val channel = synchronized(pcNativeLock) {
+      if (isClosedOrDisposed()) {
+        throw IllegalStateException("PeerConnection is closed.")
+      }
+      nativePeerConnection.createDataChannel(label, config)
+        ?: throw RuntimeException("Failed to create DataChannel '$label'.")
+    }
     return HybridDataChannel(
       nativeChannel = channel,
       subprotocol = config.protocol ?: "",
@@ -521,6 +589,7 @@ class HybridPeerConnection private constructor(
 
   override fun close() {
     val shouldDecrement: Boolean
+    val sendersToRelease: List<HybridRtpSender>
     synchronized(lock) {
       shouldDecrement = !isClosed
       isClosed = true
@@ -529,10 +598,13 @@ class HybridPeerConnection private constructor(
       _signalingState = SignalingState.CLOSED
       _localDescription = null
       _remoteDescription = null
+      sendersToRelease = retainedSenders.values.toList()
+      retainedSenders.clear()
       pendingIceCandidates.clear()
       pendingTrackEvents.clear()
       pendingDataChannels.clear()
-      receiverStreamIds.clear()
+      pendingTrackTransceivers.clear()
+      pendingAddTrackStreamIds.clear()
       iceCandidateListeners.clear()
       trackListeners.clear()
       dataChannelListeners.clear()
@@ -543,6 +615,7 @@ class HybridPeerConnection private constructor(
       signalingStateListeners.clear()
       pendingQueueMemoryBytes.set(0L)
     }
+    sendersToRelease.forEach { it.setRetainedTrack(null) }
     if (shouldDecrement) {
       WebRTCEngine.adjustPeerConnections(-1)
     }
@@ -556,8 +629,12 @@ class HybridPeerConnection private constructor(
 
   private fun disposeNativeOnce() {
     if (!nativeDisposed.compareAndSet(false, true)) return
+    WebRTCConverters.evictPeerConnection(instanceId)
     val pc = nativePeerConnection
     WebRTCEngine.signalingExecutor.execute {
+      // Barrier: wait for any thread currently inside `pcNativeLock` to finish before disposing `pc`.
+      synchronized(pcNativeLock) {
+      }
       try {
         pc.close()
       } catch (_: Throwable) {
@@ -572,37 +649,54 @@ class HybridPeerConnection private constructor(
   // MARK: - Observer Handlers
 
   internal fun handleSignalingChange(newState: NativePeerConnection.SignalingState) {
+    if (isClosedOrDisposed()) return
     val mapped = WebRTCConverters.toSignalingState(newState)
-    _signalingState = mapped
-    val listeners = synchronized(lock) { signalingStateListeners.values.toList() }
+    val listeners = synchronized(lock) {
+      if (isClosedOrDisposed()) return
+      _signalingState = mapped
+      signalingStateListeners.values.toList()
+    }
     listeners.forEach { it.callAndForget(mapped) }
   }
 
   internal fun handleIceConnectionChange(newState: NativePeerConnection.IceConnectionState) {
+    if (isClosedOrDisposed()) return
     val mapped = WebRTCConverters.toIceConnectionState(newState)
-    _iceConnectionState = mapped
-    val listeners = synchronized(lock) { iceConnectionStateListeners.values.toList() }
+    val listeners = synchronized(lock) {
+      if (isClosedOrDisposed()) return
+      _iceConnectionState = mapped
+      iceConnectionStateListeners.values.toList()
+    }
     listeners.forEach { it.callAndForget(mapped) }
   }
 
   internal fun handleConnectionChange(newState: NativePeerConnection.PeerConnectionState) {
+    if (isClosedOrDisposed()) return
     val mapped = WebRTCConverters.toPeerConnectionState(newState)
-    _connectionState = mapped
-    val listeners = synchronized(lock) { connectionStateListeners.values.toList() }
+    val listeners = synchronized(lock) {
+      if (isClosedOrDisposed()) return
+      _connectionState = mapped
+      connectionStateListeners.values.toList()
+    }
     listeners.forEach { it.callAndForget(mapped) }
   }
 
   internal fun handleIceGatheringChange(newState: NativePeerConnection.IceGatheringState) {
+    if (isClosedOrDisposed()) return
     val mapped = WebRTCConverters.toIceGatheringState(newState)
-    _iceGatheringState = mapped
-    val listeners = synchronized(lock) { iceGatheringStateListeners.values.toList() }
+    val listeners = synchronized(lock) {
+      if (isClosedOrDisposed()) return
+      _iceGatheringState = mapped
+      iceGatheringStateListeners.values.toList()
+    }
     listeners.forEach { it.callAndForget(mapped) }
-    if (mapped == IceGatheringState.COMPLETE) {
+    if (mapped == IceGatheringState.COMPLETE && !isClosedOrDisposed()) {
       emitIceCandidate(null)
     }
   }
 
   internal fun handleIceCandidate(candidate: NativeIceCandidate) {
+    if (isClosedOrDisposed()) return
     emitIceCandidate(WebRTCConverters.toIceCandidate(candidate))
   }
 
@@ -643,11 +737,12 @@ class HybridPeerConnection private constructor(
   }
 
   internal fun handleDataChannel(dataChannel: NativeDataChannel) {
+    if (isClosedOrDisposed()) return
     val wrapped = HybridDataChannel(dataChannel)
     val directListeners: List<Callback<(HybridDataChannelSpec) -> Unit>>?
     var shouldStartDrain = false
     synchronized(lock) {
-      if (isClosed) return
+      if (isClosedOrDisposed()) return
       if (dataChannelListeners.isEmpty()) {
         if (!hasDataChannelListener && pendingDataChannels.size < MAX_PENDING_DATA_CHANNELS) {
           pendingDataChannels.addLast(wrapped)
@@ -684,18 +779,54 @@ class HybridPeerConnection private constructor(
   }
 
   internal fun handleRenegotiationNeeded() {
-    val listeners = synchronized(lock) { negotiationListeners.values.toList() }
+    if (isClosedOrDisposed()) return
+    val listeners = synchronized(lock) {
+      if (isClosedOrDisposed()) return
+      negotiationListeners.values.toList()
+    }
     listeners.forEach { it.callAndForget() }
   }
 
   internal fun handleAddTrack(receiver: NativeRtpReceiver, mediaStreams: Array<NativeMediaStream>?) {
+    if (isClosedOrDisposed()) return
+    val receiverId = try {
+      if (!WebRTCConverters.isReceiverAlive(receiver)) return
+      receiver.id()
+    } catch (_: Throwable) {
+      return
+    }
     val streamIds = mediaStreams?.mapNotNull { it?.id }?.toTypedArray() ?: emptyArray()
-    synchronized(lock) {
-      if (isClosed) return
-      if (receiverStreamIds.size >= MAX_PENDING_TRACK_EVENTS * 2) {
-        receiverStreamIds.clear()
+    val matchedTransceiver: NativeRtpTransceiver? = synchronized(lock) {
+      if (isClosedOrDisposed()) return
+      val stashed = pendingTrackTransceivers.remove(receiverId)
+      if (stashed != null) {
+        stashed
+      } else {
+        if (pendingAddTrackStreamIds.size >= MAX_PENDING_TRACK_EVENTS * 2) {
+          pendingAddTrackStreamIds.clear()
+        }
+        pendingAddTrackStreamIds[receiverId] = streamIds
+        null
       }
-      receiverStreamIds[receiver.id()] = streamIds
+    }
+    if (matchedTransceiver != null) {
+      emitTrackEvent(matchedTransceiver, streamIds)
+    }
+  }
+
+  private fun flushPendingTracksWithoutStreams() {
+    val remaining: List<NativeRtpTransceiver> = synchronized(lock) {
+      if (isClosedOrDisposed() || pendingTrackTransceivers.isEmpty()) {
+        pendingAddTrackStreamIds.clear()
+        return
+      }
+      val list = pendingTrackTransceivers.values.toList()
+      pendingTrackTransceivers.clear()
+      pendingAddTrackStreamIds.clear()
+      list
+    }
+    for (transceiver in remaining) {
+      emitTrackEvent(transceiver, emptyArray())
     }
   }
 
@@ -736,21 +867,52 @@ class HybridPeerConnection private constructor(
   }
 
   internal fun handleTrack(transceiver: NativeRtpTransceiver) {
-    val nativeTrack = transceiver.receiver.track() ?: return
-    val streamIds = synchronized(lock) {
-      if (isClosed) return
-      receiverStreamIds.remove(transceiver.receiver.id())
-    } ?: emptyArray()
-    val event = TrackEvent(
-      track = WebRTCConverters.wrapTrack(nativeTrack),
-      receiver = WebRTCConverters.wrapReceiver(transceiver.receiver, nativePeerConnection),
-      transceiver = WebRTCConverters.wrapTransceiver(transceiver, nativePeerConnection),
-      streamIds = streamIds
-    )
+    if (isClosedOrDisposed()) return
+    val receiverId = try {
+      if (!WebRTCConverters.isTransceiverAlive(transceiver)) return
+      val receiver = transceiver.receiver
+      if (!WebRTCConverters.isReceiverAlive(receiver)) return
+      receiver.id()
+    } catch (_: Throwable) {
+      return
+    }
+    val matchedStreamIds: Array<String>? = synchronized(lock) {
+      if (isClosedOrDisposed()) return
+      val ids = pendingAddTrackStreamIds.remove(receiverId)
+      if (ids != null) {
+        ids
+      } else {
+        if (pendingTrackTransceivers.size >= MAX_PENDING_TRACK_EVENTS * 2) {
+          pendingTrackTransceivers.clear()
+        }
+        pendingTrackTransceivers[receiverId] = transceiver
+        null
+      }
+    }
+    if (matchedStreamIds != null) {
+      emitTrackEvent(transceiver, matchedStreamIds)
+    }
+  }
+
+  private fun emitTrackEvent(transceiver: NativeRtpTransceiver, streamIds: Array<String>) {
+    val event = synchronized(pcNativeLock) {
+      if (isClosedOrDisposed()) return
+      if (!WebRTCConverters.isTransceiverAlive(transceiver)) return
+      val nativeReceiver = try { transceiver.receiver } catch (_: Throwable) { return }
+      if (!WebRTCConverters.isReceiverAlive(nativeReceiver)) return
+      val nativeTrack = try { nativeReceiver.track() } catch (_: Throwable) { return } ?: return
+      if (!WebRTCConverters.isTrackAlive(nativeTrack)) return
+      TrackEvent(
+        track = WebRTCConverters.wrapTrack(nativeTrack, ownerPcId = instanceId),
+        receiver = WebRTCConverters.wrapReceiver(nativeReceiver, this),
+        transceiver = WebRTCConverters.wrapTransceiver(transceiver, this),
+        streamIds = streamIds
+      )
+    }
     val directListeners: List<Callback<(TrackEvent) -> Unit>>?
     var shouldStartDrain = false
     synchronized(lock) {
-      if (isClosed) return
+      if (isClosedOrDisposed()) return
       if (trackListeners.isEmpty()) {
         if (!hasTrackListener && pendingTrackEvents.size < MAX_PENDING_TRACK_EVENTS) {
           pendingTrackEvents.addLast(event)
@@ -924,6 +1086,7 @@ class HybridPeerConnection private constructor(
     private const val MAX_PENDING_ICE_CANDIDATES = 128
     private const val MAX_PENDING_TRACK_EVENTS = 64
     private const val MAX_PENDING_DATA_CHANNELS = 64
+    private val nextInstanceId = AtomicLong(1L)
 
     override fun constructor(configuration: RTCConfiguration): HybridPeerConnection {
       return HybridPeerConnection(configuration)

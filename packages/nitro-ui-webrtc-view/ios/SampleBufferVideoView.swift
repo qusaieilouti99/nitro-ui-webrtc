@@ -36,6 +36,10 @@ final class SampleBufferVideoView:
     let rotation: Int32
     let timestampNs: Int64
     let isUpright: Bool
+    let cropX: Int32
+    let cropY: Int32
+    let cropWidth: Int32
+    let cropHeight: Int32
   }
 
   private typealias SnapshotCompletion = (CapturedFrame?) -> Void
@@ -49,7 +53,9 @@ final class SampleBufferVideoView:
 
   private static let maxPoolBufferCount = 12
   private static let snapshotTimeoutSeconds: TimeInterval = 1.5
+  private static let snapshotFreshFrameGraceSeconds: TimeInterval = 0.35
   private static let preAttachReplayMinIntervalSeconds: CFAbsoluteTime = 0.5
+  private static let snapshotCacheMinIntervalSeconds: CFAbsoluteTime = 1.0
 
   let displayLayer = AVSampleBufferDisplayLayer()
 
@@ -59,6 +65,8 @@ final class SampleBufferVideoView:
   )
 
   private let lock = NSLock()
+  private var isViewCounted = false
+  private var isWindowAttached = false
   private var isViewVisibleForDisplay = false
   private var isPiPActive = false
   private var frameGeneration: UInt64 = 0
@@ -77,6 +85,12 @@ final class SampleBufferVideoView:
   // cleared immediately once enqueued onto a visible display layer.
   private var preAttachReplayFrame: CapturedFrame?
   private var lastReplayCopyTimestamp: CFAbsoluteTime = 0
+
+  // Lightweight owned copy of the most recently rendered frame (throttled to <= 1 Hz and
+  // cleared on unmount/background/reset) so snapshots succeed cleanly on idle/static tracks
+  // without pinning camera/decoder pixel-buffer pool slots.
+  private var lastSnapshotFrame: CapturedFrame?
+  private var lastSnapshotCopyTimestamp: CFAbsoluteTime = 0
 
   private var pendingSnapshotCompletions: [UUID: SnapshotCompletion] = [:]
 
@@ -100,6 +114,25 @@ final class SampleBufferVideoView:
 
   var onFirstFrameCallback: (() -> Void)?
   var onVideoSizeCallback: ((Int32, Int32, Int32) -> Void)?
+  var onWindowAttachmentChanged: ((Bool) -> Void)?
+
+  var isCurrentlyInPiP: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return isPiPActive
+  }
+
+  func setWindowAttachmentCounted(_ attached: Bool) {
+    lock.lock()
+    if attached && !isViewCounted {
+      isViewCounted = true
+      NitroWebRTCSPI.shared.adjustActiveVideoViews(1)
+    } else if !attached && isViewCounted {
+      isViewCounted = false
+      NitroWebRTCSPI.shared.adjustActiveVideoViews(-1)
+    }
+    lock.unlock()
+  }
 
   var isMirrored: Bool = false {
     didSet { updateLayerGeometryAndTransform() }
@@ -155,10 +188,12 @@ final class SampleBufferVideoView:
     pipPossibleObservation?.invalidate()
     pipPossibleObservation = nil
     pipController?.delegate = nil
+    setWindowAttachmentCounted(false)
 
     lock.lock()
     pendingFrame = nil
     preAttachReplayFrame = nil
+    lastSnapshotFrame = nil
     let snapshotWaiters = Array(pendingSnapshotCompletions.values)
     pendingSnapshotCompletions.removeAll()
     lock.unlock()
@@ -178,7 +213,32 @@ final class SampleBufferVideoView:
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    let attached = (window != nil)
+    setWindowAttachmentCounted(attached)
+
+    var poolsToFlush: [CVPixelBufferPool] = []
+    lock.lock()
+    isWindowAttached = attached
+    if !attached && !isPiPActive {
+      pendingFrame = nil
+      preAttachReplayFrame = nil
+      lastSnapshotFrame = nil
+      lastSnapshotCopyTimestamp = 0
+      if let rPool = rotationPool {
+        poolsToFlush.append(rPool)
+      }
+      if let nPool = nv12Pool {
+        poolsToFlush.append(nPool)
+      }
+    }
+    lock.unlock()
+
+    for pool in poolsToFlush {
+      CVPixelBufferPoolFlush(pool, .excessBuffers)
+    }
+
     updateDisplayReadinessAndGeometry()
+    onWindowAttachmentChanged?(attached)
   }
 
   override func layoutSubviews() {
@@ -197,6 +257,10 @@ final class SampleBufferVideoView:
     isViewVisibleForDisplay = nowReady
     if nowReady {
       replayToEnqueue = preAttachReplayFrame
+      if let replay = replayToEnqueue, lastSnapshotFrame == nil {
+        lastSnapshotFrame = replay
+        lastSnapshotCopyTimestamp = CFAbsoluteTimeGetCurrent()
+      }
       preAttachReplayFrame = nil
       replayGeneration = frameGeneration
     }
@@ -241,6 +305,8 @@ final class SampleBufferVideoView:
     if !isPiPActive {
       pendingFrame = nil
       preAttachReplayFrame = nil
+      lastSnapshotFrame = nil
+      lastSnapshotCopyTimestamp = 0
     }
     if let rPool = rotationPool {
       CVPixelBufferPoolFlush(rPool, .excessBuffers)
@@ -263,6 +329,8 @@ final class SampleBufferVideoView:
     currentLayerRotation = 0
     preAttachReplayFrame = nil
     lastReplayCopyTimestamp = 0
+    lastSnapshotFrame = nil
+    lastSnapshotCopyTimestamp = 0
     cachedFormatDescription = nil
     cachedFormatWidth = 0
     cachedFormatHeight = 0
@@ -331,9 +399,11 @@ final class SampleBufferVideoView:
 
   private func setPiPActive(_ active: Bool) {
     let changed: Bool
+    let detachedAfterPiPStop: Bool
     lock.lock()
     changed = (isPiPActive != active)
     isPiPActive = active
+    detachedAfterPiPStop = changed && !active && !isWindowAttached
     if !active, let rPool = rotationPool {
       CVPixelBufferPoolFlush(rPool, .excessBuffers)
       rotationPool = nil
@@ -345,9 +415,15 @@ final class SampleBufferVideoView:
     if changed {
       if Thread.isMainThread {
         updateLayerGeometryAndTransform()
+        if detachedAfterPiPStop {
+          onWindowAttachmentChanged?(false)
+        }
       } else {
         DispatchQueue.main.async { [weak self] in
           self?.updateLayerGeometryAndTransform()
+          if detachedAfterPiPStop {
+            self?.onWindowAttachmentChanged?(false)
+          }
         }
       }
     }
@@ -464,14 +540,20 @@ final class SampleBufferVideoView:
     }
 
     lock.lock()
+    let hasCachedFallback = (lastSnapshotFrame != nil || preAttachReplayFrame != nil)
     pendingSnapshotCompletions[requestId] = completion
     lock.unlock()
 
-    let waitResult = semaphore.wait(timeout: .now() + Self.snapshotTimeoutSeconds)
+    // Prefer a fresh live frame if one arrives promptly; on idle/paused/static tracks where
+    // a lightweight cached frame is already available, fall back quickly instead of timing out.
+    let waitTimeout = hasCachedFallback
+      ? Self.snapshotFreshFrameGraceSeconds
+      : Self.snapshotTimeoutSeconds
+    let waitResult = semaphore.wait(timeout: .now() + waitTimeout)
     if waitResult == .timedOut {
       lock.lock()
       pendingSnapshotCompletions.removeValue(forKey: requestId)
-      let fallback = preAttachReplayFrame
+      let fallback = lastSnapshotFrame ?? preAttachReplayFrame
       lock.unlock()
 
       stateLock.lock()
@@ -484,6 +566,14 @@ final class SampleBufferVideoView:
 
     guard let frame = captured else { return nil }
     var ciImage = CIImage(cvPixelBuffer: frame.pixelBuffer)
+    ciImage = Self.applyCropIfNeeded(
+      to: ciImage,
+      pixelBuffer: frame.pixelBuffer,
+      cropX: frame.cropX,
+      cropY: frame.cropY,
+      cropWidth: frame.cropWidth,
+      cropHeight: frame.cropHeight
+    )
     if !frame.isUpright && frame.rotation != 0 {
       if let orientation = Self.cgImageOrientation(for: frame.rotation) {
         ciImage = ciImage.oriented(orientation)
@@ -601,8 +691,19 @@ final class SampleBufferVideoView:
 
     guard let rawPixelBuffer = extractPixelBuffer(from: frame) else { return }
 
+    let rawPBWidth = Int32(CVPixelBufferGetWidth(rawPixelBuffer))
+    let rawPBHeight = Int32(CVPixelBufferGetHeight(rawPixelBuffer))
+    let srcCropX: Int32 = (frame.pixelBuffer != nil) ? frame.cropX : 0
+    let srcCropY: Int32 = (frame.pixelBuffer != nil) ? frame.cropY : 0
+    let srcCropW: Int32 = (frame.pixelBuffer != nil && frame.cropWidth > 0) ? frame.cropWidth : rawPBWidth
+    let srcCropH: Int32 = (frame.pixelBuffer != nil && frame.cropHeight > 0) ? frame.cropHeight : rawPBHeight
+
     let pixelBuffer: CVPixelBuffer
     let bufferIsUpright: Bool
+    let effectiveCropX: Int32
+    let effectiveCropY: Int32
+    let effectiveCropW: Int32
+    let effectiveCropH: Int32
 
     // Only run the Metal BGRA rotation pass when PiP is actually active (since
     // AVPictureInPictureController ignores CATransform3D on the display layer).
@@ -610,12 +711,31 @@ final class SampleBufferVideoView:
     if !pipActive || rotation == 0 {
       pixelBuffer = rawPixelBuffer
       bufferIsUpright = (rotation == 0)
-    } else if let upright = rotatePixelBuffer(rawPixelBuffer, rotation: rotation) {
+      effectiveCropX = srcCropX
+      effectiveCropY = srcCropY
+      effectiveCropW = srcCropW
+      effectiveCropH = srcCropH
+    } else if let upright = rotatePixelBuffer(
+      rawPixelBuffer,
+      rotation: rotation,
+      cropX: srcCropX,
+      cropY: srcCropY,
+      cropWidth: srcCropW,
+      cropHeight: srcCropH
+    ) {
       pixelBuffer = upright
       bufferIsUpright = true
+      effectiveCropX = 0
+      effectiveCropY = 0
+      effectiveCropW = Int32(CVPixelBufferGetWidth(upright))
+      effectiveCropH = Int32(CVPixelBufferGetHeight(upright))
     } else {
       pixelBuffer = rawPixelBuffer
       bufferIsUpright = false
+      effectiveCropX = srcCropX
+      effectiveCropY = srcCropY
+      effectiveCropW = srcCropW
+      effectiveCropH = srcCropH
     }
 
     let rawW = Int32(CVPixelBufferGetWidth(pixelBuffer))
@@ -628,6 +748,7 @@ final class SampleBufferVideoView:
     var rotationChanged = false
     var canEnqueue = false
     var shouldCopyReplay = false
+    var shouldCopySnapshotCache = false
 
     lock.lock()
     if frameGeneration != generation {
@@ -640,10 +761,14 @@ final class SampleBufferVideoView:
       pendingSnapshotCompletions.removeAll()
     }
     canEnqueue = isViewVisibleForDisplay || isPiPActive
+    let currentTime = CFAbsoluteTimeGetCurrent()
     if canEnqueue {
       preAttachReplayFrame = nil
+      shouldCopySnapshotCache = snapshotWaiters.isEmpty && (
+        lastSnapshotFrame == nil ||
+        (currentTime - lastSnapshotCopyTimestamp) >= Self.snapshotCacheMinIntervalSeconds
+      )
     } else {
-      let currentTime = CFAbsoluteTimeGetCurrent()
       shouldCopyReplay = (preAttachReplayFrame == nil) ||
         ((currentTime - lastReplayCopyTimestamp) >= Self.preAttachReplayMinIntervalSeconds)
     }
@@ -660,13 +785,27 @@ final class SampleBufferVideoView:
     lock.unlock()
 
     if !snapshotWaiters.isEmpty {
-      let snapshotBuffer = copyPixelBuffer(pixelBuffer) ?? pixelBuffer
+      let ownedSnapshotBuffer = copyPixelBuffer(pixelBuffer)
+      let snapshotBuffer = ownedSnapshotBuffer ?? pixelBuffer
       let snapshotFrame = CapturedFrame(
         pixelBuffer: snapshotBuffer,
         rotation: rotation,
         timestampNs: timestampNs,
-        isUpright: bufferIsUpright
+        isUpright: bufferIsUpright,
+        cropX: effectiveCropX,
+        cropY: effectiveCropY,
+        cropWidth: effectiveCropW,
+        cropHeight: effectiveCropH
       )
+      if ownedSnapshotBuffer != nil {
+        let copyTime = CFAbsoluteTimeGetCurrent()
+        lock.lock()
+        if frameGeneration == generation {
+          lastSnapshotFrame = snapshotFrame
+          lastSnapshotCopyTimestamp = copyTime
+        }
+        lock.unlock()
+      }
       for waiter in snapshotWaiters {
         waiter(snapshotFrame)
       }
@@ -688,6 +827,24 @@ final class SampleBufferVideoView:
           lock.unlock()
         }
       }
+      if shouldCopySnapshotCache, let copied = copyPixelBuffer(pixelBuffer) {
+        let copyTime = CFAbsoluteTimeGetCurrent()
+        lock.lock()
+        if frameGeneration == generation && (isViewVisibleForDisplay || isPiPActive) {
+          lastSnapshotFrame = CapturedFrame(
+            pixelBuffer: copied,
+            rotation: rotation,
+            timestampNs: timestampNs,
+            isUpright: bufferIsUpright,
+            cropX: effectiveCropX,
+            cropY: effectiveCropY,
+            cropWidth: effectiveCropW,
+            cropHeight: effectiveCropH
+          )
+          lastSnapshotCopyTimestamp = copyTime
+        }
+        lock.unlock()
+      }
     } else if shouldCopyReplay, let copied = copyPixelBuffer(pixelBuffer) {
       let copyTime = CFAbsoluteTimeGetCurrent()
       lock.lock()
@@ -696,7 +853,11 @@ final class SampleBufferVideoView:
           pixelBuffer: copied,
           rotation: rotation,
           timestampNs: timestampNs,
-          isUpright: bufferIsUpright
+          isUpright: bufferIsUpright,
+          cropX: effectiveCropX,
+          cropY: effectiveCropY,
+          cropWidth: effectiveCropW,
+          cropHeight: effectiveCropH
         )
         lastReplayCopyTimestamp = copyTime
       }
@@ -795,6 +956,38 @@ final class SampleBufferVideoView:
     return copy
   }
 
+  private static func applyCropIfNeeded(
+    to ciImage: CIImage,
+    pixelBuffer: CVPixelBuffer,
+    cropX: Int32,
+    cropY: Int32,
+    cropWidth: Int32,
+    cropHeight: Int32
+  ) -> CIImage {
+    let pbWidth = CVPixelBufferGetWidth(pixelBuffer)
+    let pbHeight = CVPixelBufferGetHeight(pixelBuffer)
+    let cx = Int(cropX)
+    let cy = Int(cropY)
+    let cw = Int(cropWidth)
+    let ch = Int(cropHeight)
+    guard cw > 0, ch > 0, (cx > 0 || cy > 0 || cw < pbWidth || ch < pbHeight) else {
+      return ciImage
+    }
+    let clampedX = max(0, min(pbWidth, cx))
+    let clampedYTop = max(0, min(pbHeight, cy))
+    let clampedW = min(cw, pbWidth - clampedX)
+    let clampedH = min(ch, pbHeight - clampedYTop)
+    guard clampedW > 0, clampedH > 0 else {
+      return ciImage
+    }
+    // CoreImage uses bottom-left origin while WebRTC cropX/cropY use top-left origin.
+    let ciY = pbHeight - clampedYTop - clampedH
+    let cropRect = CGRect(x: clampedX, y: ciY, width: clampedW, height: clampedH)
+    return ciImage
+      .cropped(to: cropRect)
+      .transformed(by: CGAffineTransform(translationX: -cropRect.origin.x, y: -cropRect.origin.y))
+  }
+
   private static func cgImageOrientation(for rotation: Int32) -> CGImagePropertyOrientation? {
     switch rotation {
     case 90: return .right
@@ -804,12 +997,27 @@ final class SampleBufferVideoView:
     }
   }
 
-  private func rotatePixelBuffer(_ source: CVPixelBuffer, rotation: Int32) -> CVPixelBuffer? {
+  private func rotatePixelBuffer(
+    _ source: CVPixelBuffer,
+    rotation: Int32,
+    cropX: Int32,
+    cropY: Int32,
+    cropWidth: Int32,
+    cropHeight: Int32
+  ) -> CVPixelBuffer? {
     guard let orientation = Self.cgImageOrientation(for: rotation) else {
       return source
     }
 
-    let oriented = CIImage(cvPixelBuffer: source).oriented(orientation)
+    let cropped = Self.applyCropIfNeeded(
+      to: CIImage(cvPixelBuffer: source),
+      pixelBuffer: source,
+      cropX: cropX,
+      cropY: cropY,
+      cropWidth: cropWidth,
+      cropHeight: cropHeight
+    )
+    let oriented = cropped.oriented(orientation)
     let targetW = Int(oriented.extent.width)
     let targetH = Int(oriented.extent.height)
     guard targetW > 0, targetH > 0 else { return nil }

@@ -20,6 +20,7 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
   private static var activeTrackId: String?
   private static var activeSource: NitroExternalVideoSource?
   private static var broadcastReceiver: BroadcastSocketReceiver?
+  private static var broadcastSessionObservedActive = false
   private static var isObservingBroadcastNotifications = false
   private static var lastError: String?
   private static var nextListenerId: UInt64 = 1
@@ -102,6 +103,11 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
             let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
         return
       }
+      lock.lock()
+      let isCurrentSession = (activeTrackId == trackId)
+      lock.unlock()
+      guard isCurrentSession else { return }
+
       let timestampSec = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
       let timestampNs = timestampSec.isFinite ? Int64(timestampSec * 1_000_000_000) : 0
       let rotation = extractRotationDegrees(from: sampleBuffer)
@@ -122,9 +128,37 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
           updateStatus(state: .error, trackId: nil, error: error.localizedDescription)
         }
         promise.reject(error: RuntimeError(error.localizedDescription))
+        return
+      }
+
+      lock.lock()
+      let isCurrentSession = (activeTrackId == trackId)
+      if isCurrentSession {
+        currentState = .capturing
+        lastError = nil
+        let status = ScreenCaptureStatus(
+          state: currentState,
+          isSupported: RPScreenRecorder.shared().isAvailable,
+          activeTrackId: activeTrackId,
+          errorMessage: lastError
+        )
+        let activeListeners = Array(listeners.values)
+        lock.unlock()
+
+        for listener in activeListeners {
+          listener.callAndForget(status)
+        }
+        promise.resolve(result: status)
       } else {
-        updateStatus(state: .capturing, trackId: trackId, error: nil)
-        promise.resolve(result: snapshotStatus())
+        let shouldStopRecorder = (activeTrackId == nil || broadcastReceiver != nil || currentState != .capturing)
+        lock.unlock()
+
+        // stopCapture() (or a superseding session) ended this request before the ReplayKit
+        // permission prompt completed: immediately stop the recorder and reject cleanly.
+        if shouldStopRecorder {
+          recorder.stopCapture { _ in }
+        }
+        promise.reject(error: RuntimeError("Screen capture was stopped before permission completed."))
       }
     })
 
@@ -215,15 +249,29 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
 
       let trackId = externalSource.trackId
 
-      let receiver = BroadcastSocketReceiver(socketPath: socketPath) { frame in
-        lock.lock()
-        let needsCapturingTransition = (currentState == .starting && activeTrackId == trackId)
-        lock.unlock()
-        if needsCapturingTransition {
-          updateStatus(state: .capturing, trackId: trackId, error: nil)
+      let receiver = BroadcastSocketReceiver(
+        socketPath: socketPath,
+        onClientConnected: {
+          lock.lock()
+          if activeTrackId == trackId {
+            broadcastSessionObservedActive = true
+          }
+          lock.unlock()
+        },
+        onFrame: { frame in
+          lock.lock()
+          let isCurrent = (activeTrackId == trackId)
+          if isCurrent {
+            broadcastSessionObservedActive = true
+          }
+          let needsCapturingTransition = (currentState == .starting && isCurrent)
+          lock.unlock()
+          if needsCapturingTransition {
+            updateStatus(state: .capturing, trackId: trackId, error: nil)
+          }
+          externalSource.pushFrame(frame)
         }
-        externalSource.pushFrame(frame)
-      }
+      )
 
       do {
         try receiver.start()
@@ -240,6 +288,7 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
       activeSource = externalSource
       activeTrackId = trackId
       broadcastReceiver = receiver
+      broadcastSessionObservedActive = false
       lock.unlock()
 
       registerBroadcastDarwinObservers()
@@ -323,12 +372,21 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
     lock.lock()
     let trackId = activeTrackId
     let hasReceiver = broadcastReceiver != nil
+    if hasReceiver {
+      broadcastSessionObservedActive = true
+    }
     lock.unlock()
     guard hasReceiver else { return }
     updateStatus(state: .capturing, trackId: trackId, error: nil)
   }
 
   private static func handleBroadcastFinishedNotification() {
+    lock.lock()
+    let shouldTeardown = (broadcastReceiver != nil && broadcastSessionObservedActive)
+    lock.unlock()
+    // Ignore stale Darwin "finished" notifications from a prior broadcast session if the
+    // newly started session has not yet observed "started" or an active socket connection.
+    guard shouldTeardown else { return }
     teardownActiveSession(emitStopped: true)
   }
 
@@ -356,6 +414,7 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
     let oldSource = activeSource
     let oldReceiver = broadcastReceiver
     broadcastReceiver = nil
+    broadcastSessionObservedActive = false
     activeSource = nil
     activeTrackId = nil
     lock.unlock()
@@ -449,6 +508,7 @@ private final class BroadcastSocketReceiver {
   private static let stopControlByte: UInt8 = 0x01
 
   private let socketPath: String
+  private let onClientConnected: (() -> Void)?
   private let onFrame: (NitroVideoFrame) -> Void
   private let queue = DispatchQueue(
     label: "com.nitroui.webrtcscreen.broadcast.receiver",
@@ -465,8 +525,13 @@ private final class BroadcastSocketReceiver {
   private var poolFormat: OSType = 0
   private var payloadScratch = [UInt8]()
 
-  init(socketPath: String, onFrame: @escaping (NitroVideoFrame) -> Void) {
+  init(
+    socketPath: String,
+    onClientConnected: (() -> Void)? = nil,
+    onFrame: @escaping (NitroVideoFrame) -> Void
+  ) {
     self.socketPath = socketPath
+    self.onClientConnected = onClientConnected
     self.onFrame = onFrame
   }
 
@@ -587,6 +652,7 @@ private final class BroadcastSocketReceiver {
       clientFD = accepted
       fdLock.unlock()
 
+      onClientConnected?()
       readFrames(from: accepted)
 
       fdLock.lock()

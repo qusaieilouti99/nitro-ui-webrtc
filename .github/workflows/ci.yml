@@ -17,7 +17,8 @@ jobs:
       - name: Verify Nitro specs are up to date
         run: |
           bun run specs
-          git diff --exit-code packages/*/nitrogen
+          git status --short packages/*/nitrogen
+          test -z "$(git status --porcelain packages/*/nitrogen)"
       - run: bun run typecheck
       - run: bun run test
       - run: bun run prepare:example
@@ -31,42 +32,65 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Compile and run SFrame & HybridFrameCryptor C++20 tests (HW + portable, ASan + UBSan)
+      - name: Compile and run SFrame & HybridFrameCryptor C++20 tests (OpenSSL, ASan + UBSan)
         run: |
           set -euo pipefail
           EXTRA_LD=""
           if [ "$(uname -s)" = "Linux" ]; then
             EXTRA_LD="-rdynamic -ldl -pthread"
+            OPENSSL_FLAGS="$(pkg-config --cflags --libs openssl 2>/dev/null || echo "-lcrypto")"
+          else
+            OPENSSL_FLAGS="$(pkg-config --cflags --libs openssl 2>/dev/null || echo "-I$(brew --prefix openssl@3)/include -L$(brew --prefix openssl@3)/lib -lcrypto")"
           fi
-          for MODE in "" "-DSFRAME_CRYPTO_FORCE_PORTABLE=1"; do
-            clang++ -std=c++20 -O2 -Wall -Wextra $MODE \
-              -fsanitize=address,undefined -fno-omit-frame-pointer \
-              -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
-              -Ipackages/nitro-ui-webrtc/spi/c/include \
-              packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
-              packages/nitro-ui-webrtc-e2ee/test/cpp/sframe_crypto_test.cpp \
-              -o /tmp/sframe_crypto_test
-            /tmp/sframe_crypto_test
 
-            clang++ -std=c++20 -O2 -Wall -Wextra $MODE \
-              -fsanitize=address,undefined -fno-omit-frame-pointer \
-              -Ipackages/nitro-ui-webrtc-e2ee/test/cpp/stubs \
-              -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
-              -Ipackages/nitro-ui-webrtc/spi/c/include \
-              -Ipackages/nitro-ui-webrtc-e2ee/nitrogen/generated/shared/c++/include \
-              packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
-              packages/nitro-ui-webrtc-e2ee/cpp/HybridKeyProvider.cpp \
-              packages/nitro-ui-webrtc-e2ee/cpp/HybridFrameCryptor.cpp \
-              packages/nitro-ui-webrtc-e2ee/test/cpp/frame_cryptor_integration_test.cpp \
-              $EXTRA_LD \
-              -o /tmp/frame_cryptor_integration_test
-            /tmp/frame_cryptor_integration_test
-          done
+          clang++ -std=c++20 -O2 -Wall -Wextra -Werror -DNITRO_E2EE_USE_OPENSSL=1 \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
+            -Ipackages/nitro-ui-webrtc/spi/c/include \
+            packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
+            packages/nitro-ui-webrtc-e2ee/test/cpp/sframe_crypto_test.cpp \
+            $OPENSSL_FLAGS \
+            -o /tmp/sframe_crypto_test
+          /tmp/sframe_crypto_test
+
+          clang++ -std=c++20 -O2 -Wall -Wextra -Werror -DNITRO_E2EE_USE_OPENSSL=1 \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Ipackages/nitro-ui-webrtc-e2ee/test/cpp/stubs \
+            -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
+            -Ipackages/nitro-ui-webrtc/spi/c/include \
+            -Ipackages/nitro-ui-webrtc-e2ee/nitrogen/generated/shared/c++/include \
+            packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
+            packages/nitro-ui-webrtc-e2ee/cpp/HybridKeyProvider.cpp \
+            packages/nitro-ui-webrtc-e2ee/cpp/HybridFrameCryptor.cpp \
+            packages/nitro-ui-webrtc-e2ee/test/cpp/frame_cryptor_integration_test.cpp \
+            $OPENSSL_FLAGS $EXTRA_LD \
+            -o /tmp/frame_cryptor_integration_test
+          /tmp/frame_cryptor_integration_test
+      - name: Compile and run Apple CryptoKit E2EE backend tests (macOS, ASan + UBSan)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          swiftc -c -parse-as-library -O -swift-version 5 \
+            -module-name NitroWebRTCE2EECrypto \
+            packages/nitro-ui-webrtc-e2ee/apple/SFrameAppleCrypto.swift \
+            -o /tmp/SFrameAppleCrypto.o
+          SDK_PATH="$(xcrun --show-sdk-path)"
+          clang++ -std=c++20 -O2 -Wall -Wextra -Werror \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
+            -Ipackages/nitro-ui-webrtc/spi/c/include \
+            packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
+            packages/nitro-ui-webrtc-e2ee/test/cpp/sframe_crypto_test.cpp \
+            /tmp/SFrameAppleCrypto.o \
+            -L"${SDK_PATH}/usr/lib/swift" -lswiftCore -framework CryptoKit -framework Foundation \
+            -o /tmp/sframe_apple_crypto_test
+          /tmp/sframe_apple_crypto_test
       - name: Compile and run C++20 HybridFrameCryptor tests under ThreadSanitizer (TSan)
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          clang++ -std=c++20 -O1 -g -Wall -Wextra \
+          OPENSSL_FLAGS="$(pkg-config --cflags --libs openssl 2>/dev/null || echo "-lcrypto")"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -DNITRO_E2EE_USE_OPENSSL=1 \
             -fsanitize=thread -fno-omit-frame-pointer \
             -Ipackages/nitro-ui-webrtc-e2ee/test/cpp/stubs \
             -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
@@ -76,7 +100,7 @@ jobs:
             packages/nitro-ui-webrtc-e2ee/cpp/HybridKeyProvider.cpp \
             packages/nitro-ui-webrtc-e2ee/cpp/HybridFrameCryptor.cpp \
             packages/nitro-ui-webrtc-e2ee/test/cpp/frame_cryptor_integration_test.cpp \
-            -rdynamic -ldl -pthread \
+            $OPENSSL_FLAGS -rdynamic -ldl -pthread \
             -o /tmp/frame_cryptor_tsan_test
           /tmp/frame_cryptor_tsan_test
 

@@ -14,10 +14,17 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 class HybridAudioTrack(
-  internal val nativeAudioTrack: NativeAudioTrack,
+  nativeAudioTrack: NativeAudioTrack,
   private var audioSource: AudioSource? = null,
   private val isLocal: Boolean = false,
+  internal val ownerPcId: Long? = null,
 ) : HybridAudioTrackSpec() {
+  @Volatile
+  internal var nativeAudioTrack: NativeAudioTrack = nativeAudioTrack
+    private set
+
+  private val ownsNativeJavaHandle: Boolean = isLocal
+
   private val cachedId: String = nativeAudioTrack.id()
   @Volatile private var _enabled: Boolean = nativeAudioTrack.enabled()
   @Volatile private var _muted: Boolean = false
@@ -67,11 +74,31 @@ class HybridAudioTrack(
     get() = _enabled
     set(value) {
       _enabled = value
+      val track = synchronized(lock) { nativeAudioTrack }
       try {
-        nativeAudioTrack.setEnabled(value)
+        if (WebRTCConverters.isTrackAlive(track)) {
+          track.setEnabled(value)
+        }
       } catch (_: Throwable) {
       }
     }
+
+  /**
+   * Atomically rebinds this wrapper's live Java `AudioTrack` handle when Android libwebrtc
+   * disposes previously returned `RtpReceiver`/`RtpTransceiver` track handles during list refresh.
+   */
+  internal fun updateNativeTrack(freshTrack: NativeAudioTrack) {
+    if (!WebRTCConverters.isTrackAlive(freshTrack)) return
+    synchronized(lock) {
+      if (isStopped) return
+      val current = nativeAudioTrack
+      if (current === freshTrack) return
+      if (ownsNativeJavaHandle && WebRTCConverters.isTrackAlive(current)) {
+        return
+      }
+      nativeAudioTrack = freshTrack
+    }
+  }
 
   /** Updates source-driven muted state independently of [enabled] and notifies listeners. */
   internal fun setSourceMuted(muted: Boolean) {
@@ -89,9 +116,14 @@ class HybridAudioTrack(
     get() = synchronized(lock) { _volume }
     set(value) {
       val clamped = value.coerceIn(0.0, 10.0)
-      synchronized(lock) { _volume = clamped }
+      val track = synchronized(lock) {
+        _volume = clamped
+        nativeAudioTrack
+      }
       try {
-        nativeAudioTrack.setVolume(clamped)
+        if (WebRTCConverters.isTrackAlive(track)) {
+          track.setVolume(clamped)
+        }
       } catch (_: Throwable) {
       }
     }
@@ -142,8 +174,11 @@ class HybridAudioTrack(
       entry.future.cancel(false)
       entry.releaseObserver()
     }
+    val trackToDisable = synchronized(lock) { nativeAudioTrack }
     try {
-      nativeAudioTrack.setEnabled(false)
+      if (WebRTCConverters.isTrackAlive(trackToDisable)) {
+        trackToDisable.setEnabled(false)
+      }
     } catch (_: Throwable) {
     }
     if (shouldDecrement) {

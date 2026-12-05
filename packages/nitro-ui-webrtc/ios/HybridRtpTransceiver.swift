@@ -5,11 +5,26 @@ internal import WebRTC
 final class HybridRtpTransceiver: HybridRtpTransceiverSpec {
   let nativeTransceiver: RTCRtpTransceiver
   private weak var peerConnection: RTCPeerConnection?
+  private let ownerLock = NSLock()
+  private weak var ownerPeerConnection: HybridPeerConnection?
 
-  init(nativeTransceiver: RTCRtpTransceiver, peerConnection: RTCPeerConnection?) throws {
+  init(
+    nativeTransceiver: RTCRtpTransceiver,
+    peerConnection: RTCPeerConnection?,
+    ownerPeerConnection: HybridPeerConnection? = nil
+  ) throws {
     self.nativeTransceiver = nativeTransceiver
     self.peerConnection = peerConnection
+    self.ownerPeerConnection = ownerPeerConnection
     try super.init()
+  }
+
+  func attachOwnerPeerConnection(_ owner: HybridPeerConnection) {
+    ownerLock.lock()
+    if ownerPeerConnection == nil {
+      ownerPeerConnection = owner
+    }
+    ownerLock.unlock()
   }
 
   var mid: String? {
@@ -38,7 +53,14 @@ final class HybridRtpTransceiver: HybridRtpTransceiverSpec {
   }
 
   var sender: any HybridRtpSenderSpec {
-    return try! WebRTCConverters.wrapSender(nativeTransceiver.sender, peerConnection: peerConnection)
+    ownerLock.lock()
+    let owner = ownerPeerConnection
+    ownerLock.unlock()
+    return try! WebRTCConverters.wrapSender(
+      nativeTransceiver.sender,
+      peerConnection: peerConnection,
+      ownerPeerConnection: owner
+    )
   }
 
   var receiver: any HybridRtpReceiverSpec {

@@ -1,56 +1,98 @@
 package com.margelo.nitro.webrtc
 
 import org.webrtc.MediaStreamTrack as NativeMediaStreamTrack
-import org.webrtc.PeerConnection as NativePeerConnection
 import org.webrtc.RtpCapabilities
 import org.webrtc.RtpTransceiver as NativeRtpTransceiver
 import java.lang.ref.WeakReference
 
 class HybridRtpTransceiver(
   nativeTransceiver: NativeRtpTransceiver,
-  peerConnection: NativePeerConnection?,
+  ownerPc: HybridPeerConnection?,
 ) : HybridRtpTransceiverSpec() {
+  internal val ownerPcId: Long = ownerPc?.instanceId ?: 0L
+
   @Volatile
   internal var nativeTransceiver: NativeRtpTransceiver = nativeTransceiver
     private set
 
   @Volatile
-  private var peerConnectionRef: WeakReference<NativePeerConnection>? =
-    peerConnection?.let { WeakReference(it) }
+  private var ownerPcRef: WeakReference<HybridPeerConnection>? =
+    ownerPc?.let { WeakReference(it) }
+
+  private val pcNativeLock: Any = ownerPc?.pcNativeLock ?: Any()
+  private val cachedMediaType: MediaKind = WebRTCConverters.toMediaKind(nativeTransceiver.mediaType)
 
   internal fun updateNativeTransceiver(
     freshTransceiver: NativeRtpTransceiver,
-    peerConnection: NativePeerConnection?,
+    ownerPc: HybridPeerConnection?,
   ) {
     nativeTransceiver = freshTransceiver
-    if (peerConnection != null) {
-      peerConnectionRef = WeakReference(peerConnection)
+    if (ownerPc != null) {
+      ownerPcRef = WeakReference(ownerPc)
+    }
+  }
+
+  private inline fun <T> withLiveTransceiver(block: (NativeRtpTransceiver, HybridPeerConnection?) -> T): T {
+    return synchronized(pcNativeLock) {
+      val owner = ownerPcRef?.get()
+      if (owner != null && owner.isDisposed()) {
+        throw IllegalStateException("PeerConnection is closed.")
+      }
+      val current = nativeTransceiver
+      if (!WebRTCConverters.isTransceiverAlive(current)) {
+        throw IllegalStateException("RtpTransceiver has been disposed.")
+      }
+      block(current, owner)
     }
   }
 
   override val mid: String?
-    get() = nativeTransceiver.mid?.takeIf { it.isNotEmpty() }
+    get() = synchronized(pcNativeLock) {
+      val owner = ownerPcRef?.get()
+      if (owner != null && owner.isDisposed()) return@synchronized null
+      val current = nativeTransceiver
+      if (!WebRTCConverters.isTransceiverAlive(current)) return@synchronized null
+      current.mid?.takeIf { it.isNotEmpty() }
+    }
 
   override val mediaType: MediaKind
-    get() = WebRTCConverters.toMediaKind(nativeTransceiver.mediaType)
+    get() = cachedMediaType
 
   override var direction: TransceiverDirection
-    get() = WebRTCConverters.toTransceiverDirection(nativeTransceiver.direction)
+    get() = synchronized(pcNativeLock) {
+      val owner = ownerPcRef?.get()
+      if (owner != null && owner.isDisposed()) return@synchronized TransceiverDirection.STOPPED
+      val current = nativeTransceiver
+      if (!WebRTCConverters.isTransceiverAlive(current)) return@synchronized TransceiverDirection.STOPPED
+      WebRTCConverters.toTransceiverDirection(current.direction)
+    }
     set(value) {
-      nativeTransceiver.setDirection(WebRTCConverters.toNativeTransceiverDirection(value))
+      withLiveTransceiver { current, _ ->
+        current.setDirection(WebRTCConverters.toNativeTransceiverDirection(value))
+      }
     }
 
   override val currentDirection: TransceiverDirection?
-    get() = nativeTransceiver.currentDirection?.let { WebRTCConverters.toTransceiverDirection(it) }
+    get() = synchronized(pcNativeLock) {
+      val owner = ownerPcRef?.get()
+      if (owner != null && owner.isDisposed()) return@synchronized null
+      val current = nativeTransceiver
+      if (!WebRTCConverters.isTransceiverAlive(current)) return@synchronized null
+      current.currentDirection?.let { WebRTCConverters.toTransceiverDirection(it) }
+    }
 
   override val sender: HybridRtpSenderSpec
-    get() = WebRTCConverters.wrapSender(nativeTransceiver.sender, peerConnectionRef?.get())
+    get() = withLiveTransceiver { current, owner ->
+      WebRTCConverters.wrapSender(current.sender, owner)
+    }
 
   override val receiver: HybridRtpReceiverSpec
-    get() = WebRTCConverters.wrapReceiver(nativeTransceiver.receiver, peerConnectionRef?.get())
+    get() = withLiveTransceiver { current, owner ->
+      WebRTCConverters.wrapReceiver(current.receiver, owner)
+    }
 
   override fun setCodecPreferences(codecs: Array<RtpCodecCapability>) {
-    val mediaType = nativeTransceiver.mediaType
+    val mediaType = withLiveTransceiver { current, _ -> current.mediaType }
     val senderCaps = WebRTCEngine.factory.getRtpSenderCapabilities(mediaType).codecs
     val receiverCaps = WebRTCEngine.factory.getRtpReceiverCapabilities(mediaType).codecs
     val available = ArrayList<RtpCapabilities.CodecCapability>(senderCaps.size + receiverCaps.size).apply {
@@ -75,14 +117,22 @@ class HybridRtpTransceiver(
         matched.add(found)
       }
     }
-    val err = nativeTransceiver.setCodecPreferences(matched)
+    val err = withLiveTransceiver { current, _ ->
+      current.setCodecPreferences(matched)
+    }
     if (err != null && !err.isSuccess) {
       throw IllegalStateException("setCodecPreferences failed: ${err.error()}")
     }
   }
 
   override fun stop() {
-    nativeTransceiver.stopInternal()
+    synchronized(pcNativeLock) {
+      val owner = ownerPcRef?.get()
+      if (owner != null && owner.isDisposed()) return
+      val current = nativeTransceiver
+      if (!WebRTCConverters.isTransceiverAlive(current)) return
+      current.stopInternal()
+    }
   }
 
   companion object : HybridRtpTransceiverSpec.Companion {

@@ -383,6 +383,30 @@ void testRfc5869HkdfVectors() {
     expectEq(actual, expected, "RFC5869-TC3");
   }
 
+  // FIPS 180-4 SHA-256 empty string & "abc" + RFC 4231 TC2 HMAC-SHA256
+  {
+    const auto actualEmpty = sha256({});
+    const auto expectedEmpty = fromHex(
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    expectEq(actualEmpty, expectedEmpty, "FIPS180-4-SHA256-empty");
+
+    const std::string_view msg = "abc";
+    const auto actualAbc = sha256(
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(msg.data()), msg.size()));
+    const auto expectedAbc = fromHex(
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    expectEq(actualAbc, expectedAbc, "FIPS180-4-SHA256-abc");
+
+    const std::string_view key = "Jefe";
+    const std::string_view data = "what do ya want for nothing?";
+    const auto actualHmac = hmacSha256(
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(key.data()), key.size()),
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(data.data()), data.size()));
+    const auto expectedHmac = fromHex(
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+    expectEq(actualHmac, expectedHmac, "RFC4231-TC2-HMAC-SHA256");
+  }
+
   // RFC 5869 bounds check (> 255 * 32 must throw)
   bool threw = false;
   try {
@@ -393,7 +417,7 @@ void testRfc5869HkdfVectors() {
   }
   assert(threw);
 
-  std::cout << "PASS: RFC 5869 HKDF-SHA256 Test Cases 1, 2, 3 + max-length guard\n";
+  std::cout << "PASS: FIPS 180-4 SHA-256, RFC 4231 HMAC-SHA256 & RFC 5869 HKDF-SHA256 TC1-3\n";
 }
 
 void testRfc9605HeadersAndCanonicalValidation() {
@@ -727,6 +751,33 @@ void testSFrameAndRatchet() {
     }
   }
 
+  // Zero-allocation direct-buffer sframeEncryptInto / sframeDecryptInto + empty plaintext edge case
+  {
+    const auto mat = deriveSFrameMaterial(rawKey, 5, CipherSuiteId::AES_256_GCM_SHA512_128, 1);
+    std::array<uint8_t, 128> encBuf{};
+    std::array<uint8_t, 128> decBuf{};
+    size_t encLen = 0;
+    size_t decLen = 0;
+
+    // Insufficient capacity must fail cleanly
+    assert(!sframeEncryptInto(mat, 5, 9, payload, encBuf.data(), 10, encLen, extraAad));
+
+    // Normal payload direct round-trip
+    assert(sframeEncryptInto(mat, 5, 9, payload, encBuf.data(), encBuf.size(), encLen, extraAad));
+    SFrameHeader hdr{};
+    assert(parseSFrameHeader(std::span<const uint8_t>(encBuf.data(), encLen), hdr));
+    assert(hdr.keyId == 5 && hdr.frameCounter == 9);
+    assert(!sframeDecryptInto(mat, hdr, std::span<const uint8_t>(encBuf.data(), encLen), decBuf.data(), 2, decLen, extraAad));
+    assert(sframeDecryptInto(mat, hdr, std::span<const uint8_t>(encBuf.data(), encLen), decBuf.data(), decBuf.size(), decLen, extraAad));
+    expectEq(std::span<const uint8_t>(decBuf.data(), decLen), payload, "sframeEncryptInto-roundtrip");
+
+    // Empty plaintext direct round-trip
+    assert(sframeEncryptInto(mat, 5, 10, {}, encBuf.data(), encBuf.size(), encLen, extraAad));
+    assert(parseSFrameHeader(std::span<const uint8_t>(encBuf.data(), encLen), hdr));
+    assert(sframeDecryptInto(mat, hdr, std::span<const uint8_t>(encBuf.data(), encLen), nullptr, 0, decLen, extraAad));
+    assert(decLen == 0);
+  }
+
   // Secure zeroization check
   {
     uint8_t secret[32];
@@ -737,7 +788,7 @@ void testSFrameAndRatchet() {
     }
   }
 
-  std::cout << "PASS: SFrame round-trip, extraAad binding, header tamper, ratchet (both suites) & secureZero\n";
+  std::cout << "PASS: SFrame round-trip, direct-buffer API, extraAad binding, header tamper, ratchet & secureZero\n";
 }
 
 } // namespace

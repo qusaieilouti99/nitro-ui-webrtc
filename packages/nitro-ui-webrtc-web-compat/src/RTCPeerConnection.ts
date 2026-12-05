@@ -27,7 +27,7 @@ import {
 } from './EventTarget'
 import { MediaStream } from './MediaStream'
 import { MediaStreamTrack } from './MediaStreamTrack'
-import { RTCDataChannel } from './RTCDataChannel'
+import { EMIT_OPEN_IF_NEEDED, RTCDataChannel } from './RTCDataChannel'
 import { RTCIceCandidate } from './RTCIceCandidate'
 import {
   CompatRTCRtpReceiver,
@@ -91,6 +91,15 @@ export type W3CIceCandidateInput =
     }
   | null
   | undefined
+
+function scheduleMicrotask(callback: () => void): void {
+  const g = globalThis as { queueMicrotask?: (cb: () => void) => void }
+  if (typeof g.queueMicrotask === 'function') {
+    g.queueMicrotask(callback)
+  } else {
+    Promise.resolve().then(callback)
+  }
+}
 
 function normalizeConfig(config?: W3CConfiguration): RTCConfiguration {
   if (config === undefined) {
@@ -559,11 +568,17 @@ export class RTCPeerConnection extends CompatEventTarget {
     if (this.closed || this.dataChannelListenerAttached) return
     this.dataChannelListenerAttached = true
     const sub = this.nativePeerConnection.addOnDataChannelListener((channel) => {
+      const wrapped = new RTCDataChannel(channel)
       const event: RTCDataChannelEvent = {
         type: 'datachannel',
-        channel: new RTCDataChannel(channel),
+        channel: wrapped,
       }
       this.emitCompatEvent(event, this._ondatachannel)
+      if (wrapped.readyState === 'open') {
+        scheduleMicrotask(() => {
+          wrapped[EMIT_OPEN_IF_NEEDED]()
+        })
+      }
     })
     if (this.closed) {
       sub.remove()

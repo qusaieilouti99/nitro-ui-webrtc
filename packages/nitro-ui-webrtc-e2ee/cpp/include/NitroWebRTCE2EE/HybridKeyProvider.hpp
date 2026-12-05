@@ -3,6 +3,7 @@
 #include <NitroWebRTCE2EE/HybridKeyProviderSpec.hpp>
 #include <NitroWebRTCE2EE/SFrameCrypto.hpp>
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -10,10 +11,25 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace margelo::nitro::webrtce2ee {
 
+/**
+ * Shared C++20 SFrame 1.0 key ring managing per-participant and room-shared E2EE keys.
+ *
+ * Nonce / Counter Safety:
+ * - In per-participant mode (`sharedKeyMode == false`, recommended per RFC 9605), each
+ *   `(participantId, keyIndex)` slot owns a shared atomic 53-bit monotonic counter starting
+ *   from 0 so multiple `FrameCryptor` instances (e.g., audio + video senders for the same
+ *   participant) never reuse an AES-GCM nonce and suffer zero random-prefix collision hazard.
+ * - In room-shared key mode (`sharedKeyMode == true`), each sender derives a 24-bit
+ *   SHA-256(participantId || CSPRNG) counter prefix (bits 29..52, leaving 2^29 = 536M frames
+ *   per session inside JS safe integers). For large multi-sender rooms in `sharedKeyMode`,
+ *   applications SHOULD assign each sender a unique 64-bit `keyIndex` (RFC 9605 KID) so
+ *   HKDF derives cryptographically independent keys and base salts per sender.
+ */
 class HybridKeyProvider final : public HybridKeyProviderSpec {
 public:
   static constexpr const char* kSharedParticipantId = "__shared__";
@@ -26,6 +42,16 @@ public:
     std::shared_ptr<const crypto::DerivedKeyMaterial> current;
     /** Up to `kMaxPreviousEpochs` prior epochs (newest first) for in-flight packet grace window. */
     std::vector<std::shared_ptr<const crypto::DerivedKeyMaterial>> previous;
+  };
+
+  struct DerivedKeyWithCounter {
+    std::shared_ptr<const crypto::DerivedKeyMaterial> material;
+    /**
+     * Shared strictly-monotonic counter for `(participantId, keyIndex)`.
+     * Used in per-participant mode (`sharedKeyMode == false`) so multiple cryptors
+     * sharing a key slot never collide.
+     */
+    std::shared_ptr<std::atomic<uint64_t>> counter;
   };
 
   explicit HybridKeyProvider(const KeyProviderOptions& options);
@@ -44,9 +70,20 @@ public:
       const std::string& participantId,
       uint64_t keyIndex) const;
 
+  DerivedKeyWithCounter getDerivedKeyWithCounter(
+      const std::string& participantId,
+      uint64_t keyIndex) const;
+
   KeyEpochSnapshot getKeyEpochSnapshot(
       const std::string& participantId,
       uint64_t keyIndex) const;
+
+  /**
+   * Allocates a process-local-unique non-zero 24-bit session prefix for `sharedKeyMode == true`,
+   * computed via SHA-256(participantId || CSPRNG(16 bytes)) so distinct peers and reconnects
+   * occupy disjoint 29-bit counter subspaces.
+   */
+  uint32_t allocateSharedSessionPrefix24(const std::string& participantId);
 
   /**
    * Atomically commits a ratcheted epoch chain `[baseGen+1, ..., targetGen]` only if the slot
@@ -62,12 +99,14 @@ public:
 
   const std::string& ratchetSalt() const { return _ratchetSalt; }
   size_t ratchetWindowSize() const { return _ratchetWindowSize; }
+  bool sharedKeyMode() const noexcept { return _sharedKeyMode; }
   crypto::CipherSuiteId cipherSuite() const { return _cipherSuite; }
 
 private:
   struct KeySlot {
     std::shared_ptr<const crypto::DerivedKeyMaterial> current;
     std::deque<std::shared_ptr<const crypto::DerivedKeyMaterial>> previous;
+    std::shared_ptr<std::atomic<uint64_t>> counter;
   };
 
   std::string resolveParticipantKey(const std::string& participantId) const;
@@ -78,6 +117,7 @@ private:
   const crypto::CipherSuiteId _cipherSuite;
   mutable std::mutex _mutex;
   std::unordered_map<std::string, std::unordered_map<uint64_t, KeySlot>> _rings;
+  std::unordered_set<uint32_t> _usedSharedPrefixes;
 };
 
 } // namespace margelo::nitro::webrtce2ee

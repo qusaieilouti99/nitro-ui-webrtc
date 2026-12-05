@@ -213,6 +213,7 @@ public final class NitroWebRTCSPI {
   private static let defaultMetalDevice: MTLDevice? = MTLCreateSystemDefaultDevice()
 
   private let lock = NSLock()
+  private let bootstrapLock = NSLock()
   private var _provider: NitroWebRTCSPIProvider?
   private var didAttemptBootstrap = false
 
@@ -231,23 +232,40 @@ public final class NitroWebRTCSPI {
     lock.unlock()
   }
 
+  private func ensureCoreBootstrapped() {
+    bootstrapLock.lock()
+    defer { bootstrapLock.unlock() }
+
+    lock.lock()
+    if _provider != nil || didAttemptBootstrap {
+      lock.unlock()
+      return
+    }
+    lock.unlock()
+
+    if let cls = NSClassFromString("NitroWebRTCSPIBootstrap") as? NSObject.Type {
+      let sel = NSSelectorFromString("ensureRegistered")
+      if cls.responds(to: sel) {
+        _ = cls.perform(sel)
+      }
+    }
+
+    lock.lock()
+    didAttemptBootstrap = true
+    lock.unlock()
+  }
+
   private func resolveProvider() -> NitroWebRTCSPIProvider? {
     lock.lock()
     if let existing = _provider {
       lock.unlock()
       return existing
     }
-    let shouldBootstrap = !didAttemptBootstrap
-    didAttemptBootstrap = true
+    let alreadyBootstrapped = didAttemptBootstrap
     lock.unlock()
 
-    if shouldBootstrap {
-      if let cls = NSClassFromString("NitroWebRTCSPIBootstrap") as? NSObject.Type {
-        let sel = NSSelectorFromString("ensureRegistered")
-        if cls.responds(to: sel) {
-          _ = cls.perform(sel)
-        }
-      }
+    if !alreadyBootstrapped {
+      ensureCoreBootstrapped()
     }
 
     lock.lock()
@@ -313,11 +331,21 @@ public final class NitroWebRTCSPI {
 
   /// Registers a native `NitroFrameCryptorBridge*` pointer and returns an opaque handle token.
   public func registerCryptorBridge(_ rawPtr: Int64) -> Int64 {
-    return resolveProvider()?.registerCryptorBridge(rawPtr) ?? 0
+    return nitro_webrtc_register_frame_cryptor_bridge(rawPtr)
   }
 
   /// Unregisters a previously registered opaque `NitroFrameCryptorBridge` handle token.
   public func unregisterCryptorBridge(_ token: Int64) {
-    resolveProvider()?.unregisterCryptorBridge(token)
+    nitro_webrtc_unregister_frame_cryptor_bridge(token)
+  }
+
+  /// Registers a native `NitroEncodedFrameTransformerBridge*` pointer and returns an opaque handle token.
+  public func registerFrameTransformerBridge(_ rawPtr: Int64) -> Int64 {
+    return nitro_webrtc_register_frame_transformer_bridge(rawPtr)
+  }
+
+  /// Unregisters a previously registered opaque `NitroEncodedFrameTransformerBridge` handle token.
+  public func unregisterFrameTransformerBridge(_ token: Int64) {
+    nitro_webrtc_unregister_frame_transformer_bridge(token)
   }
 }

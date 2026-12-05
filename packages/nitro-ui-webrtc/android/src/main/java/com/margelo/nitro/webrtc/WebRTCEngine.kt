@@ -20,6 +20,7 @@ import org.webrtc.VideoTrack as NativeVideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.lang.ref.WeakReference
 import java.util.UUID
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -58,14 +59,14 @@ object WebRTCEngine {
     initialSink: NitroVideoSink,
   ) : NativeVideoSink {
     @Volatile
-    private var sink: NitroVideoSink? = initialSink
+    private var sinkRef: WeakReference<NitroVideoSink>? = WeakReference(initialSink)
 
     fun invalidate() {
-      sink = null
+      sinkRef = null
     }
 
     override fun onFrame(frame: VideoFrame) {
-      val activeSink = sink ?: return
+      val activeSink = sinkRef?.get() ?: return
       activeSink.onFrame(NitroVideoFrame(frame))
     }
   }
@@ -86,13 +87,15 @@ object WebRTCEngine {
         if (attachedTrack === track) return
         attachedTrack?.let { old ->
           try {
-            old.removeSink(adapter)
+            removeSinkLocked(old, adapter)
           } catch (_: Throwable) {
           }
         }
         attachedTrack = track
         try {
-          track.addSink(adapter)
+          if (!addSinkLocked(track, adapter)) {
+            attachedTrack = null
+          }
         } catch (_: Throwable) {
           attachedTrack = null
         }
@@ -104,7 +107,7 @@ object WebRTCEngine {
         val current = attachedTrack ?: return
         if (track == null || current === track) {
           try {
-            current.removeSink(adapter)
+            removeSinkLocked(current, adapter)
           } catch (_: Throwable) {
           }
           attachedTrack = null
@@ -124,7 +127,7 @@ object WebRTCEngine {
       onRemoveFromRegistry()
       if (oldTrack != null) {
         try {
-          oldTrack.removeSink(adapter)
+          removeSinkLocked(oldTrack, adapter)
         } catch (_: Throwable) {
         }
       }
@@ -241,7 +244,7 @@ object WebRTCEngine {
 
       unregisterTrackStopHandler(trackId)
       clearExternalTrackMetadata(trackId)
-      unregisterVideoTrack(trackId)
+      unregisterVideoTrack(trackId, activeTrack)
 
       if (activeSource != null) {
         captureExecutor.execute {
@@ -292,11 +295,12 @@ object WebRTCEngine {
   private val activeVideoViews = AtomicInteger(0)
 
   private val registryLock = Any()
-  private val videoTrackRegistry = ConcurrentHashMap<String, WeakReference<NativeVideoTrack>>()
-  private val videoTrackRefCounts = HashMap<String, Int>()
+  private val videoTrackStacks = HashMap<String, ArrayList<WeakReference<NativeVideoTrack>>>()
+  private val trackSinkLocksGuard = Any()
+  private val trackSinkLocks = WeakHashMap<NativeVideoTrack, Any>()
   private val trackStopHandlers = ConcurrentHashMap<String, () -> Unit>()
   private val externalTrackMetadata = ConcurrentHashMap<String, ExternalTrackMetadata>()
-  private val sinkBindingsByTrackId = HashMap<String, HashMap<String, VideoSinkBinding>>()
+  private val sinkBindingsByTrackId = HashMap<String, HashMap<String, WeakReference<VideoSinkBinding>>>()
 
   private val processorLock = Any()
   private val processorSequence = AtomicLong(1L)
@@ -333,10 +337,10 @@ object WebRTCEngine {
   private external fun nativeResolveCryptorBridge(token: Long): Long
 
   @JvmStatic
-  private external fun nativeRetainCryptorBridge(token: Long): Long
+  private external fun nativeRetainCryptorBridge(token: Long, outRetained: BooleanArray): Long
 
   @JvmStatic
-  private external fun nativeReleaseCryptorBridge(rawPtr: Long)
+  private external fun nativeReleaseCryptorBridge(rawPtr: Long, wasRetained: Boolean)
 
   fun resolveCryptorBridge(token: Long): Long? {
     if (token == 0L) return null
@@ -345,50 +349,166 @@ object WebRTCEngine {
   }
 
   /**
-   * Resolves [token] and holds a temporary v2 `NitroFrameCryptorBridge.retain` across [block]
-   * so the bridge cannot be freed between handle lookup and Chromium attachment.
+   * Resolves [token] and holds a temporary v2+/v3+ `NitroFrameCryptorBridge` retain across [block]
+   * via the canonical `NitroWebRTCSPIC` C registry so the bridge cannot be freed between handle
+   * lookup and Chromium attachment.
    */
   fun <T> withRetainedCryptorBridge(token: Long, block: (Long) -> T): T? {
     if (token == 0L) return null
-    val rawPtr = nativeRetainCryptorBridge(token)
+    val retainedFlag = BooleanArray(1)
+    val rawPtr = nativeRetainCryptorBridge(token, retainedFlag)
     if (rawPtr == 0L) return null
     return try {
       block(rawPtr)
     } finally {
-      nativeReleaseCryptorBridge(rawPtr)
+      nativeReleaseCryptorBridge(rawPtr, retainedFlag[0])
     }
+  }
+
+  private fun sinkLockFor(track: NativeVideoTrack): Any {
+    return synchronized(trackSinkLocksGuard) {
+      trackSinkLocks.getOrPut(track) { Any() }
+    }
+  }
+
+  private fun addSinkLocked(track: NativeVideoTrack, sink: NativeVideoSink): Boolean {
+    synchronized(sinkLockFor(track)) {
+      if (!WebRTCConverters.isTrackAlive(track)) return false
+      track.addSink(sink)
+      return true
+    }
+  }
+
+  private fun removeSinkLocked(track: NativeVideoTrack, sink: NativeVideoSink) {
+    synchronized(sinkLockFor(track)) {
+      if (!WebRTCConverters.isTrackAlive(track)) return
+      track.removeSink(sink)
+    }
+  }
+
+  private fun liveBindingsLocked(trackId: String): List<VideoSinkBinding> {
+    val map = sinkBindingsByTrackId[trackId] ?: return emptyList()
+    val live = ArrayList<VideoSinkBinding>(map.size)
+    val iter = map.entries.iterator()
+    while (iter.hasNext()) {
+      val binding = iter.next().value.get()
+      if (binding != null) {
+        live.add(binding)
+      } else {
+        iter.remove()
+      }
+    }
+    if (map.isEmpty()) {
+      sinkBindingsByTrackId.remove(trackId)
+    }
+    return live
+  }
+
+  private fun activeTrackLocked(trackId: String): NativeVideoTrack? {
+    val stack = videoTrackStacks[trackId] ?: return null
+    stack.removeAll { ref ->
+      val t = ref.get()
+      t == null || !WebRTCConverters.isTrackAlive(t)
+    }
+    if (stack.isEmpty()) {
+      videoTrackStacks.remove(trackId)
+      return null
+    }
+    return stack.lastOrNull()?.get()
   }
 
   fun registerVideoTrack(track: NativeVideoTrack) {
     val id = track.id()
     val bindingsToAttach: List<VideoSinkBinding>
     synchronized(registryLock) {
-      videoTrackRegistry[id] = WeakReference(track)
-      videoTrackRefCounts[id] = (videoTrackRefCounts[id] ?: 0) + 1
-      bindingsToAttach = sinkBindingsByTrackId[id]?.values?.toList() ?: emptyList()
+      val stack = videoTrackStacks.getOrPut(id) { ArrayList() }
+      stack.removeAll { it.get() == null }
+      stack.add(WeakReference(track))
+      bindingsToAttach = liveBindingsLocked(id)
     }
     for (binding in bindingsToAttach) {
       binding.attach(track)
     }
   }
 
-  fun unregisterVideoTrack(trackId: String) {
+  internal fun rebindVideoTrack(
+    trackId: String,
+    previousTrack: NativeVideoTrack,
+    freshTrack: NativeVideoTrack,
+  ) {
+    val bindingsToRebind: List<VideoSinkBinding>
+    synchronized(registryLock) {
+      val stack = videoTrackStacks[trackId]
+      if (stack == null) {
+        bindingsToRebind = emptyList()
+      } else {
+        var replaced = false
+        for (i in stack.indices) {
+          if (stack[i].get() === previousTrack) {
+            stack[i] = WeakReference(freshTrack)
+            replaced = true
+          }
+        }
+        stack.removeAll { it.get() == null }
+        if (!replaced && stack.none { it.get() === freshTrack }) {
+          stack.add(WeakReference(freshTrack))
+        }
+        bindingsToRebind = if (stack.lastOrNull()?.get() === freshTrack) {
+          liveBindingsLocked(trackId)
+        } else {
+          emptyList()
+        }
+      }
+    }
+    for (binding in bindingsToRebind) {
+      binding.attach(freshTrack)
+    }
+  }
+
+  fun unregisterVideoTrack(trackId: String, track: NativeVideoTrack? = null) {
     val shouldEvict: Boolean
     val evictedTrack: NativeVideoTrack?
+    val survivingTrack: NativeVideoTrack?
     val bindingsToDetach: List<VideoSinkBinding>
+    val bindingsToRebind: List<VideoSinkBinding>
     synchronized(registryLock) {
-      val remaining = (videoTrackRefCounts[trackId] ?: 1) - 1
-      if (remaining <= 0) {
-        videoTrackRefCounts.remove(trackId)
-        evictedTrack = videoTrackRegistry.remove(trackId)?.get()
+      val stack = videoTrackStacks[trackId]
+      val previousActive = stack?.lastOrNull { it.get() != null }?.get()
+      if (stack != null) {
+        if (track != null) {
+          val idx = stack.indexOfLast { it.get() === track }
+          if (idx >= 0) {
+            stack.removeAt(idx)
+          } else if (stack.isNotEmpty()) {
+            stack.removeAt(stack.lastIndex)
+          }
+        } else if (stack.isNotEmpty()) {
+          stack.removeAt(stack.lastIndex)
+        }
+        stack.removeAll { ref ->
+          val t = ref.get()
+          t == null || !WebRTCConverters.isTrackAlive(t)
+        }
+      }
+      if (stack == null || stack.isEmpty()) {
+        videoTrackStacks.remove(trackId)
+        evictedTrack = previousActive
+        survivingTrack = null
         trackStopHandlers.remove(trackId)
         externalTrackMetadata.remove(trackId)
-        bindingsToDetach = sinkBindingsByTrackId[trackId]?.values?.toList() ?: emptyList()
+        bindingsToDetach = liveBindingsLocked(trackId)
+        bindingsToRebind = emptyList()
         shouldEvict = true
       } else {
-        videoTrackRefCounts[trackId] = remaining
+        val nextActive = stack.lastOrNull()?.get()
         evictedTrack = null
+        survivingTrack = nextActive
         bindingsToDetach = emptyList()
+        bindingsToRebind = if (nextActive != null && nextActive !== previousActive) {
+          liveBindingsLocked(trackId)
+        } else {
+          emptyList()
+        }
         shouldEvict = false
       }
     }
@@ -397,11 +517,17 @@ object WebRTCEngine {
         binding.detach(evictedTrack)
       }
       clearFrameProcessors(trackId)
+    } else if (survivingTrack != null && bindingsToRebind.isNotEmpty()) {
+      for (binding in bindingsToRebind) {
+        binding.attach(survivingTrack)
+      }
     }
   }
 
   fun findVideoTrack(trackId: String): NativeVideoTrack? {
-    return videoTrackRegistry[trackId]?.get()
+    return synchronized(registryLock) {
+      activeTrackLocked(trackId)
+    }
   }
 
   internal fun setExternalTrackMetadata(trackId: String, width: Int, height: Int, fps: Int) {
@@ -432,8 +558,8 @@ object WebRTCEngine {
 
     val existingTrack = synchronized(registryLock) {
       val map = sinkBindingsByTrackId.getOrPut(trackId) { HashMap() }
-      map[bindingId] = binding
-      videoTrackRegistry[trackId]?.get()
+      map[bindingId] = WeakReference(binding)
+      activeTrackLocked(trackId)
     }
     if (existingTrack != null) {
       binding.attach(existingTrack)

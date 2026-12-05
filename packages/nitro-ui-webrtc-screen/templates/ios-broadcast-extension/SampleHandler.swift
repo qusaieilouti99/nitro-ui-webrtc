@@ -21,6 +21,13 @@ final class SampleHandler: RPBroadcastSampleHandler {
   private static let headerByteCount = 28
   private static let maxConnectAttempts = 10
   private static let connectRetryIntervalUsecs: useconds_t = 150_000
+  private static let stopControlByte: UInt8 = 0x01
+
+  private enum SendResult {
+    case success
+    case timedOut
+    case brokenPipe
+  }
 
   private let controlQueue = DispatchQueue(
     label: "com.nitroui.webrtcscreen.broadcast.control",
@@ -29,6 +36,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
   private var socketFD: Int32 = -1
   private var readSource: DispatchSourceRead?
   private var isFinished = false
+  private var isReconnecting = false
   // Non-blocking drop-if-busy gate so ReplayKit never queues frames and hits the 50 MB jetsam limit.
   private let sendLock = NSLock()
   private var frameBuffer = [UInt8]()
@@ -36,6 +44,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
   override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
     sendLock.lock()
     isFinished = false
+    isReconnecting = false
     sendLock.unlock()
 
     do {
@@ -92,7 +101,12 @@ final class SampleHandler: RPBroadcastSampleHandler {
     guard sendLock.try() else { return false }
     defer { sendLock.unlock() }
 
-    guard socketFD >= 0 else { return false }
+    if socketFD < 0 {
+      if !isFinished {
+        scheduleReconnectLocked()
+      }
+      return false
+    }
 
     CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
     defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
@@ -187,18 +201,38 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     guard packedOk else { return false }
 
-    let sent = frameBuffer.withUnsafeBytes { raw -> Bool in
-      guard let base = raw.baseAddress else { return false }
+    let sendResult = frameBuffer.withUnsafeBytes { raw -> SendResult in
+      guard let base = raw.baseAddress else { return .brokenPipe }
       return sendAll(socketFD, base, totalBytes)
     }
-    if !sent {
+    switch sendResult {
+    case .success:
+      return false
+
+    case .timedOut:
+      // Transient 100ms SO_SNDTIMEO stall (EAGAIN/EWOULDBLOCK): drop this frame and close/reconnect
+      // the stream socket so partial frame bytes never desync the receiver, WITHOUT terminating
+      // the ReplayKit broadcast.
       closeSocketLocked()
-      if !isFinished {
-        isFinished = true
-        return true
+      scheduleReconnectLocked()
+      return false
+
+    case .brokenPipe:
+      // Only finish the broadcast if the host sent the explicit 0x01 stop byte or closed cleanly (EOF).
+      var controlByte: UInt8 = 0
+      let r = Darwin.recv(socketFD, &controlByte, 1, MSG_DONTWAIT)
+      let isExplicitHostStopOrEOF = (r == 0) || (r == 1 && controlByte == Self.stopControlByte)
+      closeSocketLocked()
+      if isExplicitHostStopOrEOF {
+        if !isFinished {
+          isFinished = true
+          return true
+        }
+      } else {
+        scheduleReconnectLocked()
       }
+      return false
     }
-    return false
   }
 
   private func extractRotationDegrees(from sampleBuffer: CMSampleBuffer) -> UInt32 {
@@ -349,6 +383,27 @@ final class SampleHandler: RPBroadcastSampleHandler {
     source.resume()
   }
 
+  private func scheduleReconnectLocked() {
+    guard !isFinished, !isReconnecting else { return }
+    isReconnecting = true
+    controlQueue.async { [weak self] in
+      self?.reconnectToHostSocket()
+    }
+  }
+
+  private func reconnectToHostSocket() {
+    defer {
+      sendLock.lock()
+      isReconnecting = false
+      sendLock.unlock()
+    }
+    do {
+      try connectToHostAppSocket()
+    } catch {
+      // Keep the broadcast alive on transient reconnect failure; subsequent frames will retry.
+    }
+  }
+
   private func handleHostControlEvent(fd: Int32) {
     var byte: UInt8 = 0
     let n = Darwin.recv(fd, &byte, 1, MSG_DONTWAIT)
@@ -356,14 +411,28 @@ final class SampleHandler: RPBroadcastSampleHandler {
       return
     }
 
+    let isExplicitHostStopOrEOF = (n == 0) || (n == 1 && byte == Self.stopControlByte)
+    if !isExplicitHostStopOrEOF {
+      if n < 0 {
+        sendLock.lock()
+        if socketFD == fd {
+          closeSocketLocked()
+          scheduleReconnectLocked()
+        }
+        sendLock.unlock()
+      }
+      return
+    }
+
     var shouldFinishBroadcast = false
     sendLock.lock()
+    // Ignore stale events from a socket we already closed during timeout reconnect.
     if socketFD == fd {
       closeSocketLocked()
-    }
-    if !isFinished {
-      isFinished = true
-      shouldFinishBroadcast = true
+      if !isFinished {
+        isFinished = true
+        shouldFinishBroadcast = true
+      }
     }
     sendLock.unlock()
 
@@ -400,7 +469,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
     }
   }
 
-  private func sendAll(_ fd: Int32, _ ptr: UnsafeRawPointer, _ length: Int) -> Bool {
+  private func sendAll(_ fd: Int32, _ ptr: UnsafeRawPointer, _ length: Int) -> SendResult {
     var sent = 0
     while sent < length {
       let n = Darwin.send(fd, ptr.advanced(by: sent), length - sent, 0)
@@ -408,11 +477,13 @@ final class SampleHandler: RPBroadcastSampleHandler {
         sent += n
       } else if n < 0 && errno == EINTR {
         continue
+      } else if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+        return .timedOut
       } else {
-        return false
+        return .brokenPipe
       }
     }
-    return true
+    return .success
   }
 
   private func writeUInt32LE(_ bytes: inout [UInt8], offset: Int, value: UInt32) {

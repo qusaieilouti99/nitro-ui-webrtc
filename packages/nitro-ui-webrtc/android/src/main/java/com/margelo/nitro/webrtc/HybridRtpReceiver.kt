@@ -1,32 +1,49 @@
 package com.margelo.nitro.webrtc
 
 import com.margelo.nitro.core.Promise
-import org.webrtc.PeerConnection as NativePeerConnection
 import org.webrtc.RtpReceiver as NativeRtpReceiver
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 
 class HybridRtpReceiver(
   nativeReceiver: NativeRtpReceiver,
-  peerConnection: NativePeerConnection?,
+  ownerPc: HybridPeerConnection?,
 ) : HybridRtpReceiverSpec() {
+  internal val ownerPcId: Long = ownerPc?.instanceId ?: 0L
+
   @Volatile
   internal var nativeReceiver: NativeRtpReceiver = nativeReceiver
     private set
 
   @Volatile
-  private var peerConnectionRef: WeakReference<NativePeerConnection>? =
-    peerConnection?.let { WeakReference(it) }
+  private var ownerPcRef: WeakReference<HybridPeerConnection>? =
+    ownerPc?.let { WeakReference(it) }
+
+  private val pcNativeLock: Any = ownerPc?.pcNativeLock ?: Any()
 
   private val cachedId: String = nativeReceiver.id()
 
   internal fun updateNativeReceiver(
     freshReceiver: NativeRtpReceiver,
-    peerConnection: NativePeerConnection?,
+    ownerPc: HybridPeerConnection?,
   ) {
     nativeReceiver = freshReceiver
-    if (peerConnection != null) {
-      peerConnectionRef = WeakReference(peerConnection)
+    if (ownerPc != null) {
+      ownerPcRef = WeakReference(ownerPc)
+    }
+  }
+
+  private inline fun <T> withLiveReceiver(block: (NativeRtpReceiver, HybridPeerConnection?) -> T): T {
+    return synchronized(pcNativeLock) {
+      val owner = ownerPcRef?.get()
+      if (owner != null && owner.isDisposed()) {
+        throw IllegalStateException("PeerConnection is closed.")
+      }
+      val current = nativeReceiver
+      if (!WebRTCConverters.isReceiverAlive(current)) {
+        throw IllegalStateException("RtpReceiver has been disposed.")
+      }
+      block(current, owner)
     }
   }
 
@@ -34,20 +51,33 @@ class HybridRtpReceiver(
     get() = cachedId
 
   override val track: HybridMediaStreamTrackSpec?
-    get() = nativeReceiver.track()?.let { WebRTCConverters.wrapTrack(it) }
+    get() = synchronized(pcNativeLock) {
+      val owner = ownerPcRef?.get()
+      if (owner != null && owner.isDisposed()) return@synchronized null
+      val current = nativeReceiver
+      if (!WebRTCConverters.isReceiverAlive(current)) return@synchronized null
+      val nativeTrack = try { current.track() } catch (_: Throwable) { null } ?: return@synchronized null
+      if (!WebRTCConverters.isTrackAlive(nativeTrack)) return@synchronized null
+      WebRTCConverters.wrapTrack(nativeTrack, ownerPcId = owner?.instanceId)
+    }
 
   override val supportsNativeFrameDecryption: Boolean
     get() = bridgeMethod != null
 
   override fun getStats(): Promise<RTCStatsReport> {
-    val pc = peerConnectionRef?.get()
-      ?: return Promise.rejected(IllegalStateException("PeerConnection is no longer active."))
+    val owner = ownerPcRef?.get()
+    if (owner == null || owner.isDisposed()) {
+      return Promise.rejected(IllegalStateException("PeerConnection is no longer active."))
+    }
     val promise = Promise<RTCStatsReport>()
     WebRTCEngine.signalingExecutor.execute {
       try {
-        val currentReceiver = nativeReceiver
-        pc.getStats(currentReceiver) { report ->
-          promise.resolve(WebRTCConverters.toStatsReport(report))
+        withLiveReceiver { currentReceiver, pc ->
+          val nativePc = pc?.nativePeerConnection
+            ?: throw IllegalStateException("PeerConnection is no longer active.")
+          nativePc.getStats(currentReceiver) { report ->
+            promise.resolve(WebRTCConverters.toStatsReport(report))
+          }
         }
       } catch (error: Throwable) {
         promise.reject(error)
@@ -58,12 +88,13 @@ class HybridRtpReceiver(
 
   override fun setNativeFrameDecryptor(nativePointer: Long) {
     val method = bridgeMethod
-    val currentReceiver = nativeReceiver
     if (nativePointer == 0L) {
-      if (method != null) {
-        method.invoke(currentReceiver, 0L)
-      } else {
-        currentReceiver.setFrameDecryptor(null)
+      withLiveReceiver { currentReceiver, _ ->
+        if (method != null) {
+          method.invoke(currentReceiver, 0L)
+        } else {
+          currentReceiver.setFrameDecryptor(null)
+        }
       }
       return
     }
@@ -73,7 +104,9 @@ class HybridRtpReceiver(
       )
     }
     val attached = WebRTCEngine.withRetainedCryptorBridge(nativePointer) { verifiedPtr ->
-      method.invoke(currentReceiver, verifiedPtr)
+      withLiveReceiver { currentReceiver, _ ->
+        method.invoke(currentReceiver, verifiedPtr)
+      }
       true
     }
     if (attached != true) {

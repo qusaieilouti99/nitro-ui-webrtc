@@ -222,10 +222,13 @@ function createMockNativeTransceiver(
 function createMockNativeDataChannel(opts?: {
   initialState?: DataChannelState
   silentClose?: boolean
+  sendTextResult?: boolean
+  sendBinaryResult?: boolean
 }) {
   const textListeners = new Set<(text: string) => void>()
   const binaryListeners = new Set<(data: ArrayBuffer) => void>()
   const stateListeners = new Set<(state: DataChannelState) => void>()
+  const allRegisteredStateListeners: Array<(state: DataChannelState) => void> = []
   const pendingTexts: string[] = []
   const pendingBinaries: ArrayBuffer[] = []
   let hasEverAttachedText = false
@@ -251,11 +254,11 @@ function createMockNativeDataChannel(opts?: {
     bufferedAmountLowThreshold: 0,
     sendText(text: string) {
       sentTexts.push(text)
-      return true
+      return opts?.sendTextResult ?? true
     },
     sendBinary(buf: ArrayBuffer) {
       sentBinaries.push(buf)
-      return true
+      return opts?.sendBinaryResult ?? true
     },
     addOnTextMessageListener(fn: (text: string) => void) {
       textSubscribeCalls += 1
@@ -289,6 +292,7 @@ function createMockNativeDataChannel(opts?: {
     },
     addOnStateChangeListener(fn: (s: DataChannelState) => void) {
       stateListeners.add(fn)
+      allRegisteredStateListeners.push(fn)
       return {
         remove() {
           removedStateListener = true
@@ -347,6 +351,14 @@ function createMockNativeDataChannel(opts?: {
         return
       }
       for (const fn of Array.from(binaryListeners)) fn(data)
+    },
+    emitState(nextState: DataChannelState) {
+      state = nextState
+      for (const fn of Array.from(stateListeners)) fn(nextState)
+    },
+    emitStaleState(nextState: DataChannelState) {
+      // Simulates an already-queued native callback firing after remove() / close()
+      for (const fn of [...allRegisteredStateListeners]) fn(nextState)
     },
   }
 }
@@ -801,6 +813,112 @@ describe('nitro-ui-webrtc-web-compat primitives', () => {
     expect(mockDc.sentBinaries.length).toBe(2)
     expect(mockDc.sentBinaries[1]).not.toBe(fullView.buffer)
     expect(Array.from(new Uint8Array(mockDc.sentBinaries[1]))).toEqual([3, 4, 5])
+  })
+
+  test('Remote RTCDataChannel already "open" fires onopen and "open" listener once via microtask', async () => {
+    const mockPc = createMockNativePeerConnection()
+    const pc = new RTCPeerConnection({}, mockPc.nativePc)
+
+    const remoteMock = createMockNativeDataChannel({ initialState: 'open' })
+    const events: string[] = []
+    let receivedChannel: InstanceType<typeof RTCDataChannel> | undefined
+
+    pc.ondatachannel = (ev) => {
+      receivedChannel = ev.channel
+      ev.channel.onopen = (openEv) => {
+        events.push(`onopen:${openEv.target === ev.channel}`)
+      }
+      ev.channel.addEventListener('open', (openEv) => {
+        events.push(`listener:${openEv.type}`)
+      })
+    }
+
+    mockPc.emitDataChannel(remoteMock.nativeChannel)
+
+    // Must not fire synchronously inside ondatachannel before handler returns
+    expect(events).toEqual([])
+
+    // Drain microtask queue
+    await new Promise<void>((resolve) => queueMicrotask(resolve))
+    expect(events).toEqual(['onopen:true', 'listener:open'])
+
+    // A subsequent native 'open' transition must never double-fire
+    remoteMock.emitState('open')
+    expect(events).toEqual(['onopen:true', 'listener:open'])
+
+    // If closed synchronously inside ondatachannel, scheduled open must NOT fire
+    const closedInHandlerMock = createMockNativeDataChannel({
+      initialState: 'open',
+      silentClose: true,
+    })
+    let closedChannelOpened = false
+    pc.ondatachannel = (ev) => {
+      ev.channel.onopen = () => {
+        closedChannelOpened = true
+      }
+      ev.channel.close()
+    }
+    mockPc.emitDataChannel(closedInHandlerMock.nativeChannel)
+    await new Promise<void>((resolve) => queueMicrotask(resolve))
+    expect(closedChannelOpened).toBe(false)
+
+    receivedChannel?.close()
+    pc.close()
+  })
+
+  test('RTCDataChannel.send() throws InvalidStateError when not open and throws when native returns false', () => {
+    for (const state of ['connecting', 'closing', 'closed'] as const) {
+      const mockDc = createMockNativeDataChannel({ initialState: state })
+      const dc = new RTCDataChannel(mockDc.nativeChannel)
+      let caught: unknown
+      try {
+        dc.send('hello')
+      } catch (err) {
+        caught = err
+      }
+      expect(caught).toBeInstanceOf(Error)
+      expect((caught as Error).name).toBe('InvalidStateError')
+      expect((caught as Error).message).toBe("RTCDataChannel.readyState is not 'open'")
+      expect(mockDc.sentTexts.length).toBe(0)
+      dc.close()
+    }
+
+    const failTextMock = createMockNativeDataChannel({
+      initialState: 'open',
+      sendTextResult: false,
+    })
+    const failTextDc = new RTCDataChannel(failTextMock.nativeChannel)
+    expect(() => failTextDc.send('drop-me')).toThrow()
+    failTextDc.close()
+
+    const failBinaryMock = createMockNativeDataChannel({
+      initialState: 'open',
+      sendBinaryResult: false,
+    })
+    const failBinaryDc = new RTCDataChannel(failBinaryMock.nativeChannel)
+    expect(() => failBinaryDc.send(new Uint8Array([1, 2, 3]))).toThrow()
+    expect(() => failBinaryDc.send(new Uint8Array([4, 5]).buffer)).toThrow()
+    failBinaryDc.close()
+  })
+
+  test('Late queued native "open" event after RTCDataChannel.close() is ignored', () => {
+    const mockDc = createMockNativeDataChannel({
+      initialState: 'connecting',
+      silentClose: true,
+    })
+    const dc = new RTCDataChannel(mockDc.nativeChannel)
+
+    const events: string[] = []
+    dc.onopen = () => events.push('onopen')
+    dc.addEventListener('open', () => events.push('listener:open'))
+    dc.onclose = () => events.push('onclose')
+
+    dc.close()
+    expect(events).toEqual(['onclose'])
+
+    // Simulate a late native callback that was already queued before remove() took effect
+    mockDc.emitStaleState('open')
+    expect(events).toEqual(['onclose'])
   })
 
   test('RTCPeerConnection attaches icecandidate, track, and datachannel listeners lazily to preserve native pre-listener buffering', () => {

@@ -19,6 +19,15 @@ export interface RTCErrorEvent extends CompatEvent {
   readonly error: Error
 }
 
+/** @internal */
+export const EMIT_OPEN_IF_NEEDED = Symbol('nitroWebRTC.emitOpenIfNeeded')
+
+function createInvalidStateError(message: string): Error {
+  const err = new Error(message)
+  err.name = 'InvalidStateError'
+  return err
+}
+
 /** W3C-compatible `RTCDataChannel` backed by NitroUI's zero-copy binary `DataChannel`. */
 export class RTCDataChannel extends CompatEventTarget {
   readonly nativeChannel: DataChannel
@@ -39,6 +48,7 @@ export class RTCDataChannel extends CompatEventTarget {
   private messageListenersAttached = false
   private readonly stateSub: ListenerSubscription
   private readonly lowSub: ListenerSubscription
+  private emittedOpen = false
   private emittedClose = false
   private cleanedUp = false
 
@@ -55,8 +65,12 @@ export class RTCDataChannel extends CompatEventTarget {
     // preserves pre-listener FIFO buffering.
 
     this.stateSub = nativeChannel.addOnStateChangeListener((state) => {
+      if (this.cleanedUp) return
       if (state === 'open') {
-        this.emitCompatEvent({ type: 'open' }, this.onopen)
+        if (!this.emittedOpen) {
+          this.emittedOpen = true
+          this.emitCompatEvent({ type: 'open' }, this.onopen)
+        }
       } else if (state === 'closing') {
         this.emitCompatEvent({ type: 'closing' }, this.onclosing)
       } else if (state === 'closed') {
@@ -69,6 +83,7 @@ export class RTCDataChannel extends CompatEventTarget {
     })
 
     this.lowSub = nativeChannel.addOnBufferedAmountLowListener(() => {
+      if (this.cleanedUp) return
       this.emitCompatEvent({ type: 'bufferedamountlow' }, this.onbufferedamountlow)
     })
   }
@@ -128,23 +143,43 @@ export class RTCDataChannel extends CompatEventTarget {
   }
 
   send(data: string | ArrayBuffer | ArrayBufferView): void {
+    if (this.readyState !== 'open') {
+      throw createInvalidStateError("RTCDataChannel.readyState is not 'open'")
+    }
+    let sent: boolean
     if (typeof data === 'string') {
-      this.nativeChannel.sendText(data)
+      sent = this.nativeChannel.sendText(data)
     } else if (data instanceof ArrayBuffer) {
-      this.nativeChannel.sendBinary(data)
+      sent = this.nativeChannel.sendBinary(data)
     } else if (data.buffer instanceof ArrayBuffer) {
       if (data.byteOffset === 0 && data.byteLength === data.buffer.byteLength) {
-        this.nativeChannel.sendBinary(data.buffer)
+        sent = this.nativeChannel.sendBinary(data.buffer)
       } else {
-        this.nativeChannel.sendBinary(
+        sent = this.nativeChannel.sendBinary(
           data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
         )
       }
     } else {
       const copy = new Uint8Array(data.byteLength)
       copy.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
-      this.nativeChannel.sendBinary(copy.buffer)
+      sent = this.nativeChannel.sendBinary(copy.buffer)
     }
+    if (!sent) {
+      const err = new Error(
+        'RTCDataChannel.send() failed: native DataChannel could not queue payload'
+      )
+      err.name = 'OperationError'
+      throw err
+    }
+  }
+
+  /** @internal */
+  [EMIT_OPEN_IF_NEEDED](): void {
+    if (this.cleanedUp || this.emittedOpen || this.nativeChannel.readyState !== 'open') {
+      return
+    }
+    this.emittedOpen = true
+    this.emitCompatEvent({ type: 'open' }, this.onopen)
   }
 
   close(): void {
@@ -168,6 +203,7 @@ export class RTCDataChannel extends CompatEventTarget {
     this.messageListenersAttached = true
 
     const textSub = this.nativeChannel.addOnTextMessageListener((text) => {
+      if (this.cleanedUp) return
       this.emitCompatEvent<RTCMessageEvent>({ type: 'message', data: text }, this._onmessage)
     })
     if (this.cleanedUp) {
@@ -177,6 +213,7 @@ export class RTCDataChannel extends CompatEventTarget {
     this.textSub = textSub
 
     const binarySub = this.nativeChannel.addOnBinaryMessageListener((data) => {
+      if (this.cleanedUp) return
       this.emitCompatEvent<RTCMessageEvent>({ type: 'message', data }, this._onmessage)
     })
     if (this.cleanedUp) {

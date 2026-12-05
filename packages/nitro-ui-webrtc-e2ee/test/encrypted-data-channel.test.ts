@@ -244,22 +244,24 @@ describe('EncryptedDataChannel', () => {
     expect(receivedAtA[1].verified).toBe(true)
     expect(new Uint8Array(receivedAtA[1].data!)).toEqual(binB)
 
-    // Toggling enabled updates BOTH encryptor and decryptor
+    // Toggling enabled stays strictly local and NEVER mutates underlying cryptors
     peerA.enabled = false
-    expect(cryptorAtoB_enc.enabled).toBe(false)
-    expect(cryptorBtoA_dec.enabled).toBe(false)
+    expect(peerA.enabled).toBe(false)
+    expect(cryptorAtoB_enc.enabled).toBe(true)
+    expect(cryptorBtoA_dec.enabled).toBe(true)
     peerA.enabled = true
+    expect(peerA.enabled).toBe(true)
     expect(cryptorAtoB_enc.enabled).toBe(true)
     expect(cryptorBtoA_dec.enabled).toBe(true)
 
-    // Options object `{ enabled: false }` initializes both cryptors disabled
+    // Options object `{ enabled: false }` leaves underlying cryptors untouched (protects shared RTP media E2EE)
     const [chC] = createMockChannelPair()
     const encC = createMockCryptor(0x11)
     const decC = createMockCryptor(0x22)
     const peerC = new EncryptedDataChannel(chC, { encryptor: encC, decryptor: decC }, { enabled: false })
     expect(peerC.enabled).toBe(false)
-    expect(encC.enabled).toBe(false)
-    expect(decC.enabled).toBe(false)
+    expect(encC.enabled).toBe(true)
+    expect(decC.enabled).toBe(true)
 
     // Raw binary send while disabled passes through unencrypted
     const rawBinRes = peerC.sendBinary(binA.buffer)
@@ -268,6 +270,37 @@ describe('EncryptedDataChannel', () => {
     const rawBinAsyncRes = await peerC.sendBinaryAsync(binB.buffer)
     expect(rawBinAsyncRes.encrypted).toBe(false)
     expect(rawBinAsyncRes.wireBytes).toBe(binB.byteLength)
+  })
+
+  test('never mutates shared FrameCryptor.enabled on construction or toggling (RTP media safety)', () => {
+    const [chA] = createMockChannelPair()
+    const sharedMediaCryptor = createMockCryptor(0x99)
+    expect(sharedMediaCryptor.enabled).toBe(true)
+
+    // Creating a disabled EncryptedDataChannel must NOT disable RTP media encryption on sharedMediaCryptor
+    const dc = new EncryptedDataChannel(chA, sharedMediaCryptor, { enabled: false })
+    expect(dc.enabled).toBe(false)
+    expect(sharedMediaCryptor.enabled).toBe(true)
+
+    // Toggling DataChannel E2EE ON then OFF must leave sharedMediaCryptor.enabled === true
+    dc.enabled = true
+    expect(dc.enabled).toBe(true)
+    expect(sharedMediaCryptor.enabled).toBe(true)
+
+    dc.enabled = false
+    expect(dc.enabled).toBe(false)
+    expect(sharedMediaCryptor.enabled).toBe(true)
+
+    // Boolean constructor overload with false also leaves sharedMediaCryptor.enabled === true
+    const dcBool = new EncryptedDataChannel(chA, sharedMediaCryptor, false)
+    expect(dcBool.enabled).toBe(false)
+    expect(sharedMediaCryptor.enabled).toBe(true)
+
+    // Conversely, toggling dc.enabled = true must NOT forcibly enable a disabled cryptor
+    sharedMediaCryptor.enabled = false
+    dcBool.enabled = true
+    expect(dcBool.enabled).toBe(true)
+    expect(sharedMediaCryptor.enabled).toBe(false)
   })
 
   test('exports RFC 9605 SFrame 1.0 cipher suite types for KeyProviderOptions', () => {

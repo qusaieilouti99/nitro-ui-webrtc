@@ -30,7 +30,8 @@ final class HybridDataChannel: HybridDataChannelSpec {
   private var _readyState: DataChannelState
   private var _bufferedAmount: UInt64
   private var _bufferedAmountLowThreshold: UInt64 = 0
-  private var _previousBufferedAmount: UInt64
+  private var _sendGeneration: UInt64 = 0
+  private var _lastLowFiredGeneration: UInt64 = 0
   private var _bufferedSyncGeneration: UInt64 = 0
   private var _isSyncingBufferedAmount = false
   private var _hasEverAttachedTextListener = false
@@ -58,7 +59,6 @@ final class HybridDataChannel: HybridDataChannelSpec {
     self.cachedOrdered = nativeChannel.isOrdered
     let initialBuffered = nativeChannel.bufferedAmount
     self._bufferedAmount = initialBuffered
-    self._previousBufferedAmount = initialBuffered
     self._readyState = WebRTCConverters.toDataChannelState(nativeChannel.readyState)
     try super.init()
     let proxy = DataChannelDelegateProxy(owner: self)
@@ -136,19 +136,26 @@ final class HybridDataChannel: HybridDataChannelSpec {
     set {
       lock.lock()
       _bufferedAmountLowThreshold = UInt64(max(0, newValue))
+      if _bufferedAmount > _bufferedAmountLowThreshold {
+        _lastLowFiredGeneration = 0
+      }
       lock.unlock()
     }
   }
 
   func sendText(text: String) throws -> Bool {
-    lock.lock()
-    let closed = isClosed
-    lock.unlock()
-    if closed { return false }
-
     guard let data = text.data(using: .utf8) else {
       throw RuntimeError("Failed to encode DataChannel text as UTF-8.")
     }
+    lock.lock()
+    if isClosed {
+      lock.unlock()
+      return false
+    }
+    _sendGeneration &+= 1
+    if _sendGeneration == 0 { _sendGeneration = 1 }
+    lock.unlock()
+
     let byteCount = UInt64(data.count)
     let buffer = RTCDataBuffer(data: data, isBinary: false)
     let sent = nativeChannel.sendData(buffer)
@@ -160,9 +167,13 @@ final class HybridDataChannel: HybridDataChannelSpec {
 
   func sendBinary(data: ArrayBuffer) throws -> Bool {
     lock.lock()
-    let closed = isClosed
+    if isClosed {
+      lock.unlock()
+      return false
+    }
+    _sendGeneration &+= 1
+    if _sendGeneration == 0 { _sendGeneration = 1 }
     lock.unlock()
-    if closed { return false }
 
     // Zero-copy view handoff — RTCDataBuffer synchronously copies into Chromium SCTP storage.
     let rawData = data.toData(copyIfNeeded: false)
@@ -183,9 +194,6 @@ final class HybridDataChannel: HybridDataChannelSpec {
       return
     }
     _bufferedAmount &+= byteCount
-    if _bufferedAmount > _previousBufferedAmount {
-      _previousBufferedAmount = _bufferedAmount
-    }
     _bufferedSyncGeneration &+= 1
     if !_isSyncingBufferedAmount {
       _isSyncingBufferedAmount = true
@@ -202,6 +210,9 @@ final class HybridDataChannel: HybridDataChannelSpec {
     }
   }
 
+  /// Refreshes the cached `_bufferedAmount` property from Chromium without emitting
+  /// `bufferedamountlow` — Chromium's `handleBufferedAmountChange` delegate is the single
+  /// source of truth for low-threshold crossings so listeners never fire twice.
   private func syncBufferedAmountOnSignalingQueue() {
     while true {
       lock.lock()
@@ -215,7 +226,6 @@ final class HybridDataChannel: HybridDataChannelSpec {
 
       let actual = nativeChannel.bufferedAmount
 
-      let listeners: [any Callback<(), Void>]
       lock.lock()
       if isClosed {
         _isSyncingBufferedAmount = false
@@ -228,16 +238,8 @@ final class HybridDataChannel: HybridDataChannelSpec {
         continue
       }
       _bufferedAmount = actual
-      let crossedDown = _previousBufferedAmount > _bufferedAmountLowThreshold &&
-        actual <= _bufferedAmountLowThreshold
-      _previousBufferedAmount = actual
       _isSyncingBufferedAmount = false
-      listeners = crossedDown ? Array(bufferedLowListeners.values) : []
       lock.unlock()
-
-      for listener in listeners {
-        listener.callAndForget(())
-      }
       return
     }
   }
@@ -608,11 +610,16 @@ final class HybridDataChannel: HybridDataChannelSpec {
       return
     }
     _bufferedAmount = current
-    let prev = max(_previousBufferedAmount, previousAmount)
-    let crossedDown = prev > _bufferedAmountLowThreshold &&
-      current <= _bufferedAmountLowThreshold
-    _previousBufferedAmount = current
-    listeners = crossedDown ? Array(bufferedLowListeners.values) : []
+    if current > _bufferedAmountLowThreshold {
+      _lastLowFiredGeneration = 0
+      listeners = []
+    } else if previousAmount > _bufferedAmountLowThreshold &&
+              (_lastLowFiredGeneration == 0 || _lastLowFiredGeneration != _sendGeneration) {
+      _lastLowFiredGeneration = _sendGeneration == 0 ? 1 : _sendGeneration
+      listeners = Array(bufferedLowListeners.values)
+    } else {
+      listeners = []
+    }
     lock.unlock()
 
     for listener in listeners {

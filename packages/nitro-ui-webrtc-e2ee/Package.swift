@@ -16,15 +16,24 @@ let sources = [
 let package = Package(
   name: name,
   platforms: [.iOS(.v16), .macOS(.v13)],
-  products: [.library(name: name, targets: [name])],
+  products: [.library(name: name, targets: [name, "\(name)Crypto"])],
   dependencies: [
     .package(path: "../nitro-core"),
     .package(path: "../app-nitrowebrtc"),
   ],
   targets: [
     .target(
+      name: "\(name)Crypto",
+      path: "apple",
+      sources: ["SFrameAppleCrypto.swift"],
+      linkerSettings: [
+        .linkedFramework("CryptoKit"),
+      ]
+    ),
+    .target(
       name: name,
       dependencies: [
+        .target(name: "\(name)Crypto"),
         .product(name: "NitroModules", package: "nitro-core"),
         .product(name: "NitroWebRTCSPI", package: "app-nitrowebrtc"),
       ],

@@ -45,6 +45,20 @@ const NitroFrameCryptorBridge* resolveToken(int64_t token) {
   return reinterpret_cast<const NitroFrameCryptorBridge*>(it->second);
 }
 
+// Mirrors nativeRetainCryptorBridge in NitroCryptorHandleRegistry.cpp / NitroWebRTCTrackRegistry.swift:
+// looks up token and invokes bridge->retain() atomically while holding gRegistryMutex.
+const NitroFrameCryptorBridge* resolveAndRetainToken(int64_t token) {
+  std::lock_guard<std::mutex> lock(gRegistryMutex);
+  auto it = gRegistry.find(token);
+  if (it == gRegistry.end()) return nullptr;
+  const auto* bridge = reinterpret_cast<const NitroFrameCryptorBridge*>(it->second);
+  if (bridge && bridge->magic == NITRO_FRAME_CRYPTOR_BRIDGE_MAGIC &&
+      bridge->version >= NITRO_FRAME_CRYPTOR_BRIDGE_VERSION && bridge->retain != nullptr) {
+    bridge->retain(bridge->context);
+  }
+  return bridge;
+}
+
 size_t activeRegistryCount() {
   std::lock_guard<std::mutex> lock(gRegistryMutex);
   return gRegistry.size();
@@ -116,14 +130,15 @@ bool decryptV2(
     int mediaType,
     const std::vector<uint8_t>& wire,
     std::vector<uint8_t>& outPlain,
-    const std::vector<uint8_t>& chromiumAad = {}) {
+    const std::vector<uint8_t>& chromiumAad = {},
+    uint32_t ssrc = 0) {
   const size_t cap = bridge->maxPlaintextByteSize(bridge->context, wire.size());
   outPlain.assign(cap, 0);
   size_t written = 0;
   const int rc = bridge->decryptV2(
       bridge->context,
       mediaType,
-      0,
+      ssrc,
       nullptr,
       0,
       chromiumAad.empty() ? nullptr : chromiumAad.data(),
@@ -279,9 +294,14 @@ void testRatchetGraceAndBridgeRetainReleaseLifetime() {
   sb->retain(sb->context);
   rb->retain(rb->context);
 
-  // Destroy JS HybridFrameCryptor wrappers while Chromium still holds native refs (ASan verifies zero UAF!)
+  // Destroy JS HybridFrameCryptor wrappers while Chromium still holds native refs (ASan verifies zero UAF!).
+  // ~HybridFrameCryptor() MUST unregister opaque tokens immediately BEFORE _core drops (Fable #10 fix),
+  // while already-retained native pointers stay alive via selfPin until release().
   sender.reset();
   receiver.reset();
+  assert(activeRegistryCount() == baseHandles);
+  assert(resolveToken(sTok) == nullptr);
+  assert(resolveToken(rTok) == nullptr);
 
   // Encrypt video on epoch 1, then ratchet sender key and encrypt audio on epoch 2
   const std::vector<uint8_t> videoOld = {0x00, 0x00, 0x00, 0x01, 0x41, 0x10, 0x20, 0x30};
@@ -422,7 +442,7 @@ void testResetStatsPreservesReplayProtection() {
   std::cout << "PASS: resetStats() zeroes counters while preserving replay protection\n";
 }
 
-void testRatchetCooldownExpiryResetsFailureCounter() {
+void testRatchetSlidingWindowBudgetCannotBeBypassedByValidFrames() {
   auto senderKeys = std::make_shared<HybridKeyProvider>(
       KeyProviderOptions("dos-salt", 8.0, true, SFrameCipherSuite::AES_256_GCM_SHA512_128));
   auto receiverKeys = std::make_shared<HybridKeyProvider>(
@@ -445,32 +465,43 @@ void testRatchetCooldownExpiryResetsFailureCounter() {
   const std::vector<uint8_t> audio = {0xF8, 0x01, 0x02, 0x03, 0x04};
   std::vector<uint8_t> out;
 
-  // Trigger DoS burst limit (4 consecutive failed ratchet searches -> enters 1000ms cooldown)
-  for (int i = 0; i < 4; ++i) {
+  // Fable #12 regression: interleave 8 valid legitimate frames with 8 forged frames!
+  // Previously, every ordinary successful decrypt reset consecutiveRatchetFailures to 0,
+  // completely bypassing the ratchet DoS guard. With the sliding 8-per-5000ms budget,
+  // ordinary decrypts NEVER clear the budget, so the 8 forged frames still exhaust it!
+  for (int i = 0; i < 8; ++i) {
+    auto legit = encryptV2(sb, /*AUDIO*/ 0, audio);
+    assert(decryptV2(rb, /*AUDIO*/ 0, legit, out));
+    assert(out == audio);
+
     auto garbage = encryptV2(ab, /*AUDIO*/ 0, audio);
     assert(!decryptV2(rb, /*AUDIO*/ 0, garbage, out));
   }
 
-  // Legitimate sender ratchets key; packet arriving DURING cooldown must be blocked by cooldown
+  // Ordinary current-epoch frames MUST continue decrypting normally even when ratchet budget is exhausted!
+  auto legitWhileThrottled = encryptV2(sb, /*AUDIO*/ 0, audio);
+  assert(decryptV2(rb, /*AUDIO*/ 0, legitWhileThrottled, out));
+  assert(out == audio);
+
+  // Legitimate sender ratchets key; packet arriving while sliding 5000ms budget is exhausted MUST be blocked
   senderKeys->ratchetSharedKey(0);
   auto legitRotated = encryptV2(sb, /*AUDIO*/ 0, audio);
   assert(!decryptV2(rb, /*AUDIO*/ 0, legitRotated, out));
   assert(receiver.getStats().keyRatchets == 0.0);
 
-  // Wait for 1000ms cooldown to expire
-  std::this_thread::sleep_for(std::chrono::milliseconds(1050));
+  // Wait for 5000ms sliding window to expire
+  std::this_thread::sleep_for(std::chrono::milliseconds(5050));
 
-  // Send 1 more garbage packet after cooldown expiry.
-  // Previously consecutiveRatchetFailures remained >= 4, so 1 bad packet re-triggered full cooldown!
-  auto singleGarbageAfterCooldown = encryptV2(ab, /*AUDIO*/ 0, audio);
-  assert(!decryptV2(rb, /*AUDIO*/ 0, singleGarbageAfterCooldown, out));
+  // Send 1 more garbage packet after window expiry (consumes only 1/8 of the fresh budget)
+  auto singleGarbageAfterWindow = encryptV2(ab, /*AUDIO*/ 0, audio);
+  assert(!decryptV2(rb, /*AUDIO*/ 0, singleGarbageAfterWindow, out));
 
-  // Legitimate rotated packet MUST now succeed immediately (proving failure counter reset to 0!)
+  // Legitimate rotated packet MUST now succeed immediately!
   assert(decryptV2(rb, /*AUDIO*/ 0, legitRotated, out));
   assert(out == audio);
   assert(receiver.getStats().keyRatchets == 1.0);
 
-  std::cout << "PASS: Ratchet cooldown expiry resets failure counter so legitimate rotation succeeds\n";
+  std::cout << "PASS: Sliding 8/5000ms ratchet budget resists alternating valid+forged bypass & recovers after window\n";
 }
 
 void testMultiStepRatchetRetainsIntermediateEpochsAnd64BitKeyIdAndExportSharedKey() {
@@ -716,6 +747,322 @@ void testConcurrentMultiThreadedStressTsan() {
   std::cout << "PASS: Multi-threaded concurrent stress test (async Promise + v2 bridge + toggle + ratchet, TSan clean)\n";
 }
 
+// Fable #10 regression: hammer concurrent native resolve+retain+encrypt+release across
+// multiple threads against rapid ~HybridFrameCryptor() destruction under ASan + TSan.
+void testConcurrentRetainReleaseVsDestroyTsan() {
+  auto keys = std::make_shared<HybridKeyProvider>(
+      KeyProviderOptions("retain-destroy-salt", 8.0, true, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+  keys->setSharedKey(makeKey(0xC3), 0);
+
+  const size_t baseHandles = activeRegistryCount();
+  std::atomic<int64_t> activeToken{0};
+  std::atomic<bool> done{false};
+  std::atomic<uint64_t> successfulRetains{0};
+
+  auto workerFn = [&]() {
+    const std::vector<uint8_t> opus = {0xF8, 0x01, 0x02, 0x03, 0x04, 0x05};
+    while (!done.load(std::memory_order_acquire)) {
+      const int64_t tok = activeToken.load(std::memory_order_acquire);
+      if (tok == 0) {
+        std::this_thread::yield();
+        continue;
+      }
+      const auto* b = resolveAndRetainToken(tok);
+      if (b != nullptr) {
+        auto wire = encryptV2(b, /*AUDIO*/ 0, opus);
+        assert(wire.size() > opus.size());
+        b->release(b->context);
+        successfulRetains.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+  };
+
+  std::thread w1(workerFn);
+  std::thread w2(workerFn);
+  std::thread w3(workerFn);
+
+  for (int iter = 0; iter < 200; ++iter) {
+    auto cryptor = std::make_unique<HybridFrameCryptor>("race-peer", keys);
+    const int64_t tok = cryptor->getNativeEncryptorHandle();
+    activeToken.store(tok, std::memory_order_release);
+    // Let workers race resolveAndRetainToken() right into ~HybridFrameCryptor()!
+    if ((iter & 3) == 0) {
+      std::this_thread::yield();
+    }
+    // Intentionally destroy BEFORE clearing activeToken so workers actively look up the
+    // token concurrently with ~HybridFrameCryptor() -> unregisterHandle()!
+    cryptor.reset();
+    activeToken.store(0, std::memory_order_release);
+  }
+
+  done.store(true, std::memory_order_release);
+  w1.join();
+  w2.join();
+  w3.join();
+
+  assert(activeRegistryCount() == baseHandles);
+  assert(successfulRetains.load() > 0);
+  std::cout << "PASS: Concurrent retain/release vs ~HybridFrameCryptor() destruction stress ("
+            << successfulRetains.load() << " retains, TSan/ASan clean)\n";
+}
+
+void testSsrcKeyedReplayWindowsAndCounterModes() {
+  // 1. SSRC-keyed replay isolation for simulcast streams sharing one receiver cryptor
+  {
+    auto senderKeys = std::make_shared<HybridKeyProvider>(
+        KeyProviderOptions("ssrc-salt", 8.0, false, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+    auto receiverKeys = std::make_shared<HybridKeyProvider>(
+        KeyProviderOptions("ssrc-salt", 8.0, false, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+    senderKeys->setKey("alice", makeKey(0x41), 0);
+    receiverKeys->setKey("alice", makeKey(0x41), 0);
+
+    // Two distinct senders sharing the same per-participant keyProvider ("alice", keyIndex=0):
+    // MUST draw unique compact monotonic counters (1, 2, 3...) with zero nonce collision!
+    HybridFrameCryptor senderLayerA("alice", senderKeys);
+    HybridFrameCryptor senderLayerB("alice", senderKeys);
+    HybridFrameCryptor receiver("alice", receiverKeys);
+
+    const auto* sbA = resolveToken(senderLayerA.getNativeEncryptorHandle());
+    const auto* sbB = resolveToken(senderLayerB.getNativeEncryptorHandle());
+    const auto* rb = resolveToken(receiver.getNativeDecryptorHandle());
+
+    const std::vector<uint8_t> vp8 = {0x90, 0x80, 0x01, 0x02, 0x03, 0x04};
+    auto firstB = encryptV2(sbB, /*VIDEO*/ 1, vp8);
+    // Verify per-participant counter starts compact (1-byte SFrame header for counter=1, kid=0)
+    crypto::SFrameHeader hdrFirst{};
+    assert(crypto::parseSFrameHeader(firstB, hdrFirst));
+    assert(hdrFirst.headerLength == 1);
+    assert(hdrFirst.frameCounter == 1);
+
+    // Encrypt 180 frames on simulcast layer A (SSRC 0x11111111) -> counters 2..181
+    std::vector<uint8_t> out;
+    for (int i = 0; i < 180; ++i) {
+      auto pktA = encryptV2(sbA, /*VIDEO*/ 1, vp8);
+      crypto::SFrameHeader hdrA{};
+      assert(crypto::parseSFrameHeader(pktA, hdrA));
+      assert(hdrA.frameCounter == static_cast<uint64_t>(i + 2));
+      assert(decryptV2(rb, /*VIDEO*/ 1, pktA, out, {}, /*ssrc=*/0x11111111u));
+      assert(out == vp8);
+    }
+
+    // Layer B's counter=1 (180 frames behind Layer A!) MUST STILL DECRYPT on SSRC 0x22222222
+    // because replay windows are keyed per (mediaType, ssrc)!
+    assert(decryptV2(rb, /*VIDEO*/ 1, firstB, out, {}, /*ssrc=*/0x22222222u));
+    assert(out == vp8);
+
+    // Replaying Layer B's exact packet on SSRC 0x22222222 MUST be rejected!
+    assert(!decryptV2(rb, /*VIDEO*/ 1, firstB, out, {}, /*ssrc=*/0x22222222u));
+
+    // Exercise > 16 SSRCs (verifying bounded per-mediaType SSRC map never breaks audio stream)
+    const std::vector<uint8_t> opus = {0xF8, 0xAA, 0xBB, 0xCC};
+    auto audioPkt = encryptV2(sbA, /*AUDIO*/ 0, opus);
+    assert(decryptV2(rb, /*AUDIO*/ 0, audioPkt, out, {}, /*ssrc=*/0xAAAA0001u));
+    assert(out == opus);
+    for (uint32_t s = 0; s < 24; ++s) {
+      auto pkt = encryptV2(sbA, /*VIDEO*/ 1, vp8);
+      assert(decryptV2(rb, /*VIDEO*/ 1, pkt, out, {}, /*ssrc=*/0x30000000u + s));
+    }
+    // Audio SSRC replay state must still reject replay of audioPkt (video SSRC churn did not evict audio!)
+    assert(!decryptV2(rb, /*AUDIO*/ 0, audioPkt, out, {}, /*ssrc=*/0xAAAA0001u));
+  }
+
+  // 2. Shared-key mode: distinct 24-bit prefixes (bits 29..52) across cryptors
+  {
+    auto sharedKp = std::make_shared<HybridKeyProvider>(
+        KeyProviderOptions("shared-prefix-salt", 8.0, true, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+    sharedKp->setSharedKey(makeKey(0x7A), 0);
+
+    HybridFrameCryptor sender1("peer-1", sharedKp);
+    HybridFrameCryptor sender2("peer-2", sharedKp);
+    const std::vector<uint8_t> msg = {'h', 'i'};
+
+    auto ct1 = sender1.encryptFrame(ArrayBuffer::copy(msg), 1.0);
+    auto ct2 = sender2.encryptFrame(ArrayBuffer::copy(msg), 1.0);
+
+    crypto::SFrameHeader h1{}, h2{};
+    assert(crypto::parseSFrameHeader(std::span<const uint8_t>(ct1.data(), ct1.size()), h1));
+    assert(crypto::parseSFrameHeader(std::span<const uint8_t>(ct2.data(), ct2.size()), h2));
+    const uint64_t prefix1 = h1.frameCounter >> 29;
+    const uint64_t prefix2 = h2.frameCounter >> 29;
+    assert(prefix1 >= 1 && prefix1 <= 0xFFFFFFULL);
+    assert(prefix2 >= 1 && prefix2 <= 0xFFFFFFULL);
+    assert(prefix1 != prefix2);
+    assert(h1.frameCounter <= ((1ULL << 53) - 1ULL));
+    assert(h2.frameCounter <= ((1ULL << 53) - 1ULL));
+  }
+
+  std::cout << "PASS: SSRC-keyed replay windows (simulcast + bounded eviction) & per-participant/shared counter modes\n";
+}
+
+void testEncodedFrameTransformerBridgeCodecs() {
+  auto senderKeys = std::make_shared<HybridKeyProvider>(
+      KeyProviderOptions("m159-salt", 8.0, false, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+  auto receiverKeys = std::make_shared<HybridKeyProvider>(
+      KeyProviderOptions("m159-salt", 8.0, false, SFrameCipherSuite::AES_256_GCM_SHA512_128));
+  senderKeys->setKey("alice", makeKey(0xD5), 0);
+  receiverKeys->setKey("alice", makeKey(0xD5), 0);
+
+  auto sender = std::make_unique<HybridFrameCryptor>("alice", senderKeys);
+  auto receiver = std::make_unique<HybridFrameCryptor>("alice", receiverKeys);
+
+  const NitroEncodedFrameTransformerBridge* encTx = sender->getEncryptorTransformerBridge();
+  const NitroEncodedFrameTransformerBridge* decTx = receiver->getDecryptorTransformerBridge();
+  assert(encTx != nullptr && decTx != nullptr);
+  assert(encTx->magic == NITRO_ENCODED_FRAME_TRANSFORMER_BRIDGE_MAGIC);
+  assert(encTx->magic == 0x4E575431u);
+  assert(encTx->struct_size == sizeof(NitroEncodedFrameTransformerBridge));
+  assert(encTx->version == NITRO_ENCODED_FRAME_TRANSFORMER_BRIDGE_VERSION);
+  assert(decTx->magic == 0x4E575431u);
+  assert(decTx->struct_size == sizeof(NitroEncodedFrameTransformerBridge));
+  assert(decTx->version == 1u);
+
+  auto runTransform = [](const NitroEncodedFrameTransformerBridge* tx,
+                         const NitroEncodedFrameMetadata& meta,
+                         const std::vector<uint8_t>& input,
+                         std::vector<uint8_t>& output) -> int {
+    const size_t cap = tx->max_output_byte_size(tx->context, input.size());
+    output.assign(cap, 0);
+    size_t written = 0;
+    const int rc = tx->transform(
+        tx->context, &meta, input.data(), input.size(), output.data(), output.size(), &written);
+    if (rc == NITRO_ENCODED_TRANSFORM_MODIFIED) {
+      output.resize(written);
+    } else {
+      output.clear();
+    }
+    return rc;
+  };
+
+  // 1. H.264 keyframe (exact codec + is_keyframe=1): preserves SPS/PPS, hides SEI, uses 0x65 wrapper NAL
+  {
+    const std::vector<uint8_t> spsBody = {0x67, 0x42, 0x00, 0x1E, 0x9A, 0x74};
+    const std::vector<uint8_t> ppsBody = {0x68, 0xCE, 0x3C, 0x80};
+    std::vector<uint8_t> h264Key = {
+        0x00, 0x00, 0x00, 0x01, 0x06, 0x05, 0xDE, 0xAD, 0xBE, 0xEF, // SEI (must NOT leak)
+        0x00, 0x00, 0x01};
+    h264Key.insert(h264Key.end(), spsBody.begin(), spsBody.end());
+    h264Key.insert(h264Key.end(), {0x00, 0x00, 0x01});
+    h264Key.insert(h264Key.end(), ppsBody.begin(), ppsBody.end());
+    h264Key.insert(h264Key.end(), {0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x11, 0x22});
+
+    NitroEncodedFrameMetadata meta{};
+    meta.media_type = NITRO_ENCODED_MEDIA_VIDEO;
+    meta.video_codec = NITRO_VIDEO_CODEC_H264;
+    meta.is_keyframe = 1;
+    meta.ssrc = 0x1001u;
+
+    std::vector<uint8_t> wire, plain;
+    assert(runTransform(encTx, meta, h264Key, wire) == NITRO_ENCODED_TRANSFORM_MODIFIED);
+    assert(containsSubsequence(wire, spsBody));
+    assert(containsSubsequence(wire, ppsBody));
+    assert(!containsSubsequence(wire, {0xDE, 0xAD, 0xBE, 0xEF}));
+    assert(containsSubsequence(wire, {0x00, 0x00, 0x00, 0x01, 0x65, 0xEE}));
+
+    assert(runTransform(decTx, meta, wire, plain) == NITRO_ENCODED_TRANSFORM_MODIFIED);
+    assert(plain == h264Key);
+
+    // Replay MUST return NITRO_ENCODED_TRANSFORM_DROP
+    assert(runTransform(decTx, meta, wire, plain) == NITRO_ENCODED_TRANSFORM_DROP);
+
+    // Plaintext unencrypted H.264 while enabled MUST return NITRO_ENCODED_TRANSFORM_DROP
+    assert(runTransform(decTx, meta, h264Key, plain) == NITRO_ENCODED_TRANSFORM_DROP);
+  }
+
+  // 2. H.264 delta P-frame (is_keyframe=0): uses exact 0x41 wrapper NAL
+  {
+    const std::vector<uint8_t> h264Delta = {0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x33, 0x44, 0x55};
+    NitroEncodedFrameMetadata meta{};
+    meta.media_type = NITRO_ENCODED_MEDIA_VIDEO;
+    meta.video_codec = NITRO_VIDEO_CODEC_H264;
+    meta.is_keyframe = 0;
+    meta.ssrc = 0x1001u;
+
+    std::vector<uint8_t> wire, plain;
+    assert(runTransform(encTx, meta, h264Delta, wire) == NITRO_ENCODED_TRANSFORM_MODIFIED);
+    assert(wire.size() >= 6 && wire[4] == 0x41 && wire[5] == 0xEE);
+    assert(runTransform(decTx, meta, wire, plain) == NITRO_ENCODED_TRANSFORM_MODIFIED);
+    assert(plain == h264Delta);
+  }
+
+  // 3. VP8, VP9, AV1, H265: pure SFrame 1.0 payload framing (NO H.264 Annex-B wrapping even if
+  //    payload starts with bytes resembling an Annex-B start code!)
+  struct CodecCase {
+    NitroEncodedVideoCodec codec;
+    uint32_t ssrc;
+    std::vector<uint8_t> payload;
+  };
+  const CodecCase videoCases[] = {
+      {NITRO_VIDEO_CODEC_VP8, 0x2001u, {0x90, 0x80, 0x01, 0xAA, 0xBB, 0xCC, 0xDD}},
+      {NITRO_VIDEO_CODEC_VP9, 0x2002u, {0x82, 0x49, 0x83, 0x42, 0x00, 0x77, 0x88}},
+      // Intentionally starts with 00 00 00 01 65 to prove exact codec metadata skips H.264 sniffing!
+      {NITRO_VIDEO_CODEC_AV1, 0x2003u, {0x00, 0x00, 0x00, 0x01, 0x65, 0x12, 0x00, 0x0A, 0x0B}},
+      {NITRO_VIDEO_CODEC_H265, 0x2004u, {0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x0C, 0x01, 0xFF}},
+  };
+  for (const auto& vc : videoCases) {
+    NitroEncodedFrameMetadata meta{};
+    meta.media_type = NITRO_ENCODED_MEDIA_VIDEO;
+    meta.video_codec = vc.codec;
+    meta.is_keyframe = 1;
+    meta.ssrc = vc.ssrc;
+
+    std::vector<uint8_t> wire, plain;
+    assert(runTransform(encTx, meta, vc.payload, wire) == NITRO_ENCODED_TRANSFORM_MODIFIED);
+    // Must be pure RFC 9605 SFrame packet (starts with valid SFrame header, NOT Annex-B 00 00 00 01)
+    assert(!(wire.size() >= 4 && wire[0] == 0 && wire[1] == 0 && wire[2] == 0 && wire[3] == 1));
+    crypto::SFrameHeader hdr{};
+    assert(crypto::parseSFrameHeader(wire, hdr));
+    assert(runTransform(decTx, meta, wire, plain) == NITRO_ENCODED_TRANSFORM_MODIFIED);
+    assert(plain == vc.payload);
+  }
+
+  // 4. OPUS audio: pure SFrame 1.0 payload framing + cross-media isolation
+  {
+    const std::vector<uint8_t> opus = {0xF8, 0xFF, 0xFE, 0x12, 0x34, 0x56, 0x78};
+    NitroEncodedFrameMetadata audioMeta{};
+    audioMeta.media_type = NITRO_ENCODED_MEDIA_AUDIO;
+    audioMeta.video_codec = NITRO_VIDEO_CODEC_OPUS;
+    audioMeta.is_keyframe = 1;
+    audioMeta.ssrc = 0x3001u;
+
+    std::vector<uint8_t> wire, plain;
+    assert(runTransform(encTx, audioMeta, opus, wire) == NITRO_ENCODED_TRANSFORM_MODIFIED);
+
+    // Cross-media attack (audio packet fed as video VP8) MUST DROP!
+    NitroEncodedFrameMetadata wrongMedia = audioMeta;
+    wrongMedia.media_type = NITRO_ENCODED_MEDIA_VIDEO;
+    wrongMedia.video_codec = NITRO_VIDEO_CODEC_VP8;
+    assert(runTransform(decTx, wrongMedia, wire, plain) == NITRO_ENCODED_TRANSFORM_DROP);
+
+    // Correct OPUS audio decrypts cleanly
+    assert(runTransform(decTx, audioMeta, wire, plain) == NITRO_ENCODED_TRANSFORM_MODIFIED);
+    assert(plain == opus);
+  }
+
+  // 5. Disabled passthrough (zero-copy NITRO_ENCODED_TRANSFORM_PASSTHROUGH) + native retain/release survival
+  encTx->retain(encTx->context);
+  decTx->retain(decTx->context);
+  sender->setEnabled(false);
+  receiver->setEnabled(false);
+  sender.reset();
+  receiver.reset();
+
+  {
+    NitroEncodedFrameMetadata opusMeta{};
+    opusMeta.media_type = NITRO_ENCODED_MEDIA_AUDIO;
+    opusMeta.video_codec = NITRO_VIDEO_CODEC_OPUS;
+    opusMeta.ssrc = 0x3001u;
+    const std::vector<uint8_t> raw = {0xF8, 0x01, 0x02};
+    std::vector<uint8_t> out;
+    assert(runTransform(encTx, opusMeta, raw, out) == NITRO_ENCODED_TRANSFORM_PASSTHROUGH);
+    assert(runTransform(decTx, opusMeta, raw, out) == NITRO_ENCODED_TRANSFORM_PASSTHROUGH);
+  }
+
+  encTx->release(encTx->context);
+  decTx->release(decTx->context);
+
+  std::cout << "PASS: M159 NitroEncodedFrameTransformerBridge (H264, VP8, VP9, AV1, H265, OPUS + passthrough + retain/release)\n";
+}
+
 } // namespace
 
 int main() {
@@ -725,9 +1072,12 @@ int main() {
   testHevcAndNonAnnexBPassWithoutH264Wrapping();
   testSenderDisabledPassThroughNeverDecrypts();
   testResetStatsPreservesReplayProtection();
-  testRatchetCooldownExpiryResetsFailureCounter();
+  testRatchetSlidingWindowBudgetCannotBeBypassedByValidFrames();
   testMultiStepRatchetRetainsIntermediateEpochsAnd64BitKeyIdAndExportSharedKey();
   testConcurrentMultiThreadedStressTsan();
+  testConcurrentRetainReleaseVsDestroyTsan();
+  testSsrcKeyedReplayWindowsAndCounterModes();
+  testEncodedFrameTransformerBridgeCodecs();
   std::cout << "ALL HYBRID FRAME CRYPTOR INTEGRATION TESTS PASSED!\n";
   return 0;
 }

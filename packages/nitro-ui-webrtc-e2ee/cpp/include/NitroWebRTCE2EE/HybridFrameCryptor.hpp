@@ -3,6 +3,7 @@
 #include <NitroWebRTCE2EE/HybridFrameCryptorSpec.hpp>
 #include <NitroWebRTCE2EE/HybridKeyProvider.hpp>
 #include <NitroWebRTCE2EE/NitroFrameCryptorBridge.h>
+#include <NitroWebRTCSPI/NitroWebRTCSPI.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -18,7 +19,7 @@ public:
   HybridFrameCryptor(
       const std::string& participantId,
       const std::shared_ptr<HybridKeyProviderSpec>& keyProvider);
-  ~HybridFrameCryptor() override = default;
+  ~HybridFrameCryptor() override;
 
   std::string getParticipantId() override;
   bool getEnabled() override;
@@ -54,7 +55,22 @@ public:
       size_t outCapacity,
       size_t* outWritten,
       const uint8_t* aad = nullptr,
-      size_t aadSize = 0);
+      size_t aadSize = 0,
+      uint32_t ssrc = 0);
+
+  /**
+   * Returns the ABI-stable v1 `NitroEncodedFrameTransformerBridge` (magic `0x4E575431`)
+   * for Chromium M159+ `webrtc::FrameTransformerInterface` outbound encryption.
+   * Callers retaining this pointer across threads must call `bridge->retain(bridge->context)`
+   * and match it with `bridge->release(bridge->context)`.
+   */
+  const NitroEncodedFrameTransformerBridge* getEncryptorTransformerBridge() const noexcept;
+
+  /**
+   * Returns the ABI-stable v1 `NitroEncodedFrameTransformerBridge` (magic `0x4E575431`)
+   * for Chromium M159+ `webrtc::FrameTransformerInterface` inbound decryption.
+   */
+  const NitroEncodedFrameTransformerBridge* getDecryptorTransformerBridge() const noexcept;
 
 private:
   std::shared_ptr<CryptorCore> _core;

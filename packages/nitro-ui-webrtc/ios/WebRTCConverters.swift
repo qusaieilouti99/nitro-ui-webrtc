@@ -3,8 +3,11 @@ internal import NitroModules
 internal import WebRTC
 
 enum WebRTCConverters {
-  static func toNativeConfiguration(_ config: RTCConfiguration) -> WebRTC.RTCConfiguration {
-    let native = WebRTC.RTCConfiguration()
+  static func toNativeConfiguration(
+    _ config: RTCConfiguration,
+    base: WebRTC.RTCConfiguration? = nil
+  ) -> WebRTC.RTCConfiguration {
+    let native = base ?? WebRTC.RTCConfiguration()
     // Enforce modern Unified Plan semantics.
     native.sdpSemantics = .unifiedPlan
 
@@ -422,14 +425,14 @@ enum WebRTCConverters {
 
   static func registerCanonicalVideoTrack(_ track: HybridVideoTrack) {
     wrapperCacheLock.lock()
+    defer { wrapperCacheLock.unlock() }
     wrapperCache.setObject(track, forKey: track.nativeVideoTrack)
-    wrapperCacheLock.unlock()
   }
 
   static func registerCanonicalAudioTrack(_ track: HybridAudioTrack) {
     wrapperCacheLock.lock()
+    defer { wrapperCacheLock.unlock() }
     wrapperCache.setObject(track, forKey: track.nativeAudioTrack)
-    wrapperCacheLock.unlock()
   }
 
   static func cachedVideoTrack(for nativeTrack: RTCVideoTrack) -> HybridVideoTrack? {
@@ -449,20 +452,19 @@ enum WebRTCConverters {
     create: () throws -> HybridVideoTrack
   ) throws -> HybridVideoTrack {
     wrapperCacheLock.lock()
+    defer { wrapperCacheLock.unlock() }
     if let existing = wrapperCache.object(forKey: nativeTrack) as? HybridVideoTrack {
-      wrapperCacheLock.unlock()
       return existing
     }
     let created = try create()
     wrapperCache.setObject(created, forKey: nativeTrack)
-    wrapperCacheLock.unlock()
     return created
   }
 
   static func wrapTrack(_ nativeTrack: RTCMediaStreamTrack) throws -> any HybridMediaStreamTrackSpec {
     wrapperCacheLock.lock()
+    defer { wrapperCacheLock.unlock() }
     if let existing = wrapperCache.object(forKey: nativeTrack) as? any HybridMediaStreamTrackSpec {
-      wrapperCacheLock.unlock()
       return existing
     }
     let wrapped: any HybridMediaStreamTrackSpec
@@ -471,26 +473,44 @@ enum WebRTCConverters {
     } else if let audioTrack = nativeTrack as? RTCAudioTrack {
       wrapped = try HybridAudioTrack(nativeTrack: audioTrack)
     } else {
-      wrapperCacheLock.unlock()
       throw RuntimeError("Unsupported RTCMediaStreamTrack subclass: \(nativeTrack.kind)")
     }
     wrapperCache.setObject(wrapped as AnyObject, forKey: nativeTrack)
-    wrapperCacheLock.unlock()
     return wrapped
   }
 
   static func wrapSender(
     _ nativeSender: RTCRtpSender,
-    peerConnection: RTCPeerConnection?
+    peerConnection: RTCPeerConnection?,
+    ownerPeerConnection: HybridPeerConnection? = nil,
+    initialTrack: (any HybridMediaStreamTrackSpec)? = nil
   ) throws -> HybridRtpSender {
     wrapperCacheLock.lock()
+    defer { wrapperCacheLock.unlock() }
+    let resolvedTrack: (any HybridMediaStreamTrackSpec)?
+    if let initialTrack {
+      resolvedTrack = initialTrack
+    } else if let nativeTrack = nativeSender.track {
+      resolvedTrack = wrapperCache.object(forKey: nativeTrack) as? any HybridMediaStreamTrackSpec
+    } else {
+      resolvedTrack = nil
+    }
     if let existing = wrapperCache.object(forKey: nativeSender) as? HybridRtpSender {
-      wrapperCacheLock.unlock()
+      if let ownerPeerConnection {
+        existing.attachOwnerPeerConnection(ownerPeerConnection)
+      }
+      if let initialTrack {
+        existing.setRetainedTrack(initialTrack)
+      }
       return existing
     }
-    let wrapped = try HybridRtpSender(nativeSender: nativeSender, peerConnection: peerConnection)
+    let wrapped = try HybridRtpSender(
+      nativeSender: nativeSender,
+      peerConnection: peerConnection,
+      ownerPeerConnection: ownerPeerConnection,
+      initialTrack: resolvedTrack
+    )
     wrapperCache.setObject(wrapped, forKey: nativeSender)
-    wrapperCacheLock.unlock()
     return wrapped
   }
 
@@ -499,31 +519,34 @@ enum WebRTCConverters {
     peerConnection: RTCPeerConnection?
   ) throws -> HybridRtpReceiver {
     wrapperCacheLock.lock()
+    defer { wrapperCacheLock.unlock() }
     if let existing = wrapperCache.object(forKey: nativeReceiver) as? HybridRtpReceiver {
-      wrapperCacheLock.unlock()
       return existing
     }
     let wrapped = try HybridRtpReceiver(nativeReceiver: nativeReceiver, peerConnection: peerConnection)
     wrapperCache.setObject(wrapped, forKey: nativeReceiver)
-    wrapperCacheLock.unlock()
     return wrapped
   }
 
   static func wrapTransceiver(
     _ nativeTransceiver: RTCRtpTransceiver,
-    peerConnection: RTCPeerConnection?
+    peerConnection: RTCPeerConnection?,
+    ownerPeerConnection: HybridPeerConnection? = nil
   ) throws -> HybridRtpTransceiver {
     wrapperCacheLock.lock()
+    defer { wrapperCacheLock.unlock() }
     if let existing = wrapperCache.object(forKey: nativeTransceiver) as? HybridRtpTransceiver {
-      wrapperCacheLock.unlock()
+      if let ownerPeerConnection {
+        existing.attachOwnerPeerConnection(ownerPeerConnection)
+      }
       return existing
     }
     let wrapped = try HybridRtpTransceiver(
       nativeTransceiver: nativeTransceiver,
-      peerConnection: peerConnection
+      peerConnection: peerConnection,
+      ownerPeerConnection: ownerPeerConnection
     )
     wrapperCache.setObject(wrapped, forKey: nativeTransceiver)
-    wrapperCacheLock.unlock()
     return wrapped
   }
 }

@@ -1,32 +1,59 @@
 package com.margelo.nitro.webrtc
 
 import com.margelo.nitro.core.Promise
-import org.webrtc.PeerConnection as NativePeerConnection
 import org.webrtc.RtpSender as NativeRtpSender
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 
 class HybridRtpSender(
   nativeSender: NativeRtpSender,
-  peerConnection: NativePeerConnection?,
+  ownerPc: HybridPeerConnection?,
+  initialTrack: HybridMediaStreamTrackSpec? = null,
 ) : HybridRtpSenderSpec() {
+  internal val ownerPcId: Long = ownerPc?.instanceId ?: 0L
+
   @Volatile
   internal var nativeSender: NativeRtpSender = nativeSender
     private set
 
   @Volatile
-  private var peerConnectionRef: WeakReference<NativePeerConnection>? =
-    peerConnection?.let { WeakReference(it) }
+  private var ownerPcRef: WeakReference<HybridPeerConnection>? =
+    ownerPc?.let { WeakReference(it) }
+
+  private val pcNativeLock: Any = ownerPc?.pcNativeLock ?: Any()
+
+  /// Strongly retains the canonical `HybridMediaStreamTrackSpec` wrapper while attached
+  /// so a local camera capturer stays alive even if JS drops its own track reference.
+  @Volatile
+  private var retainedTrack: HybridMediaStreamTrackSpec? = initialTrack
 
   private val cachedId: String = nativeSender.id()
 
   internal fun updateNativeSender(
     freshSender: NativeRtpSender,
-    peerConnection: NativePeerConnection?,
+    ownerPc: HybridPeerConnection?,
   ) {
     nativeSender = freshSender
-    if (peerConnection != null) {
-      peerConnectionRef = WeakReference(peerConnection)
+    if (ownerPc != null) {
+      ownerPcRef = WeakReference(ownerPc)
+    }
+  }
+
+  internal fun setRetainedTrack(track: HybridMediaStreamTrackSpec?) {
+    retainedTrack = track
+  }
+
+  private inline fun <T> withLiveSender(block: (NativeRtpSender, HybridPeerConnection?) -> T): T {
+    return synchronized(pcNativeLock) {
+      val owner = ownerPcRef?.get()
+      if (owner != null && owner.isDisposed()) {
+        throw IllegalStateException("PeerConnection is closed.")
+      }
+      val current = nativeSender
+      if (!WebRTCConverters.isSenderAlive(current)) {
+        throw IllegalStateException("RtpSender has been disposed.")
+      }
+      block(current, owner)
     }
   }
 
@@ -34,7 +61,15 @@ class HybridRtpSender(
     get() = cachedId
 
   override val track: HybridMediaStreamTrackSpec?
-    get() = nativeSender.track()?.let { WebRTCConverters.wrapTrack(it) }
+    get() = synchronized(pcNativeLock) {
+      val owner = ownerPcRef?.get()
+      if (owner != null && owner.isDisposed()) return@synchronized null
+      val current = nativeSender
+      if (!WebRTCConverters.isSenderAlive(current)) return@synchronized null
+      val nativeTrack = try { current.track() } catch (_: Throwable) { null } ?: return@synchronized null
+      if (!WebRTCConverters.isTrackAlive(nativeTrack)) return@synchronized null
+      WebRTCConverters.wrapTrack(nativeTrack)
+    }
 
   override val supportsNativeFrameEncryption: Boolean
     get() = bridgeMethod != null
@@ -47,35 +82,53 @@ class HybridRtpSender(
         is HybridAudioTrack -> track.nativeAudioTrack
         else -> throw IllegalArgumentException("Unsupported track passed to replaceTrack().")
       }
-      if (!nativeSender.setTrack(nativeTrack, false)) {
-        throw RuntimeException("replaceTrack() failed on native RtpSender.")
+      val owner = withLiveSender { currentSender, pc ->
+        if (!currentSender.setTrack(nativeTrack, false)) {
+          throw RuntimeException("replaceTrack() failed on native RtpSender.")
+        }
+        pc
+      }
+      retainedTrack = track
+      if (track != null) {
+        owner?.retainSender(this)
+      } else {
+        owner?.releaseRetainedSender(cachedId)
       }
     }
   }
 
   override fun getParameters(): RtpSendParameters {
-    return WebRTCConverters.toSendParameters(nativeSender.parameters)
+    return withLiveSender { currentSender, _ ->
+      WebRTCConverters.toSendParameters(currentSender.parameters)
+    }
   }
 
   override fun setParameters(parameters: RtpSendParameters): Promise<Unit> {
     return Promise.parallel(WebRTCEngine.signalingExecutor) {
-      val native = nativeSender.parameters
-      WebRTCConverters.applySendParameters(parameters, native)
-      if (!nativeSender.setParameters(native)) {
-        throw RuntimeException("setParameters() rejected by Chromium RtpSender.")
+      withLiveSender { currentSender, _ ->
+        val native = currentSender.parameters
+        WebRTCConverters.applySendParameters(parameters, native)
+        if (!currentSender.setParameters(native)) {
+          throw RuntimeException("setParameters() rejected by Chromium RtpSender.")
+        }
       }
     }
   }
 
   override fun getStats(): Promise<RTCStatsReport> {
-    val pc = peerConnectionRef?.get()
-      ?: return Promise.rejected(IllegalStateException("PeerConnection is no longer active."))
+    val owner = ownerPcRef?.get()
+    if (owner == null || owner.isDisposed()) {
+      return Promise.rejected(IllegalStateException("PeerConnection is no longer active."))
+    }
     val promise = Promise<RTCStatsReport>()
     WebRTCEngine.signalingExecutor.execute {
       try {
-        val currentSender = nativeSender
-        pc.getStats(currentSender) { report ->
-          promise.resolve(WebRTCConverters.toStatsReport(report))
+        withLiveSender { currentSender, pc ->
+          val nativePc = pc?.nativePeerConnection
+            ?: throw IllegalStateException("PeerConnection is no longer active.")
+          nativePc.getStats(currentSender) { report ->
+            promise.resolve(WebRTCConverters.toStatsReport(report))
+          }
         }
       } catch (error: Throwable) {
         promise.reject(error)
@@ -86,12 +139,13 @@ class HybridRtpSender(
 
   override fun setNativeFrameEncryptor(nativePointer: Long) {
     val method = bridgeMethod
-    val currentSender = nativeSender
     if (nativePointer == 0L) {
-      if (method != null) {
-        method.invoke(currentSender, 0L)
-      } else {
-        currentSender.setFrameEncryptor(null)
+      withLiveSender { currentSender, _ ->
+        if (method != null) {
+          method.invoke(currentSender, 0L)
+        } else {
+          currentSender.setFrameEncryptor(null)
+        }
       }
       return
     }
@@ -101,7 +155,9 @@ class HybridRtpSender(
       )
     }
     val attached = WebRTCEngine.withRetainedCryptorBridge(nativePointer) { verifiedPtr ->
-      method.invoke(currentSender, verifiedPtr)
+      withLiveSender { currentSender, _ ->
+        method.invoke(currentSender, verifiedPtr)
+      }
       true
     }
     if (attached != true) {

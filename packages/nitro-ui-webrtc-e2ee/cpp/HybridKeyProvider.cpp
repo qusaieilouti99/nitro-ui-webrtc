@@ -1,8 +1,18 @@
 #include <NitroWebRTCE2EE/HybridKeyProvider.hpp>
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
+#include <cstring>
+#include <random>
 #include <stdexcept>
+
+#if defined(__APPLE__) || defined(__ANDROID__)
+#include <stdlib.h>
+#elif defined(__linux__)
+#include <sys/random.h>
+#endif
 
 namespace margelo::nitro::webrtce2ee {
 
@@ -45,6 +55,69 @@ size_t validateRatchetWindowSize(const std::optional<double>& window) {
   return static_cast<size_t>(std::floor(v));
 }
 
+void fillCsprngBytes(uint8_t* out, size_t len) noexcept {
+  bool ok = false;
+#if defined(__APPLE__) || defined(__ANDROID__)
+  ::arc4random_buf(out, len);
+  ok = true;
+#elif defined(__linux__)
+  size_t filled = 0;
+  ok = true;
+  while (filled < len) {
+    const ssize_t n = ::getrandom(out + filled, len - filled, 0);
+    if (n <= 0) {
+      ok = false;
+      break;
+    }
+    filled += static_cast<size_t>(n);
+  }
+#endif
+  if (!ok) {
+    try {
+      std::random_device rd;
+      for (size_t i = 0; i < len; i += sizeof(uint32_t)) {
+        const uint32_t v = rd();
+        const size_t chunk = std::min(sizeof(uint32_t), len - i);
+        std::memcpy(out + i, &v, chunk);
+      }
+    } catch (...) {
+      const uint64_t seed =
+          static_cast<uint64_t>(
+              std::chrono::steady_clock::now().time_since_epoch().count()) ^
+          reinterpret_cast<uintptr_t>(out);
+      for (size_t i = 0; i < len; ++i) {
+        out[i] = static_cast<uint8_t>((seed >> ((i % 8) * 8)) ^ (i * 0x9Du));
+      }
+    }
+  }
+}
+
+uint32_t derivePrefix24(const std::string& participantId, uint32_t attempt) {
+  std::array<uint8_t, 16> randBytes{};
+  fillCsprngBytes(randBytes.data(), randBytes.size());
+
+  std::vector<uint8_t> seed;
+  seed.reserve(participantId.size() + randBytes.size() + sizeof(attempt));
+  seed.insert(
+      seed.end(),
+      reinterpret_cast<const uint8_t*>(participantId.data()),
+      reinterpret_cast<const uint8_t*>(participantId.data()) + participantId.size());
+  seed.insert(seed.end(), randBytes.begin(), randBytes.end());
+  for (int i = 0; i < 4; ++i) {
+    seed.push_back(static_cast<uint8_t>((attempt >> (i * 8)) & 0xFF));
+  }
+
+  const auto digest = crypto::sha256(seed);
+  uint32_t prefix = (static_cast<uint32_t>(digest[0]) << 16) |
+                    (static_cast<uint32_t>(digest[1]) << 8) |
+                    static_cast<uint32_t>(digest[2]);
+  prefix &= 0xFFFFFFu;
+  if (prefix == 0) {
+    prefix = 1;
+  }
+  return prefix;
+}
+
 } // namespace
 
 HybridKeyProvider::HybridKeyProvider(const KeyProviderOptions& options)
@@ -75,6 +148,9 @@ void HybridKeyProvider::setKey(
   const auto keyOwner = resolveParticipantKey(participantId);
   std::lock_guard<std::mutex> lock(_mutex);
   auto& slot = _rings[keyOwner][idx];
+  if (!slot.counter) {
+    slot.counter = std::make_shared<std::atomic<uint64_t>>(0);
+  }
   const uint64_t nextGen = slot.current ? (slot.current->generation + 1) : 1;
   auto derived = std::make_shared<crypto::DerivedKeyMaterial>(
       crypto::deriveSFrameMaterial(std::span<const uint8_t>(ptr, size), idx, _cipherSuite, nextGen));
@@ -153,6 +229,32 @@ std::shared_ptr<const crypto::DerivedKeyMaterial> HybridKeyProvider::getDerivedK
   auto keyIt = ringIt->second.find(keyIndex);
   if (keyIt == ringIt->second.end()) return nullptr;
   return keyIt->second.current;
+}
+
+HybridKeyProvider::DerivedKeyWithCounter HybridKeyProvider::getDerivedKeyWithCounter(
+    const std::string& participantId,
+    uint64_t keyIndex) const {
+  std::lock_guard<std::mutex> lock(_mutex);
+  auto ringIt = _rings.find(resolveParticipantKey(participantId));
+  if (ringIt == _rings.end()) return {};
+  auto keyIt = ringIt->second.find(keyIndex);
+  if (keyIt == ringIt->second.end() || !keyIt->second.current) return {};
+  return DerivedKeyWithCounter{keyIt->second.current, keyIt->second.counter};
+}
+
+uint32_t HybridKeyProvider::allocateSharedSessionPrefix24(const std::string& participantId) {
+  constexpr size_t kMaxTrackedLocalPrefixes = 4096;
+  std::lock_guard<std::mutex> lock(_mutex);
+  if (_usedSharedPrefixes.size() >= kMaxTrackedLocalPrefixes) {
+    _usedSharedPrefixes.clear();
+  }
+  for (uint32_t attempt = 0; attempt < 16; ++attempt) {
+    const uint32_t prefix = derivePrefix24(participantId, attempt);
+    if (_usedSharedPrefixes.insert(prefix).second) {
+      return prefix;
+    }
+  }
+  return derivePrefix24(participantId, 0xFFFFu);
 }
 
 HybridKeyProvider::KeyEpochSnapshot HybridKeyProvider::getKeyEpochSnapshot(

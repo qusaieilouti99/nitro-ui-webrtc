@@ -5,6 +5,8 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.os.Handler
 import android.os.Looper
+import com.margelo.nitro.webrtc.spi.NitroWebRTCSPI
+import org.webrtc.EglBase
 import org.webrtc.GlShader
 import org.webrtc.GlTextureFrameBuffer
 import org.webrtc.GlUtil
@@ -44,8 +46,8 @@ internal class GlVideoFilterRenderer(
   private val releaseRequested = AtomicBoolean(false)
   private val glResourcesReleased = AtomicBoolean(false)
 
-  private var oesShader: CompiledShader? = null
-  private var rgbShader: CompiledShader? = null
+  @Volatile private var oesShader: CompiledShader? = null
+  @Volatile private var rgbShader: CompiledShader? = null
 
   private val identityMatrix = Matrix()
 
@@ -102,6 +104,7 @@ internal class GlVideoFilterRenderer(
       return null
     }
 
+    var inputRetained = false
     try {
       val fbo = slot.fbo
       fbo.setSize(width, height)
@@ -136,6 +139,12 @@ internal class GlVideoFilterRenderer(
       // cross-context visibility on Adreno/Mali tiled mobile GPUs.
       GLES20.glFinish()
 
+      // Retain the input TextureBufferImpl for the lifetime of outBuffer so the owning
+      // SurfaceTextureHelper (its GL handler thread and YuvConverter) stays alive until all
+      // downstream toI420() calls and any deferred GL FBO/shader cleanup have finished.
+      texBuffer.retain()
+      inputRetained = true
+
       val releasedOnce = AtomicBoolean(false)
       val outBuffer = TextureBufferImpl(
         width,
@@ -150,7 +159,9 @@ internal class GlVideoFilterRenderer(
           slot.inUse.set(false)
           val remaining = inFlightCount.decrementAndGet()
           if (remaining == 0 && releaseRequested.get()) {
-            scheduleGlRelease()
+            scheduleGlRelease(afterCleanup = { texBuffer.release() })
+          } else {
+            texBuffer.release()
           }
         }
       )
@@ -158,8 +169,15 @@ internal class GlVideoFilterRenderer(
     } catch (err: Throwable) {
       slot.inUse.set(false)
       val remaining = inFlightCount.decrementAndGet()
+      val releaseInput: (() -> Unit)? = if (inputRetained) {
+        { try { texBuffer.release() } catch (_: Throwable) {} }
+      } else {
+        null
+      }
       if (remaining == 0 && releaseRequested.get()) {
-        scheduleGlRelease()
+        scheduleGlRelease(afterCleanup = releaseInput)
+      } else {
+        releaseInput?.invoke()
       }
       throw err
     }
@@ -167,8 +185,10 @@ internal class GlVideoFilterRenderer(
 
   /**
    * Requests release of all FBO textures and GL shaders on the owning `SurfaceTextureHelper`
-   * GL thread. If any `TextureBufferImpl` frames are still in flight with downstream consumers,
-   * deletion is deferred until the final frame's release callback drops `inFlightCount` to 0.
+   * GL thread (or a fallback shared EGL context created on `NitroWebRTCSPI.sharedEglBase` if
+   * the owning looper is no longer alive). If any `TextureBufferImpl` frames are still in flight
+   * with downstream consumers, deletion is deferred until the final frame's release callback
+   * drops `inFlightCount` to 0.
    */
   fun release() {
     releaseRequested.set(true)
@@ -177,14 +197,69 @@ internal class GlVideoFilterRenderer(
     }
   }
 
-  private fun scheduleGlRelease() {
+  private fun scheduleGlRelease(afterCleanup: (() -> Unit)? = null) {
+    if (glResourcesReleased.get()) {
+      afterCleanup?.invoke()
+      return
+    }
+
     val looper = glHandler.looper
     if (Looper.myLooper() === looper) {
-      releaseGlResourcesOnGlThread()
-    } else if (looper.thread.isAlive) {
       try {
-        glHandler.post { releaseGlResourcesOnGlThread() }
+        releaseGlResourcesOnGlThread()
+      } finally {
+        afterCleanup?.invoke()
+      }
+      return
+    }
+
+    if (looper.thread.isAlive) {
+      val posted = try {
+        glHandler.post {
+          try {
+            releaseGlResourcesOnGlThread()
+          } finally {
+            afterCleanup?.invoke()
+          }
+        }
       } catch (_: Throwable) {
+        false
+      }
+      if (posted) return
+    }
+
+    // Fallback: if the owning SurfaceTextureHelper thread is already dead or refused the message,
+    // delete shared textures/programs/FBOs on a temporary shared EGL context so VRAM never leaks.
+    scheduleFallbackSharedEglRelease(afterCleanup)
+  }
+
+  private fun scheduleFallbackSharedEglRelease(afterCleanup: (() -> Unit)? = null) {
+    NitroWebRTCSPI.renderExecutor.execute {
+      var fallbackEgl: EglBase? = null
+      try {
+        if (!glResourcesReleased.get() && inFlightCount.get() == 0) {
+          fallbackEgl = EglBase.create(
+            NitroWebRTCSPI.sharedEglBase.eglBaseContext,
+            EglBase.CONFIG_PIXEL_BUFFER
+          )
+          fallbackEgl.createDummyPbufferSurface()
+          fallbackEgl.makeCurrent()
+          releaseGlResourcesOnGlThread()
+        }
+      } catch (_: Throwable) {
+      } finally {
+        try {
+          fallbackEgl?.detachCurrent()
+        } catch (_: Throwable) {
+        }
+        try {
+          fallbackEgl?.release()
+        } catch (_: Throwable) {
+        }
+        try {
+          afterCleanup?.invoke()
+        } catch (_: Throwable) {
+        }
       }
     }
   }

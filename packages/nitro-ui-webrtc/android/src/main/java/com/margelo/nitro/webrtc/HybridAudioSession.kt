@@ -27,6 +27,7 @@ class HybridAudioSession : HybridAudioSessionSpec() {
     @Volatile private var isSessionActive = false
     @Volatile private var hadTransientFocusLoss = false
     @Volatile private var savedPreLossSpeakerphone = false
+    @Volatile private var savedPreLossBluetoothSco = false
     @Volatile private var savedPreLossCommDeviceId: Int? = null
 
     private fun audioManager(): AudioManager {
@@ -68,10 +69,17 @@ class HybridAudioSession : HybridAudioSessionSpec() {
         if (manualAudioSession) return@parallel
         val am = audioManager()
         if (active) {
+          val mode = configuredMode
+          val focusResult = requestFocus(am, mode)
+          if (focusResult != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            isSessionActive = false
+            hadTransientFocusLoss = false
+            throw IllegalStateException(
+              "Audio focus request was denied by Android AudioManager (result=$focusResult)."
+            )
+          }
           isSessionActive = true
           hadTransientFocusLoss = false
-          val mode = configuredMode
-          requestFocus(am, mode)
           am.mode = when (mode) {
             AudioSessionMode.VOICE_CHAT, AudioSessionMode.VIDEO_CHAT ->
               AudioManager.MODE_IN_COMMUNICATION
@@ -83,6 +91,7 @@ class HybridAudioSession : HybridAudioSessionSpec() {
           hadTransientFocusLoss = false
           savedPreLossCommDeviceId = null
           savedPreLossSpeakerphone = false
+          savedPreLossBluetoothSco = false
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             am.clearCommunicationDevice()
           } else {
@@ -175,7 +184,9 @@ class HybridAudioSession : HybridAudioSessionSpec() {
           } ?: throw IllegalArgumentException("Audio route '$routeId' is not currently available.")
 
           if (isCommunicationBluetoothType(target.type) && !allowBluetooth) {
-            return@parallel
+            throw IllegalStateException(
+              "Cannot select Bluetooth route '$routeId' while allowBluetooth is disabled."
+            )
           }
           am.setCommunicationDevice(target)
         } else {
@@ -188,7 +199,11 @@ class HybridAudioSession : HybridAudioSessionSpec() {
 
           when {
             isCommunicationBluetoothType(matched.type) -> {
-              if (!allowBluetooth) return@parallel
+              if (!allowBluetooth) {
+                throw IllegalStateException(
+                  "Cannot select Bluetooth route '$routeId' while allowBluetooth is disabled."
+                )
+              }
               am.isSpeakerphoneOn = false
               am.startBluetoothSco()
               am.isBluetoothScoOn = true
@@ -295,7 +310,7 @@ class HybridAudioSession : HybridAudioSessionSpec() {
     }
 
     @Suppress("DEPRECATION")
-    private fun requestFocus(am: AudioManager, mode: AudioSessionMode) {
+    private fun requestFocus(am: AudioManager, mode: AudioSessionMode): Int {
       val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         handleAudioFocusChange(focusChange)
       }
@@ -328,7 +343,15 @@ class HybridAudioSession : HybridAudioSessionSpec() {
           } catch (_: Throwable) {
           }
         }
-        am.requestAudioFocus(request)
+        val result = am.requestAudioFocus(request)
+        if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+          synchronized(lock) {
+            if (audioFocusRequest === request) {
+              audioFocusRequest = null
+            }
+          }
+        }
+        return result
       } else {
         val stream = if (mode == AudioSessionMode.VOICE_CHAT || mode == AudioSessionMode.VIDEO_CHAT) {
           AudioManager.STREAM_VOICE_CALL
@@ -336,7 +359,15 @@ class HybridAudioSession : HybridAudioSessionSpec() {
           AudioManager.STREAM_MUSIC
         }
         synchronized(lock) { legacyFocusListener = focusListener }
-        am.requestAudioFocus(focusListener, stream, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        val result = am.requestAudioFocus(focusListener, stream, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+          synchronized(lock) {
+            if (legacyFocusListener === focusListener) {
+              legacyFocusListener = null
+            }
+          }
+        }
+        return result
       }
     }
 
@@ -356,6 +387,7 @@ class HybridAudioSession : HybridAudioSessionSpec() {
             hadTransientFocusLoss = false
             savedPreLossCommDeviceId = null
             savedPreLossSpeakerphone = false
+            savedPreLossBluetoothSco = false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
               try {
                 am.clearCommunicationDevice()
@@ -377,6 +409,7 @@ class HybridAudioSession : HybridAudioSessionSpec() {
                 savedPreLossCommDeviceId = am.communicationDevice?.id
               } else {
                 savedPreLossSpeakerphone = am.isSpeakerphoneOn
+                savedPreLossBluetoothSco = am.isBluetoothScoOn
               }
             }
             hadTransientFocusLoss = true
@@ -419,7 +452,20 @@ class HybridAudioSession : HybridAudioSessionSpec() {
                   }
               }
             } else {
-              am.isSpeakerphoneOn = savedPreLossSpeakerphone
+              val restoreBt = savedPreLossBluetoothSco
+              val restoreSpeaker = savedPreLossSpeakerphone
+              savedPreLossBluetoothSco = false
+              savedPreLossSpeakerphone = false
+              if (restoreBt && allowBluetooth) {
+                am.isSpeakerphoneOn = false
+                try {
+                  am.startBluetoothSco()
+                  am.isBluetoothScoOn = true
+                } catch (_: Throwable) {
+                }
+              } else {
+                am.isSpeakerphoneOn = restoreSpeaker
+              }
             }
             notifyRouteListeners(am)
           }

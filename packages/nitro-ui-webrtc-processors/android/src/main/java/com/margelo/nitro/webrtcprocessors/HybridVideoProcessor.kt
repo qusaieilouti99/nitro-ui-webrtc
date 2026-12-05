@@ -162,22 +162,24 @@ class HybridVideoProcessor : HybridVideoProcessorSpec() {
         } catch (_: Throwable) {
           null
         }
-        // If all 6 FBO slots are busy under backpressure, pass the original GPU frame through
-        // unmodified rather than falling back to buffer.toI420() (glReadPixels + GC thrashing).
+        // Fail closed while a filter is active: drop the frame on FBO slot exhaustion or GL error
+        // so unfiltered video frames never leak through blur/pixelate/etc.
         return if (gpuFrame != null) {
           NitroVideoProcessResult.Transformed(NitroVideoFrame(gpuFrame))
         } else {
-          NitroVideoProcessResult.PassThrough
+          NitroVideoProcessResult.Drop
         }
       }
 
-      // Software path for genuine CPU I420 frames.
-      val srcI420 = frame.toI420() ?: return NitroVideoProcessResult.PassThrough
+      // Software path for genuine CPU I420 frames. Fail closed if conversion fails while filtered.
+      val srcI420 = frame.toI420() ?: return NitroVideoProcessResult.Drop
       val scratch = cpuScratch.get() ?: CpuScratchBuffers()
+      var dstBuffer: JavaI420Buffer? = null
       try {
         val width = srcI420.width
         val height = srcI420.height
         val dst = JavaI420Buffer.allocate(width, height)
+        dstBuffer = dst
 
         val srcY = srcI420.dataY
         val srcU = srcI420.dataU
@@ -301,9 +303,14 @@ class HybridVideoProcessor : HybridVideoProcessorSpec() {
           }
         }
 
-        return NitroVideoProcessResult.Transformed(
+        val result = NitroVideoProcessResult.Transformed(
           NitroVideoFrame(VideoFrame(dst, frame.rotation, frame.timestampNs))
         )
+        dstBuffer = null
+        return result
+      } catch (_: Throwable) {
+        dstBuffer?.release()
+        return NitroVideoProcessResult.Drop
       } finally {
         srcI420.release()
       }

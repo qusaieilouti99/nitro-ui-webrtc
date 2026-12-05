@@ -50,9 +50,16 @@ class ScreenCaptureForegroundService : Service() {
       } else {
         startForeground(NOTIFICATION_ID, notification)
       }
-      completeStartRequest(requestId, null)
+      val hasPendingWaiter = completeStartRequest(requestId, null)
+      if (!hasPendingWaiter) {
+        // startAndAwait() already timed out or was interrupted and removed its pending entry;
+        // tear down the foreground notification and stop immediately so no orphan service remains.
+        stopForegroundCompat()
+        stopSelf(startId)
+      }
     } catch (error: Throwable) {
       completeStartRequest(requestId, error)
+      stopForegroundCompat()
       stopSelf(startId)
     }
     return START_NOT_STICKY
@@ -124,7 +131,7 @@ class ScreenCaptureForegroundService : Service() {
     private val syncLock = Any()
     private val pendingStarts = HashMap<Long, PendingStart>()
 
-    private fun completeStartRequest(requestId: Long, error: Throwable?) {
+    private fun completeStartRequest(requestId: Long, error: Throwable?): Boolean {
       val toNotify: List<PendingStart> = synchronized(syncLock) {
         if (requestId > 0L) {
           val target = pendingStarts.remove(requestId)
@@ -138,6 +145,7 @@ class ScreenCaptureForegroundService : Service() {
       for (pending in toNotify) {
         pending.complete(error)
       }
+      return toNotify.isNotEmpty()
     }
 
     /**
@@ -171,12 +179,33 @@ class ScreenCaptureForegroundService : Service() {
         throw error
       }
 
-      val completed = try {
-        pending.latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+      var timedOut = false
+      try {
+        val completed = pending.latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        if (!completed) {
+          timedOut = true
+        }
       } catch (interrupted: InterruptedException) {
+        val removedBeforeComplete = synchronized(syncLock) {
+          pendingStarts.remove(requestId) != null
+        }
+        if (!removedBeforeComplete) {
+          stop(context)
+        }
         Thread.currentThread().interrupt()
         throw IllegalStateException("Interrupted while starting ScreenCaptureForegroundService.", interrupted)
-      } finally {
+      }
+
+      if (timedOut) {
+        val removedBeforeComplete = synchronized(syncLock) {
+          pendingStarts.remove(requestId) != null
+        }
+        if (!removedBeforeComplete) {
+          // onStartCommand() consumed the waiter right at the timeout boundary; stop the service
+          // since this start request is being rejected.
+          stop(context)
+        }
+      } else {
         synchronized(syncLock) {
           pendingStarts.remove(requestId)
         }
@@ -186,7 +215,7 @@ class ScreenCaptureForegroundService : Service() {
       if (error != null) {
         throw error
       }
-      if (!completed) {
+      if (timedOut) {
         throw IllegalStateException(
           "Timed out waiting for ScreenCaptureForegroundService to enter foreground mode. " +
             "Ensure it is declared in AndroidManifest.xml with foregroundServiceType=\"mediaProjection\"."

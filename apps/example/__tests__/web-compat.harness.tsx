@@ -66,12 +66,31 @@ describe('nitro-ui-webrtc-web-compat native Chromium harness', () => {
     openConnections.push(pcA, pcB)
 
     let remoteChannel: RTCDataChannel | undefined
+    let remoteOpenCount = 0
+    let remoteOpenListenerCount = 0
     pcB.ondatachannel = (ev) => {
       // Intentionally do NOT assign ev.channel.onmessage here to test pre-listener buffering!
       remoteChannel = ev.channel
+      ev.channel.onopen = () => {
+        remoteOpenCount += 1
+      }
+      ev.channel.addEventListener('open', () => {
+        remoteOpenListenerCount += 1
+      })
     }
 
     const localChannel = pcA.createDataChannel('compat-echo', { ordered: true })
+
+    // Verify send() before channel is open throws InvalidStateError
+    let preOpenError: unknown
+    try {
+      localChannel.send('too-early')
+    } catch (err) {
+      preOpenError = err
+    }
+    expect(preOpenError).toBeInstanceOf(Error)
+    expect((preOpenError as Error).name).toBe('InvalidStateError')
+
     await connectCompatLoopback(pcA, pcB)
 
     expect(pcA.currentLocalDescription?.type).toBe('offer')
@@ -82,6 +101,8 @@ describe('nitro-ui-webrtc-web-compat native Chromium harness', () => {
       () => {
         expect(localChannel.readyState).toBe('open')
         expect(remoteChannel?.readyState).toBe('open')
+        expect(remoteOpenCount).toBe(1)
+        expect(remoteOpenListenerCount).toBe(1)
       },
       { timeout: 5000, interval: 25 }
     )
@@ -145,6 +166,17 @@ describe('nitro-ui-webrtc-web-compat native Chromium harness', () => {
     expect(localChannel.readyState).toBe('closed')
     expect(oncloseCount).toBe(1)
     expect(closeListenerCount).toBe(1)
+    expect(remoteOpenCount).toBe(1)
+
+    // Verify send() after close throws InvalidStateError
+    let postCloseError: unknown
+    try {
+      localChannel.send('after-close')
+    } catch (err) {
+      postCloseError = err
+    }
+    expect(postCloseError).toBeInstanceOf(Error)
+    expect((postCloseError as Error).name).toBe('InvalidStateError')
 
     remoteChannel!.close()
     pcA.close()
@@ -181,14 +213,19 @@ describe('nitro-ui-webrtc-web-compat native Chromium harness', () => {
     await new Promise((r) => setTimeout(r, 80))
 
     let remoteChannel: RTCDataChannel | undefined
+    let lateRemoteOpenCount = 0
     pcB.ondatachannel = (ev) => {
       remoteChannel = ev.channel
+      ev.channel.onopen = () => {
+        lateRemoteOpenCount += 1
+      }
     }
 
     await waitFor(
       () => {
         expect(remoteChannel).toBeDefined()
         expect(remoteChannel?.label).toBe('late-dc')
+        expect(lateRemoteOpenCount).toBe(1)
       },
       { timeout: 5000, interval: 25 }
     )

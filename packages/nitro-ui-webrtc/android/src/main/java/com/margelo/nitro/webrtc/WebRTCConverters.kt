@@ -31,16 +31,28 @@ internal object WebRTCConverters {
 
   private val temporalLayerRegex = Regex("T(\\d+)")
 
-  fun toNativeConfiguration(config: RTCConfiguration): NativePeerConnection.RTCConfiguration {
+  fun toNativeConfiguration(
+    config: RTCConfiguration,
+    base: NativePeerConnection.RTCConfiguration? = null,
+  ): NativePeerConnection.RTCConfiguration {
     val servers = config.iceServers?.map { server ->
       val builder = NativePeerConnection.IceServer.builder(server.urls.toList())
       server.username?.let { builder.setUsername(it) }
       server.credential?.let { builder.setPassword(it) }
       builder.createIceServer()
-    } ?: emptyList()
+    } ?: base?.iceServers ?: emptyList()
 
     return NativePeerConnection.RTCConfiguration(servers).apply {
       sdpSemantics = NativePeerConnection.SdpSemantics.UNIFIED_PLAN
+
+      if (base != null) {
+        iceTransportsType = base.iceTransportsType
+        bundlePolicy = base.bundlePolicy
+        rtcpMuxPolicy = base.rtcpMuxPolicy
+        iceCandidatePoolSize = base.iceCandidatePoolSize
+        continualGatheringPolicy = base.continualGatheringPolicy
+        cryptoOptions = base.cryptoOptions
+      }
 
       config.iceTransportPolicy?.let { policy ->
         iceTransportsType = when (policy) {
@@ -300,12 +312,27 @@ internal object WebRTCConverters {
     }
   }
 
+  private class PeerConnectionWrapperCache {
+    val sendersByPtr = HashMap<Long, WeakReference<HybridRtpSender>>()
+    val receiversByPtr = HashMap<Long, WeakReference<HybridRtpReceiver>>()
+    val transceiversByPtr = HashMap<Long, WeakReference<HybridRtpTransceiver>>()
+    val ownedTrackPtrs = HashSet<Long>()
+  }
+
   private val wrapperCacheLock = Any()
   private val objectWrapperCache = WeakHashMap<Any, WeakReference<Any>>()
   private val trackPtrCache = HashMap<Long, WeakReference<HybridMediaStreamTrackSpec>>()
-  private val senderPtrCache = HashMap<Long, WeakReference<HybridRtpSender>>()
-  private val receiverPtrCache = HashMap<Long, WeakReference<HybridRtpReceiver>>()
-  private val transceiverPtrCache = HashMap<Long, WeakReference<HybridRtpTransceiver>>()
+  private val pcCaches = HashMap<Long, PeerConnectionWrapperCache>()
+
+  private val nativeTrackField: Field? by lazy {
+    try {
+      NativeMediaStreamTrack::class.java
+        .getDeclaredField("nativeTrack")
+        .apply { isAccessible = true }
+    } catch (_: Throwable) {
+      null
+    }
+  }
 
   private val nativeTrackMethod: Method? by lazy {
     try {
@@ -317,10 +344,30 @@ internal object WebRTCConverters {
     }
   }
 
+  private val nativeSenderField: Field? by lazy {
+    try {
+      NativeRtpSender::class.java
+        .getDeclaredField("nativeRtpSender")
+        .apply { isAccessible = true }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
   private val nativeSenderMethod: Method? by lazy {
     try {
       NativeRtpSender::class.java
         .getDeclaredMethod("getNativeRtpSender")
+        .apply { isAccessible = true }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private val nativeReceiverField: Field? by lazy {
+    try {
+      NativeRtpReceiver::class.java
+        .getDeclaredField("nativeRtpReceiver")
         .apply { isAccessible = true }
     } catch (_: Throwable) {
       null
@@ -348,6 +395,14 @@ internal object WebRTCConverters {
   }
 
   private fun nativeTrackPtr(track: NativeMediaStreamTrack): Long {
+    val field = nativeTrackField
+    if (field != null) {
+      return try {
+        field.getLong(track)
+      } catch (_: Throwable) {
+        0L
+      }
+    }
     val method = nativeTrackMethod ?: return 0L
     return try {
       (method.invoke(track) as? Long) ?: 0L
@@ -357,6 +412,14 @@ internal object WebRTCConverters {
   }
 
   private fun nativeSenderPtr(sender: NativeRtpSender): Long {
+    val field = nativeSenderField
+    if (field != null) {
+      return try {
+        field.getLong(sender)
+      } catch (_: Throwable) {
+        0L
+      }
+    }
     val method = nativeSenderMethod ?: return 0L
     return try {
       (method.invoke(sender) as? Long) ?: 0L
@@ -366,6 +429,14 @@ internal object WebRTCConverters {
   }
 
   private fun nativeReceiverPtr(receiver: NativeRtpReceiver): Long {
+    val field = nativeReceiverField
+    if (field != null) {
+      return try {
+        field.getLong(receiver)
+      } catch (_: Throwable) {
+        0L
+      }
+    }
     val method = nativeReceiverMethod ?: return 0L
     return try {
       (method.invoke(receiver) as? Long) ?: 0L
@@ -383,6 +454,22 @@ internal object WebRTCConverters {
     }
   }
 
+  internal fun isTrackAlive(track: NativeMediaStreamTrack?): Boolean {
+    return track != null && nativeTrackPtr(track) != 0L
+  }
+
+  internal fun isSenderAlive(sender: NativeRtpSender?): Boolean {
+    return sender != null && nativeSenderPtr(sender) != 0L
+  }
+
+  internal fun isReceiverAlive(receiver: NativeRtpReceiver?): Boolean {
+    return receiver != null && nativeReceiverPtr(receiver) != 0L
+  }
+
+  internal fun isTransceiverAlive(transceiver: NativeRtpTransceiver?): Boolean {
+    return transceiver != null && nativeTransceiverPtr(transceiver) != 0L
+  }
+
   private fun <T> pruneMapIfLarge(map: HashMap<Long, WeakReference<T>>) {
     if (map.size < 64) return
     val iter = map.entries.iterator()
@@ -390,6 +477,64 @@ internal object WebRTCConverters {
       if (iter.next().value.get() == null) {
         iter.remove()
       }
+    }
+  }
+
+  private fun trackOwnerPcId(track: HybridMediaStreamTrackSpec): Long? = when (track) {
+    is HybridVideoTrack -> track.ownerPcId
+    is HybridAudioTrack -> track.ownerPcId
+    else -> null
+  }
+
+  private fun isTrackOwnerCompatible(track: HybridMediaStreamTrackSpec, requestedOwnerPcId: Long?): Boolean {
+    val existingOwner = trackOwnerPcId(track)
+    return existingOwner == null || requestedOwnerPcId == null || existingOwner == requestedOwnerPcId
+  }
+
+  private fun applyTrackHandleRebind(
+    wrapper: HybridMediaStreamTrackSpec,
+    freshTrack: NativeMediaStreamTrack,
+  ) {
+    when {
+      wrapper is HybridVideoTrack && freshTrack is NativeVideoTrack ->
+        wrapper.updateNativeTrack(freshTrack)
+      wrapper is HybridAudioTrack && freshTrack is NativeAudioTrack ->
+        wrapper.updateNativeTrack(freshTrack)
+    }
+  }
+
+  private fun safeSenderTrack(sender: NativeRtpSender): NativeMediaStreamTrack? {
+    if (!isSenderAlive(sender)) return null
+    return try {
+      sender.track()?.takeIf { isTrackAlive(it) }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private fun safeReceiverTrack(receiver: NativeRtpReceiver): NativeMediaStreamTrack? {
+    if (!isReceiverAlive(receiver)) return null
+    return try {
+      receiver.track()?.takeIf { isTrackAlive(it) }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  internal fun evictPeerConnection(ownerPcId: Long) {
+    val sendersToRelease: List<HybridRtpSender>
+    synchronized(wrapperCacheLock) {
+      val removed = pcCaches.remove(ownerPcId) ?: return
+      for (trackPtr in removed.ownedTrackPtrs) {
+        val cached = trackPtrCache[trackPtr]?.get()
+        if (cached == null || trackOwnerPcId(cached) == ownerPcId) {
+          trackPtrCache.remove(trackPtr)
+        }
+      }
+      sendersToRelease = removed.sendersByPtr.values.mapNotNull { it.get() }
+    }
+    for (sender in sendersToRelease) {
+      sender.setRetainedTrack(null)
     }
   }
 
@@ -518,18 +663,24 @@ internal object WebRTCConverters {
 
   fun cachedVideoTrack(nativeTrack: NativeVideoTrack): HybridVideoTrack? {
     val ptr = nativeTrackPtr(nativeTrack)
+    if (ptr == 0L) return null
     val trackId = try { nativeTrack.id() } catch (_: Throwable) { null }
-    synchronized(wrapperCacheLock) {
-      (objectWrapperCache[nativeTrack]?.get() as? HybridVideoTrack)?.let { return it }
-      if (ptr != 0L) {
-        val byPtr = trackPtrCache[ptr]?.get() as? HybridVideoTrack
-        if (byPtr != null && (trackId == null || byPtr.id == trackId)) {
-          objectWrapperCache[nativeTrack] = WeakReference(byPtr)
-          return byPtr
-        }
+    val matched: HybridVideoTrack? = synchronized(wrapperCacheLock) {
+      val direct = objectWrapperCache[nativeTrack]?.get() as? HybridVideoTrack
+      if (direct != null) {
+        return@synchronized direct
       }
-      return null
+      val byPtr = trackPtrCache[ptr]?.get() as? HybridVideoTrack
+      if (byPtr != null && (trackId == null || byPtr.id == trackId)) {
+        objectWrapperCache[nativeTrack] = WeakReference(byPtr)
+        return@synchronized byPtr
+      }
+      null
     }
+    if (matched != null) {
+      matched.updateNativeTrack(nativeTrack)
+    }
+    return matched
   }
 
   fun getOrRegisterVideoTrack(
@@ -538,13 +689,19 @@ internal object WebRTCConverters {
   ): HybridVideoTrack {
     val ptr = nativeTrackPtr(nativeTrack)
     val trackId = nativeTrack.id()
-    synchronized(wrapperCacheLock) {
-      (objectWrapperCache[nativeTrack]?.get() as? HybridVideoTrack)?.let { return it }
+    var matchedExisting: HybridVideoTrack? = null
+    val result = synchronized(wrapperCacheLock) {
+      val direct = objectWrapperCache[nativeTrack]?.get() as? HybridVideoTrack
+      if (direct != null) {
+        matchedExisting = direct
+        return@synchronized direct
+      }
       if (ptr != 0L) {
         val byPtr = trackPtrCache[ptr]?.get() as? HybridVideoTrack
         if (byPtr != null && byPtr.id == trackId) {
           objectWrapperCache[nativeTrack] = WeakReference(byPtr)
-          return byPtr
+          matchedExisting = byPtr
+          return@synchronized byPtr
         }
       }
       val created = create()
@@ -553,110 +710,253 @@ internal object WebRTCConverters {
         pruneMapIfLarge(trackPtrCache)
         trackPtrCache[ptr] = WeakReference(created)
       }
-      return created
+      created
+    }
+    matchedExisting?.updateNativeTrack(nativeTrack)
+    return result
+  }
+
+  internal fun rebindCachedTrackIfPresent(
+    nativeTrack: NativeMediaStreamTrack,
+    ownerPcId: Long? = null,
+  ) {
+    val ptr = nativeTrackPtr(nativeTrack)
+    if (ptr == 0L) return
+    val trackId = try { nativeTrack.id() } catch (_: Throwable) { return }
+    val matched: HybridMediaStreamTrackSpec? = synchronized(wrapperCacheLock) {
+      val direct = objectWrapperCache[nativeTrack]?.get() as? HybridMediaStreamTrackSpec
+      if (direct != null && direct.id == trackId && isTrackOwnerCompatible(direct, ownerPcId)) {
+        return@synchronized direct
+      }
+      val byPtr = trackPtrCache[ptr]?.get()
+      if (byPtr != null && byPtr.id == trackId && isTrackOwnerCompatible(byPtr, ownerPcId)) {
+        objectWrapperCache[nativeTrack] = WeakReference(byPtr)
+        return@synchronized byPtr
+      }
+      null
+    }
+    if (matched != null) {
+      applyTrackHandleRebind(matched, nativeTrack)
     }
   }
 
-  fun wrapTrack(nativeTrack: NativeMediaStreamTrack): HybridMediaStreamTrackSpec {
+  fun wrapTrack(
+    nativeTrack: NativeMediaStreamTrack,
+    ownerPcId: Long? = null,
+  ): HybridMediaStreamTrackSpec {
     val ptr = nativeTrackPtr(nativeTrack)
+    if (ptr == 0L) {
+      throw IllegalStateException("MediaStreamTrack has been disposed.")
+    }
     val trackId = nativeTrack.id()
-    synchronized(wrapperCacheLock) {
-      (objectWrapperCache[nativeTrack]?.get() as? HybridMediaStreamTrackSpec)?.let { return it }
-      if (ptr != 0L) {
-        val byPtr = trackPtrCache[ptr]?.get()
-        if (byPtr != null && byPtr.id == trackId) {
-          objectWrapperCache[nativeTrack] = WeakReference(byPtr)
-          return byPtr
-        }
+    var matchedExisting: HybridMediaStreamTrackSpec? = null
+    val result = synchronized(wrapperCacheLock) {
+      val direct = objectWrapperCache[nativeTrack]?.get() as? HybridMediaStreamTrackSpec
+      if (direct != null && direct.id == trackId && isTrackOwnerCompatible(direct, ownerPcId)) {
+        matchedExisting = direct
+        return@synchronized direct
+      }
+      val byPtr = trackPtrCache[ptr]?.get()
+      if (byPtr != null && byPtr.id == trackId && isTrackOwnerCompatible(byPtr, ownerPcId)) {
+        objectWrapperCache[nativeTrack] = WeakReference(byPtr)
+        matchedExisting = byPtr
+        return@synchronized byPtr
       }
       val wrapped: HybridMediaStreamTrackSpec = when (nativeTrack) {
-        is NativeVideoTrack -> HybridVideoTrack(nativeTrack)
-        is NativeAudioTrack -> HybridAudioTrack(nativeTrack)
+        is NativeVideoTrack -> HybridVideoTrack(nativeTrack, ownerPcId = ownerPcId)
+        is NativeAudioTrack -> HybridAudioTrack(nativeTrack, ownerPcId = ownerPcId)
         else -> throw IllegalArgumentException("Unsupported WebRTC track type: ${nativeTrack.kind()}")
       }
       objectWrapperCache[nativeTrack] = WeakReference(wrapped)
-      if (ptr != 0L) {
-        pruneMapIfLarge(trackPtrCache)
-        trackPtrCache[ptr] = WeakReference(wrapped)
+      pruneMapIfLarge(trackPtrCache)
+      trackPtrCache[ptr] = WeakReference(wrapped)
+      if (ownerPcId != null) {
+        val pcCache = pcCaches.getOrPut(ownerPcId) { PeerConnectionWrapperCache() }
+        pcCache.ownedTrackPtrs.add(ptr)
       }
-      return wrapped
+      wrapped
     }
+    if (matchedExisting != null) {
+      applyTrackHandleRebind(matchedExisting!!, nativeTrack)
+    }
+    return result
   }
 
   fun wrapSender(
     nativeSender: NativeRtpSender,
-    peerConnection: NativePeerConnection?,
+    ownerPc: HybridPeerConnection?,
+    initialTrack: HybridMediaStreamTrackSpec? = null,
   ): HybridRtpSender {
     val ptr = nativeSenderPtr(nativeSender)
+    if (ptr == 0L) {
+      throw IllegalStateException("RtpSender has been disposed.")
+    }
     val senderId = nativeSender.id()
-    synchronized(wrapperCacheLock) {
-      (objectWrapperCache[nativeSender]?.get() as? HybridRtpSender)?.let { return it }
-      if (ptr != 0L) {
-        val byPtr = senderPtrCache[ptr]?.get()
-        if (byPtr != null && byPtr.id == senderId) {
-          byPtr.updateNativeSender(nativeSender, peerConnection)
-          objectWrapperCache[nativeSender] = WeakReference(byPtr)
-          return byPtr
+    val childTrack = safeSenderTrack(nativeSender)
+    val childTrackPtr = childTrack?.let { nativeTrackPtr(it) } ?: 0L
+    val pcId = ownerPc?.instanceId ?: 0L
+    val pcAlive = ownerPc != null && !ownerPc.isDisposed()
+
+    val sender = synchronized(wrapperCacheLock) {
+      val resolvedTrack = initialTrack ?: run {
+        if (childTrack != null) {
+          (objectWrapperCache[childTrack]?.get() as? HybridMediaStreamTrackSpec)
+            ?: if (childTrackPtr != 0L) trackPtrCache[childTrackPtr]?.get() else null
+        } else {
+          null
         }
       }
-      val wrapped = HybridRtpSender(nativeSender, peerConnection)
-      objectWrapperCache[nativeSender] = WeakReference(wrapped)
-      if (ptr != 0L) {
-        pruneMapIfLarge(senderPtrCache)
-        senderPtrCache[ptr] = WeakReference(wrapped)
+      val direct = objectWrapperCache[nativeSender]?.get() as? HybridRtpSender
+      if (direct != null && direct.ownerPcId == pcId && direct.id == senderId) {
+        direct.updateNativeSender(nativeSender, ownerPc)
+        if (initialTrack != null) {
+          direct.setRetainedTrack(initialTrack)
+        }
+        return@synchronized direct
       }
-      return wrapped
+      if (pcAlive) {
+        val pcCache = pcCaches.getOrPut(pcId) { PeerConnectionWrapperCache() }
+        val byPtr = pcCache.sendersByPtr[ptr]?.get()
+        if (byPtr != null && byPtr.ownerPcId == pcId && byPtr.id == senderId) {
+          byPtr.updateNativeSender(nativeSender, ownerPc)
+          if (initialTrack != null) {
+            byPtr.setRetainedTrack(initialTrack)
+          }
+          objectWrapperCache[nativeSender] = WeakReference(byPtr)
+          return@synchronized byPtr
+        }
+        val wrapped = HybridRtpSender(nativeSender, ownerPc, resolvedTrack)
+        objectWrapperCache[nativeSender] = WeakReference(wrapped)
+        pruneMapIfLarge(pcCache.sendersByPtr)
+        pcCache.sendersByPtr[ptr] = WeakReference(wrapped)
+        return@synchronized wrapped
+      }
+      val wrapped = HybridRtpSender(nativeSender, ownerPc, resolvedTrack)
+      objectWrapperCache[nativeSender] = WeakReference(wrapped)
+      wrapped
     }
+    if (childTrack != null) {
+      rebindCachedTrackIfPresent(childTrack, ownerPc?.instanceId)
+    }
+    return sender
   }
 
   fun wrapReceiver(
     nativeReceiver: NativeRtpReceiver,
-    peerConnection: NativePeerConnection?,
+    ownerPc: HybridPeerConnection?,
   ): HybridRtpReceiver {
     val ptr = nativeReceiverPtr(nativeReceiver)
-    val receiverId = nativeReceiver.id()
-    synchronized(wrapperCacheLock) {
-      (objectWrapperCache[nativeReceiver]?.get() as? HybridRtpReceiver)?.let { return it }
-      if (ptr != 0L) {
-        val byPtr = receiverPtrCache[ptr]?.get()
-        if (byPtr != null && byPtr.id == receiverId) {
-          byPtr.updateNativeReceiver(nativeReceiver, peerConnection)
-          objectWrapperCache[nativeReceiver] = WeakReference(byPtr)
-          return byPtr
-        }
-      }
-      val wrapped = HybridRtpReceiver(nativeReceiver, peerConnection)
-      objectWrapperCache[nativeReceiver] = WeakReference(wrapped)
-      if (ptr != 0L) {
-        pruneMapIfLarge(receiverPtrCache)
-        receiverPtrCache[ptr] = WeakReference(wrapped)
-      }
-      return wrapped
+    if (ptr == 0L) {
+      throw IllegalStateException("RtpReceiver has been disposed.")
     }
+    val receiverId = nativeReceiver.id()
+    val childTrack = safeReceiverTrack(nativeReceiver)
+    val pcId = ownerPc?.instanceId ?: 0L
+    val pcAlive = ownerPc != null && !ownerPc.isDisposed()
+
+    val receiver = synchronized(wrapperCacheLock) {
+      val direct = objectWrapperCache[nativeReceiver]?.get() as? HybridRtpReceiver
+      if (direct != null && direct.ownerPcId == pcId && direct.id == receiverId) {
+        direct.updateNativeReceiver(nativeReceiver, ownerPc)
+        return@synchronized direct
+      }
+      if (pcAlive) {
+        val pcCache = pcCaches.getOrPut(pcId) { PeerConnectionWrapperCache() }
+        val byPtr = pcCache.receiversByPtr[ptr]?.get()
+        if (byPtr != null && byPtr.ownerPcId == pcId && byPtr.id == receiverId) {
+          byPtr.updateNativeReceiver(nativeReceiver, ownerPc)
+          objectWrapperCache[nativeReceiver] = WeakReference(byPtr)
+          return@synchronized byPtr
+        }
+        val wrapped = HybridRtpReceiver(nativeReceiver, ownerPc)
+        objectWrapperCache[nativeReceiver] = WeakReference(wrapped)
+        pruneMapIfLarge(pcCache.receiversByPtr)
+        pcCache.receiversByPtr[ptr] = WeakReference(wrapped)
+        return@synchronized wrapped
+      }
+      val wrapped = HybridRtpReceiver(nativeReceiver, ownerPc)
+      objectWrapperCache[nativeReceiver] = WeakReference(wrapped)
+      wrapped
+    }
+    if (childTrack != null) {
+      rebindCachedTrackIfPresent(childTrack, ownerPc?.instanceId)
+    }
+    return receiver
   }
 
   fun wrapTransceiver(
     nativeTransceiver: NativeRtpTransceiver,
-    peerConnection: NativePeerConnection?,
+    ownerPc: HybridPeerConnection?,
   ): HybridRtpTransceiver {
     val ptr = nativeTransceiverPtr(nativeTransceiver)
-    synchronized(wrapperCacheLock) {
-      (objectWrapperCache[nativeTransceiver]?.get() as? HybridRtpTransceiver)?.let { return it }
-      if (ptr != 0L) {
-        val byPtr = transceiverPtrCache[ptr]?.get()
-        if (byPtr != null) {
-          byPtr.updateNativeTransceiver(nativeTransceiver, peerConnection)
-          objectWrapperCache[nativeTransceiver] = WeakReference(byPtr)
-          return byPtr
+    if (ptr == 0L) {
+      throw IllegalStateException("RtpTransceiver has been disposed.")
+    }
+    val pcId = ownerPc?.instanceId ?: 0L
+    val pcAlive = ownerPc != null && !ownerPc.isDisposed()
+
+    val childSender = try { nativeTransceiver.sender } catch (_: Throwable) { null }
+    val childReceiver = try { nativeTransceiver.receiver } catch (_: Throwable) { null }
+    val childSenderPtr = childSender?.let { nativeSenderPtr(it) } ?: 0L
+    val childReceiverPtr = childReceiver?.let { nativeReceiverPtr(it) } ?: 0L
+    val childSenderId = if (childSender != null && childSenderPtr != 0L) {
+      try { childSender.id() } catch (_: Throwable) { null }
+    } else null
+    val childReceiverId = if (childReceiver != null && childReceiverPtr != 0L) {
+      try { childReceiver.id() } catch (_: Throwable) { null }
+    } else null
+    val senderTrack = childSender?.let { safeSenderTrack(it) }
+    val receiverTrack = childReceiver?.let { safeReceiverTrack(it) }
+
+    val transceiver = synchronized(wrapperCacheLock) {
+      val pcCache = if (pcAlive) pcCaches.getOrPut(pcId) { PeerConnectionWrapperCache() } else null
+
+      // Atomically rebind any already-cached child sender and receiver so callers holding them
+      // never observe the disposed handles freed by `PeerConnection.getTransceivers()`.
+      if (pcCache != null && childSender != null && childSenderPtr != 0L && childSenderId != null) {
+        val cachedSender = pcCache.sendersByPtr[childSenderPtr]?.get()
+        if (cachedSender != null && cachedSender.ownerPcId == pcId && cachedSender.id == childSenderId) {
+          cachedSender.updateNativeSender(childSender, ownerPc)
+          objectWrapperCache[childSender] = WeakReference(cachedSender)
         }
       }
-      val wrapped = HybridRtpTransceiver(nativeTransceiver, peerConnection)
-      objectWrapperCache[nativeTransceiver] = WeakReference(wrapped)
-      if (ptr != 0L) {
-        pruneMapIfLarge(transceiverPtrCache)
-        transceiverPtrCache[ptr] = WeakReference(wrapped)
+      if (pcCache != null && childReceiver != null && childReceiverPtr != 0L && childReceiverId != null) {
+        val cachedReceiver = pcCache.receiversByPtr[childReceiverPtr]?.get()
+        if (cachedReceiver != null && cachedReceiver.ownerPcId == pcId && cachedReceiver.id == childReceiverId) {
+          cachedReceiver.updateNativeReceiver(childReceiver, ownerPc)
+          objectWrapperCache[childReceiver] = WeakReference(cachedReceiver)
+        }
       }
-      return wrapped
+
+      val direct = objectWrapperCache[nativeTransceiver]?.get() as? HybridRtpTransceiver
+      if (direct != null && direct.ownerPcId == pcId) {
+        direct.updateNativeTransceiver(nativeTransceiver, ownerPc)
+        return@synchronized direct
+      }
+      if (pcCache != null) {
+        val byPtr = pcCache.transceiversByPtr[ptr]?.get()
+        if (byPtr != null && byPtr.ownerPcId == pcId) {
+          byPtr.updateNativeTransceiver(nativeTransceiver, ownerPc)
+          objectWrapperCache[nativeTransceiver] = WeakReference(byPtr)
+          return@synchronized byPtr
+        }
+        val wrapped = HybridRtpTransceiver(nativeTransceiver, ownerPc)
+        objectWrapperCache[nativeTransceiver] = WeakReference(wrapped)
+        pruneMapIfLarge(pcCache.transceiversByPtr)
+        pcCache.transceiversByPtr[ptr] = WeakReference(wrapped)
+        return@synchronized wrapped
+      }
+      val wrapped = HybridRtpTransceiver(nativeTransceiver, ownerPc)
+      objectWrapperCache[nativeTransceiver] = WeakReference(wrapped)
+      wrapped
     }
+
+    if (senderTrack != null) {
+      rebindCachedTrackIfPresent(senderTrack, ownerPc?.instanceId)
+    }
+    if (receiverTrack != null) {
+      rebindCachedTrackIfPresent(receiverTrack, ownerPc?.instanceId)
+    }
+    return transceiver
   }
 }

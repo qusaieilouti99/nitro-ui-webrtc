@@ -6,6 +6,8 @@ import {
   RtpTransceiver,
   WebRTCDebug,
   type DataChannel,
+  type MediaStreamTrack,
+  type TrackEvent,
 } from 'nitro-ui-webrtc'
 import {
   EncryptedDataChannel,
@@ -281,10 +283,95 @@ describe('nitro-ui-webrtc native loopback harness', () => {
 
     unmount()
 
-    // Ensure unmount executes cleanly (native view detach runs immediately on ref null)
-    const afterUnmount = WebRTCDebug.getStats()
-    expect(afterUnmount.activePeerConnections).toBe(0)
+    // Native view leak gate: activeVideoViews must return to baseline after unmount
+    await waitFor(
+      () => {
+        expect(WebRTCDebug.getStats().activeVideoViews).toBe(baseline)
+      },
+      { timeout: 5000, interval: 50 }
+    )
+
+    expect(WebRTCDebug.getStats().activePeerConnections).toBe(0)
   }, 15000)
+
+  it('adds a real media track with streamIds, delivers ontrack with non-empty streamIds, and preserves canonical wrapper identity', async () => {
+    const pcA = new PeerConnection({ iceServers: [] })
+    const pcB = new PeerConnection({ iceServers: [] })
+    openConnections.push(pcA, pcB)
+
+    let track: MediaStreamTrack | undefined
+    let ownsTrack = false
+    let sourcePc: PeerConnection | undefined
+    try {
+      const media = await MediaDevices.getUserMedia({ enableVideo: true })
+      track = media.videoTrack
+      ownsTrack = track !== undefined
+    } catch {
+      try {
+        const media = await MediaDevices.getUserMedia({ enableAudio: true })
+        track = media.audioTrack
+        ownsTrack = track !== undefined
+      } catch {
+        // Fallback for emulators without runtime camera/microphone grants:
+        // borrow a real Chromium track created by a recvonly transceiver.
+        sourcePc = new PeerConnection({ iceServers: [] })
+        openConnections.push(sourcePc)
+        const helperTx = sourcePc.addTransceiver('video', { direction: 'recvonly' })
+        track = helperTx.receiver.track
+      }
+    }
+
+    expect(track).toBeDefined()
+
+    const receivedTracks: TrackEvent[] = []
+    const trackSub = pcB.addOnTrackListener((ev) => {
+      receivedTracks.push(ev)
+    })
+
+    const sender = pcA.addTrack(track!, ['stream-a'])
+
+    // Verify canonical wrapper identity on local sender & track
+    const senders = pcA.getSenders()
+    expect(senders.length).toBe(1)
+    expect(senders[0]).toBe(sender)
+    expect(sender.track).toBe(track)
+    expect(senders[0]?.track).toBe(track)
+
+    await connectLoopback(pcA, pcB)
+
+    await waitFor(
+      () => {
+        expect(receivedTracks.length).toBeGreaterThanOrEqual(1)
+      },
+      { timeout: 5000, interval: 25 }
+    )
+
+    const ev = receivedTracks[0]!
+    expect(ev.track.kind).toBe(track!.kind)
+    expect(ev.streamIds.length).toBeGreaterThan(0)
+    expect(ev.streamIds).toContain('stream-a')
+    expect(ev.receiver.track).toBe(ev.track)
+    if (ev.transceiver !== undefined) {
+      expect(ev.transceiver.receiver).toBe(ev.receiver)
+    }
+    expect(pcB.getReceivers()).toContain(ev.receiver)
+
+    trackSub.remove()
+    if (ownsTrack) {
+      track!.stop()
+    }
+    pcA.close()
+    pcB.close()
+    sourcePc?.close()
+    openConnections.length = 0
+
+    await waitFor(
+      () => {
+        expect(WebRTCDebug.getStats().activePeerConnections).toBe(0)
+      },
+      { timeout: 3000, interval: 50 }
+    )
+  }, 20000)
 
   it('queries AudioSession routes and MediaDevices without throwing and keeps signaling dispatch off UI thread', async () => {
     const routes = AudioSession.getAvailableRoutes()

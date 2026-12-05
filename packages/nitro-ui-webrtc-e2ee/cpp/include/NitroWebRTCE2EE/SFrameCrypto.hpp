@@ -21,12 +21,10 @@ constexpr size_t kSha256Size = 32;
 constexpr size_t kSha512Size = 64;
 constexpr size_t kAes128KeySize = 16;
 constexpr size_t kAes256KeySize = 32;
-constexpr size_t kAes128RoundKeysSize = 176;
-constexpr size_t kAes256RoundKeysSize = 240;
-constexpr size_t kAesMaxRoundKeysSize = kAes256RoundKeysSize;
 constexpr size_t kAesBlockSize = 16;
 constexpr size_t kGcmNonceSize = 12;
 constexpr size_t kGcmTagSize = 16;
+constexpr size_t kMaxSFrameHeaderSize = 17;
 
 constexpr size_t cipherSuiteKeySize(CipherSuiteId suite) noexcept {
   return suite == CipherSuiteId::AES_128_GCM_SHA256_128 ? kAes128KeySize : kAes256KeySize;
@@ -38,8 +36,8 @@ constexpr int cipherSuiteAesRounds(CipherSuiteId suite) noexcept {
 
 /**
  * Overwrites memory with zeros in a way the compiler cannot optimize away.
- * Uses `memset_s` on Apple, `explicit_bzero` on Linux/Android (API 28+),
- * and a volatile barrier fallback everywhere else.
+ * Uses `OPENSSL_cleanse` on OpenSSL, `mbedtls_platform_zeroize` on Android/mbedTLS,
+ * and `memset_s` on Apple platforms.
  */
 void secureZero(void* ptr, size_t len) noexcept;
 
@@ -55,10 +53,6 @@ struct DerivedKeyMaterial {
   std::array<uint8_t, kAes256KeySize> aesKey{};
   /** Derived 12-byte SFrame base salt (`sframe_salt`). */
   std::array<uint8_t, kGcmNonceSize> baseSalt{};
-  /** Pre-expanded AES round keys (176 bytes for AES-128, 240 bytes for AES-256). */
-  std::array<uint8_t, kAesMaxRoundKeysSize> roundKeys{};
-  /** Precomputed GHASH subkey H = AES_K(0^128), computed once at derivation. */
-  std::array<uint8_t, kAesBlockSize> ghashH{};
   std::vector<uint8_t> rawKey;
   /** Monotonic epoch generation counter used to prevent concurrent ratchet regressions. */
   uint64_t generation = 0;
@@ -121,7 +115,7 @@ std::vector<uint8_t> ratchetRawKey(
     CipherSuiteId cipherSuite = CipherSuiteId::AES_256_GCM_SHA512_128);
 
 /**
- * Encrypts `plaintext` using AES-128-GCM.
+ * Encrypts `plaintext` using AES-128-GCM via the active vetted platform backend.
  * Returns `ciphertext || 16-byte tag`.
  */
 std::vector<uint8_t> aes128GcmEncrypt(
@@ -132,7 +126,7 @@ std::vector<uint8_t> aes128GcmEncrypt(
 
 /**
  * Decrypts and authenticates `ciphertext || 16-byte tag` using AES-128-GCM.
- * Returns `false` if authentication fails (constant-time tag comparison).
+ * Returns `false` if authentication fails.
  */
 bool aes128GcmDecrypt(
     const std::array<uint8_t, kAes128KeySize>& key,
@@ -142,7 +136,7 @@ bool aes128GcmDecrypt(
     std::vector<uint8_t>& outPlaintext);
 
 /**
- * Encrypts `plaintext` using AES-256-GCM.
+ * Encrypts `plaintext` using AES-256-GCM via the active vetted platform backend.
  * Returns `ciphertext || 16-byte tag`.
  */
 std::vector<uint8_t> aes256GcmEncrypt(
@@ -153,7 +147,7 @@ std::vector<uint8_t> aes256GcmEncrypt(
 
 /**
  * Decrypts and authenticates `ciphertext || 16-byte tag` using AES-256-GCM.
- * Returns `false` if authentication fails (constant-time tag comparison).
+ * Returns `false` if authentication fails.
  */
 bool aes256GcmDecrypt(
     const std::array<uint8_t, kAes256KeySize>& key,
@@ -168,6 +162,12 @@ struct SFrameHeader {
   size_t headerLength = 0;
 };
 
+/** Encodes a canonical RFC 9605 Section 4.3 SFrame header into a caller buffer (returns 1..17). */
+size_t encodeSFrameHeaderInto(
+    uint64_t keyId,
+    uint64_t frameCounter,
+    uint8_t out[kMaxSFrameHeaderSize]) noexcept;
+
 /** Encodes a canonical RFC 9605 Section 4.3 SFrame header. */
 std::vector<uint8_t> encodeSFrameHeader(uint64_t keyId, uint64_t frameCounter);
 
@@ -178,8 +178,34 @@ std::vector<uint8_t> encodeSFrameHeader(uint64_t keyId, uint64_t frameCounter);
 bool parseSFrameHeader(std::span<const uint8_t> packet, SFrameHeader& outHeader);
 
 /**
- * Encodes an RFC 9605 SFrame header + AES-GCM ciphertext + 16-byte tag using pre-expanded
- * round keys and GHASH subkey from `material`.
+ * Zero-allocation RFC 9605 SFrame encrypt directly into a caller-provided buffer.
+ * Returns `false` if `outCapacity` is insufficient or encryption fails.
+ */
+bool sframeEncryptInto(
+    const DerivedKeyMaterial& material,
+    uint64_t keyId,
+    uint64_t frameCounter,
+    std::span<const uint8_t> plaintext,
+    uint8_t* outData,
+    size_t outCapacity,
+    size_t& outWritten,
+    std::span<const uint8_t> extraAad = {});
+
+/**
+ * Zero-allocation RFC 9605 SFrame decrypt directly into a caller-provided buffer.
+ * Returns `false` if `outCapacity` is insufficient or AES-GCM authentication fails.
+ */
+bool sframeDecryptInto(
+    const DerivedKeyMaterial& material,
+    const SFrameHeader& header,
+    std::span<const uint8_t> packet,
+    uint8_t* outData,
+    size_t outCapacity,
+    size_t& outWritten,
+    std::span<const uint8_t> extraAad = {});
+
+/**
+ * Encodes an RFC 9605 SFrame header + AES-GCM ciphertext + 16-byte tag.
  * Optional `extraAad` (RFC 9605 metadata) is authenticated immediately after the SFrame header
  * (`sframeHeader || extraAad`).
  */

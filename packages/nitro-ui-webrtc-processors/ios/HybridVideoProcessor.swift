@@ -89,18 +89,15 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
         kCVPixelBufferPoolAllocationThresholdKey: HybridVideoProcessor.maxPoolBufferCount,
       ]
       var pixelBuffer: CVPixelBuffer?
-      var status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+      let status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
         kCFAllocatorDefault,
         pool,
         auxAttrs as CFDictionary,
         &pixelBuffer
       )
-      if status != kCVReturnSuccess {
-        // Under transient encoder+compositor backpressure, fall back to standard pool dequeue
-        // rather than silently dropping the active GPU filter.
-        status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer)
-      }
-      guard status == kCVReturnSuccess else { return nil }
+      // Strictly honor the pool allocation threshold so backpressure drops frames cleanly
+      // instead of allocating unbounded IOSurface memory.
+      guard status == kCVReturnSuccess, let pixelBuffer else { return nil }
       return pixelBuffer
     }
 
@@ -227,11 +224,12 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
       return .passThrough
     }
     guard let sourcePixelBuffer = frame.pixelBuffer else {
-      return .passThrough
+      // Fail closed while a filter is active so unfiltered frames never leak through.
+      return .drop
     }
     let width = CVPixelBufferGetWidth(sourcePixelBuffer)
     let height = CVPixelBufferGetHeight(sourcePixelBuffer)
-    guard width > 0, height > 0 else { return .passThrough }
+    guard width > 0, height > 0 else { return .drop }
 
     let inputImage = CIImage(cvPixelBuffer: sourcePixelBuffer)
     let extent = inputImage.extent
@@ -278,6 +276,13 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
       outputImage = inputImage.applyingFilter("CIColorInvert")
     }
 
+    guard !outputImage.extent.isEmpty,
+          outputImage.extent.width.isFinite,
+          outputImage.extent.height.isFinite else {
+      // Fail closed if CoreImage failed to construct a valid filtered output image.
+      return .drop
+    }
+
     let sourceFormat = CVPixelBufferGetPixelFormatType(sourcePixelBuffer)
     let outputFormat = matchedNV12PixelFormat(for: sourceFormat)
     guard let destBuffer = poolCache.dequeue(
@@ -285,7 +290,8 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
       height: height,
       pixelFormat: outputFormat
     ) else {
-      return .passThrough
+      // Fail closed when the bounded pixel-buffer pool is exhausted under backpressure.
+      return .drop
     }
 
     CVBufferRemoveAllAttachments(destBuffer)

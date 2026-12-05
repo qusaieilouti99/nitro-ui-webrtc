@@ -22,6 +22,7 @@ extern "C" {
 #define NITRO_FRAME_CRYPTOR_BRIDGE_MAGIC 0x4E574331u /* 'NWC1' */
 #define NITRO_FRAME_CRYPTOR_BRIDGE_VERSION_1 1u
 #define NITRO_FRAME_CRYPTOR_BRIDGE_VERSION 2u
+#define NITRO_FRAME_CRYPTOR_BRIDGE_VERSION_3 3u
 
 typedef struct NitroFrameCryptorBridge {
   /* --- v1 ABI (fields 1..7, fixed layout) --- */
@@ -97,6 +98,16 @@ typedef struct NitroFrameCryptorBridge {
       size_t outCapacity,
       size_t* outWritten);
 } NitroFrameCryptorBridge;
+
+/**
+ * Optional v3 extension keeping v1/v2 `NitroFrameCryptorBridge` ABI byte-identical.
+ * Providers setting `base.version >= NITRO_FRAME_CRYPTOR_BRIDGE_VERSION_3` may supply
+ * `try_retain` (returning non-zero on success, 0 if tearing down) for atomic retain.
+ */
+typedef struct NitroFrameCryptorBridgeV3 {
+  NitroFrameCryptorBridge base;
+  int (*try_retain)(void* context);
+} NitroFrameCryptorBridgeV3;
 
 #ifdef __cplusplus
 }

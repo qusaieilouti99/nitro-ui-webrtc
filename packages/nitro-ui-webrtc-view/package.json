@@ -41,7 +41,7 @@
   "peerDependencies": {
     "nitro-core": ">=1.0.0-alpha.0",
     "nitro-ui-renderer": ">=0.3.0",
-    "nitro-ui-webrtc": "^0.1.0",
+    "nitro-ui-webrtc": ">=0.1.0 <1.0.0",
     "react": ">=19.0.0"
   },
   "devDependencies": {

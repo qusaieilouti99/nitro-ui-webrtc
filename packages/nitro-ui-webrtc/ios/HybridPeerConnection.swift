@@ -32,7 +32,11 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   private var isDrainingDataChannels = false
   private var pendingDataChannels: [any HybridDataChannelSpec] = []
   private var pendingDataChannelsHead = 0
-  private var receiverStreamIds: [String: [String]] = [:]
+  private var pendingTrackTransceivers: [String: RTCRtpTransceiver] = [:]
+  private var pendingAddTrackStreamIds: [String: [String]] = [:]
+  /// Strongly retains active `HybridRtpSender`s (each holding its canonical `HybridMediaStreamTrackSpec`)
+  /// so attached camera tracks keep capturing even if JS drops its references to both track and sender.
+  private var retainedSenders: [String: HybridRtpSender] = [:]
 
   private var iceCandidateListeners: [UInt64: any Callback<(IceCandidate?), Void>] = [:]
   private var trackListeners: [UInt64: any Callback<(TrackEvent), Void>] = [:]
@@ -65,12 +69,21 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   deinit {
     let shouldDecrement: Bool
     let shouldCloseNative: Bool
+    let sendersToRelease: [HybridRtpSender]
     lock.lock()
     shouldDecrement = !isClosed
     isClosed = true
     shouldCloseNative = !hasClosedNative
     hasClosedNative = true
+    sendersToRelease = Array(retainedSenders.values)
+    retainedSenders.removeAll()
+    pendingTrackTransceivers.removeAll()
+    pendingAddTrackStreamIds.removeAll()
     lock.unlock()
+
+    for sender in sendersToRelease {
+      sender.setRetainedTrack(nil)
+    }
 
     nativePeerConnection.delegate = nil
     if shouldCloseNative {
@@ -229,10 +242,13 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
         promise.reject(error: RuntimeError("PeerConnection is closed."))
         return
       }
-      self.nativePeerConnection.setRemoteDescription(native) { error in
+      self.nativePeerConnection.setRemoteDescription(native) { [weak self] error in
         if let error {
           promise.reject(error: RuntimeError(error.localizedDescription))
         } else {
+          // Race-free fallback: if Chromium emitted `didStartReceivingOn` without a paired
+          // `didAdd:streams:`, flush those tracks with empty `streamIds` before resolving.
+          self?.flushPendingTracksWithoutStreams()
           promise.resolve(result: ())
         }
       }
@@ -266,7 +282,10 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     if isClosedLocked() {
       throw RuntimeError("PeerConnection is closed.")
     }
-    let nativeConfig = WebRTCConverters.toNativeConfiguration(configuration)
+    let nativeConfig = WebRTCConverters.toNativeConfiguration(
+      configuration,
+      base: nativePeerConnection.configuration
+    )
     if !nativePeerConnection.setConfiguration(nativeConfig) {
       throw RuntimeError("setConfiguration() rejected by Chromium RTCPeerConnection.")
     }
@@ -314,6 +333,24 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     return promise
   }
 
+  func retainSender(_ sender: HybridRtpSender) {
+    lock.lock()
+    if !isClosed {
+      retainedSenders[sender.id] = sender
+    } else {
+      lock.unlock()
+      sender.setRetainedTrack(nil)
+      return
+    }
+    lock.unlock()
+  }
+
+  func releaseRetainedSender(id: String) {
+    lock.lock()
+    retainedSenders.removeValue(forKey: id)
+    lock.unlock()
+  }
+
   func addTrack(track: any HybridMediaStreamTrackSpec, streamIds: [String]?) throws -> any HybridRtpSenderSpec {
     let nativeTrack: RTCMediaStreamTrack
     if let video = track as? HybridVideoTrack {
@@ -326,7 +363,14 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     guard let sender = nativePeerConnection.add(nativeTrack, streamIds: streamIds ?? []) else {
       throw RuntimeError("addTrack() failed to create RTCRtpSender.")
     }
-    return try WebRTCConverters.wrapSender(sender, peerConnection: nativePeerConnection)
+    let wrappedSender = try WebRTCConverters.wrapSender(
+      sender,
+      peerConnection: nativePeerConnection,
+      ownerPeerConnection: self,
+      initialTrack: track
+    )
+    retainSender(wrappedSender)
+    return wrappedSender
   }
 
   func removeTrack(sender: any HybridRtpSenderSpec) throws {
@@ -334,6 +378,8 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
       throw RuntimeError("Invalid RtpSender passed to removeTrack().")
     }
     nativePeerConnection.removeTrack(hybridSender.nativeSender)
+    hybridSender.setRetainedTrack(nil)
+    releaseRetainedSender(id: hybridSender.id)
   }
 
   func addTransceiver(
@@ -363,6 +409,7 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     }
 
     let transceiver: RTCRtpTransceiver?
+    var attachedTrack: (any HybridMediaStreamTrackSpec)? = nil
     switch trackOrKind {
     case .first(let track):
       let nativeTrack: RTCMediaStreamTrack
@@ -373,6 +420,7 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
       } else {
         throw RuntimeError("Unsupported MediaStreamTrack passed to addTransceiver().")
       }
+      attachedTrack = track
       transceiver = nativePeerConnection.addTransceiver(with: nativeTrack, init: nativeInit)
     case .second(let kind):
       transceiver = nativePeerConnection.addTransceiver(
@@ -384,12 +432,30 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     guard let transceiver else {
       throw RuntimeError("addTransceiver() failed to create RTCRtpTransceiver.")
     }
-    return try WebRTCConverters.wrapTransceiver(transceiver, peerConnection: nativePeerConnection)
+    let wrappedTransceiver = try WebRTCConverters.wrapTransceiver(
+      transceiver,
+      peerConnection: nativePeerConnection,
+      ownerPeerConnection: self
+    )
+    if let attachedTrack {
+      let wrappedSender = try WebRTCConverters.wrapSender(
+        transceiver.sender,
+        peerConnection: nativePeerConnection,
+        ownerPeerConnection: self,
+        initialTrack: attachedTrack
+      )
+      retainSender(wrappedSender)
+    }
+    return wrappedTransceiver
   }
 
   func getSenders() throws -> [any HybridRtpSenderSpec] {
     return try nativePeerConnection.senders.map {
-      try WebRTCConverters.wrapSender($0, peerConnection: nativePeerConnection)
+      try WebRTCConverters.wrapSender(
+        $0,
+        peerConnection: nativePeerConnection,
+        ownerPeerConnection: self
+      )
     }
   }
 
@@ -401,7 +467,11 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
 
   func getTransceivers() throws -> [any HybridRtpTransceiverSpec] {
     return try nativePeerConnection.transceivers.map {
-      try WebRTCConverters.wrapTransceiver($0, peerConnection: nativePeerConnection)
+      try WebRTCConverters.wrapTransceiver(
+        $0,
+        peerConnection: nativePeerConnection,
+        ownerPeerConnection: self
+      )
     }
   }
 
@@ -594,6 +664,7 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   func close() throws {
     let shouldDecrement: Bool
     let shouldCloseNative: Bool
+    let sendersToRelease: [HybridRtpSender]
     lock.lock()
     shouldDecrement = !isClosed
     isClosed = true
@@ -602,13 +673,16 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     _connectionState = .closed
     _iceConnectionState = .closed
     _signalingState = .closed
+    sendersToRelease = Array(retainedSenders.values)
+    retainedSenders.removeAll()
     pendingIceCandidates.removeAll()
     pendingIceCandidatesHead = 0
     pendingTrackEvents.removeAll()
     pendingTrackEventsHead = 0
     pendingDataChannels.removeAll()
     pendingDataChannelsHead = 0
-    receiverStreamIds.removeAll()
+    pendingTrackTransceivers.removeAll()
+    pendingAddTrackStreamIds.removeAll()
     iceCandidateListeners.removeAll()
     trackListeners.removeAll()
     dataChannelListeners.removeAll()
@@ -618,6 +692,10 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     iceGatheringStateListeners.removeAll()
     signalingStateListeners.removeAll()
     lock.unlock()
+
+    for sender in sendersToRelease {
+      sender.setRetainedTrack(nil)
+    }
 
     nativePeerConnection.delegate = nil
     if shouldCloseNative {
@@ -866,16 +944,45 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
 
   func handleAddReceiver(_ receiver: RTCRtpReceiver, streams: [RTCMediaStream]) {
     let ids = streams.map { $0.streamId }
+    let receiverId = receiver.receiverId
+    let matchedTransceiver: RTCRtpTransceiver?
     lock.lock()
     if isClosed {
       lock.unlock()
       return
     }
-    if receiverStreamIds.count >= Self.maxPendingTrackEvents * 2 {
-      receiverStreamIds.removeAll()
+    if let stashed = pendingTrackTransceivers.removeValue(forKey: receiverId) {
+      matchedTransceiver = stashed
+    } else {
+      matchedTransceiver = nil
+      if pendingAddTrackStreamIds.count >= Self.maxPendingTrackEvents * 2 {
+        pendingAddTrackStreamIds.removeAll()
+      }
+      pendingAddTrackStreamIds[receiverId] = ids
     }
-    receiverStreamIds[receiver.receiverId] = ids
     lock.unlock()
+
+    if let matchedTransceiver {
+      emitTrackEvent(transceiver: matchedTransceiver, streamIds: ids)
+    }
+  }
+
+  private func flushPendingTracksWithoutStreams() {
+    let remaining: [RTCRtpTransceiver]
+    lock.lock()
+    if isClosed || pendingTrackTransceivers.isEmpty {
+      pendingAddTrackStreamIds.removeAll()
+      lock.unlock()
+      return
+    }
+    remaining = Array(pendingTrackTransceivers.values)
+    pendingTrackTransceivers.removeAll()
+    pendingAddTrackStreamIds.removeAll()
+    lock.unlock()
+
+    for transceiver in remaining {
+      emitTrackEvent(transceiver: transceiver, streamIds: [])
+    }
   }
 
   private func drainTrackEvents() {
@@ -913,17 +1020,33 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   }
 
   func handleTrack(transceiver: RTCRtpTransceiver) {
-    guard let nativeTrack = transceiver.receiver.track else {
-      return
-    }
+    let receiverId = transceiver.receiver.receiverId
+    let matchedStreamIds: [String]?
     lock.lock()
     if isClosed {
       lock.unlock()
       return
     }
-    let streamIds = receiverStreamIds.removeValue(forKey: transceiver.receiver.receiverId) ?? []
+    if let ids = pendingAddTrackStreamIds.removeValue(forKey: receiverId) {
+      matchedStreamIds = ids
+    } else {
+      matchedStreamIds = nil
+      if pendingTrackTransceivers.count >= Self.maxPendingTrackEvents * 2 {
+        pendingTrackTransceivers.removeAll()
+      }
+      pendingTrackTransceivers[receiverId] = transceiver
+    }
     lock.unlock()
 
+    if let matchedStreamIds {
+      emitTrackEvent(transceiver: transceiver, streamIds: matchedStreamIds)
+    }
+  }
+
+  private func emitTrackEvent(transceiver: RTCRtpTransceiver, streamIds: [String]) {
+    guard let nativeTrack = transceiver.receiver.track else {
+      return
+    }
     guard let wrappedTrack = try? WebRTCConverters.wrapTrack(nativeTrack),
           let wrappedReceiver = try? WebRTCConverters.wrapReceiver(
             transceiver.receiver,
@@ -931,7 +1054,8 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
           ),
           let wrappedTransceiver = try? WebRTCConverters.wrapTransceiver(
             transceiver,
-            peerConnection: nativePeerConnection
+            peerConnection: nativePeerConnection,
+            ownerPeerConnection: self
           ) else {
       return
     }

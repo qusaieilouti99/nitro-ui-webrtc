@@ -35,33 +35,78 @@ final class NitroWebRTCTrackRegistry: NSObject {
     let payload: ProcessorPayload
   }
 
+  private struct WeakTrackEntry {
+    let identity: ObjectIdentifier
+    weak var track: RTCVideoTrack?
+  }
+
+  private struct WeakSinkBinding {
+    weak var binding: NitroVideoSinkBinding?
+  }
+
   private static let defaultProcessorId = "__default__"
   private static let lock = NSLock()
   private static let hasProcessorsFlag = OSAllocatedUnfairLock(initialState: false)
   private static let hasAudioProcessorsFlag = OSAllocatedUnfairLock(initialState: false)
-  private static let tracks = NSMapTable<NSString, RTCVideoTrack>.strongToWeakObjects()
-  private static var registrationCounts: [String: Int] = [:]
+  private static var trackStacks: [String: [WeakTrackEntry]] = [:]
   private static var processorChains: [String: [ProcessorEntry]] = [:]
   private static var nextProcessorSequence: UInt64 = 1
-  private static var sinkBindings: [String: [UUID: NitroVideoSinkBinding]] = [:]
+  private static var sinkBindings: [String: [UUID: WeakSinkBinding]] = [:]
   private static var audioProcessors: [String: AudioProcessorBlock] = [:]
   private static var stopHandlers: [String: StopHandlerBlock] = [:]
   private static var externalMetadata: [String: ExternalTrackMetadata] = [:]
-  private static var nextCryptorToken: Int64 = 1
-  private static var cryptorBridges: [Int64: Int64] = [:]
-  private static var activeCryptorRetains: [Int64: Int] = [:]
 
   static var hasProcessors: Bool {
     return hasProcessorsFlag.withLock { $0 }
+  }
+
+  private static func liveBindingsLocked(for trackId: String) -> [NitroVideoSinkBinding] {
+    guard var map = sinkBindings[trackId] else { return [] }
+    var live: [NitroVideoSinkBinding] = []
+    var deadIds: [UUID] = []
+    for (id, weakBox) in map {
+      if let binding = weakBox.binding {
+        live.append(binding)
+      } else {
+        deadIds.append(id)
+      }
+    }
+    if !deadIds.isEmpty {
+      for id in deadIds {
+        map.removeValue(forKey: id)
+      }
+      if map.isEmpty {
+        sinkBindings.removeValue(forKey: trackId)
+      } else {
+        sinkBindings[trackId] = map
+      }
+    }
+    return live
+  }
+
+  private static func activeTrackLocked(for trackId: String) -> RTCVideoTrack? {
+    guard var stack = trackStacks[trackId] else { return nil }
+    let originalCount = stack.count
+    stack.removeAll { $0.track == nil }
+    if stack.isEmpty {
+      trackStacks.removeValue(forKey: trackId)
+      return nil
+    }
+    if stack.count != originalCount {
+      trackStacks[trackId] = stack
+    }
+    return stack.last?.track
   }
 
   static func register(_ track: RTCVideoTrack) {
     let id = track.trackId
     let bindingsToAttach: [NitroVideoSinkBinding]
     lock.lock()
-    tracks.setObject(track, forKey: id as NSString)
-    registrationCounts[id, default: 0] += 1
-    bindingsToAttach = sinkBindings[id].map { Array($0.values) } ?? []
+    var stack = trackStacks[id] ?? []
+    stack.removeAll { $0.track == nil }
+    stack.append(WeakTrackEntry(identity: ObjectIdentifier(track), track: track))
+    trackStacks[id] = stack
+    bindingsToAttach = liveBindingsLocked(for: id)
     lock.unlock()
 
     for binding in bindingsToAttach {
@@ -69,17 +114,38 @@ final class NitroWebRTCTrackRegistry: NSObject {
     }
   }
 
+  static func unregister(_ track: RTCVideoTrack) {
+    unregister(trackId: track.trackId, trackIdentity: ObjectIdentifier(track))
+  }
+
   static func unregister(trackId: String) {
+    unregister(trackId: trackId, trackIdentity: nil)
+  }
+
+  private static func unregister(trackId: String, trackIdentity: ObjectIdentifier?) {
     var detachedProcessors: [NitroVideoFrameProcessor] = []
     var bindingsToDetach: [NitroVideoSinkBinding] = []
+    var bindingsToRebind: [NitroVideoSinkBinding] = []
     var evictedTrack: RTCVideoTrack?
+    var survivingTrack: RTCVideoTrack?
 
     lock.lock()
-    let remaining = (registrationCounts[trackId] ?? 1) - 1
-    if remaining <= 0 {
-      registrationCounts.removeValue(forKey: trackId)
-      evictedTrack = tracks.object(forKey: trackId as NSString)
-      tracks.removeObject(forKey: trackId as NSString)
+    var stack = trackStacks[trackId] ?? []
+    let previousActive = stack.last(where: { $0.track != nil })?.track
+    if let targetId = trackIdentity {
+      if let idx = stack.lastIndex(where: { $0.identity == targetId }) {
+        stack.remove(at: idx)
+      } else if !stack.isEmpty {
+        stack.removeLast()
+      }
+    } else if !stack.isEmpty {
+      stack.removeLast()
+    }
+    stack.removeAll { $0.track == nil }
+
+    if stack.isEmpty {
+      trackStacks.removeValue(forKey: trackId)
+      evictedTrack = previousActive
       if let removedChain = processorChains.removeValue(forKey: trackId) {
         for entry in removedChain {
           if case .spi(let proc) = entry.payload {
@@ -89,16 +155,27 @@ final class NitroWebRTCTrackRegistry: NSObject {
       }
       stopHandlers.removeValue(forKey: trackId)
       externalMetadata.removeValue(forKey: trackId)
-      bindingsToDetach = sinkBindings[trackId].map { Array($0.values) } ?? []
+      bindingsToDetach = liveBindingsLocked(for: trackId)
       let nonEmpty = !processorChains.isEmpty
       hasProcessorsFlag.withLock { $0 = nonEmpty }
     } else {
-      registrationCounts[trackId] = remaining
+      trackStacks[trackId] = stack
+      let nextActive = stack.last?.track
+      survivingTrack = nextActive
+      if let nextActive, nextActive !== previousActive {
+        bindingsToRebind = liveBindingsLocked(for: trackId)
+      }
     }
     lock.unlock()
 
-    for binding in bindingsToDetach {
-      binding.detach(from: evictedTrack)
+    if let survivingTrack {
+      for binding in bindingsToRebind {
+        binding.attach(to: survivingTrack)
+      }
+    } else {
+      for binding in bindingsToDetach {
+        binding.detach(from: evictedTrack)
+      }
     }
     for proc in detachedProcessors {
       proc.onDetach(trackId: trackId)
@@ -134,9 +211,9 @@ final class NitroWebRTCTrackRegistry: NSObject {
     let existingTrack: RTCVideoTrack?
     lock.lock()
     var map = sinkBindings[trackId] ?? [:]
-    map[bindingId] = binding
+    map[bindingId] = WeakSinkBinding(binding: binding)
     sinkBindings[trackId] = map
-    existingTrack = tracks.object(forKey: trackId as NSString)
+    existingTrack = activeTrackLocked(for: trackId)
     lock.unlock()
 
     if let existingTrack {
@@ -186,7 +263,7 @@ final class NitroWebRTCTrackRegistry: NSObject {
   static func track(forId trackId: String) -> AnyObject? {
     lock.lock()
     defer { lock.unlock() }
-    return tracks.object(forKey: trackId as NSString)
+    return activeTrackLocked(for: trackId)
   }
 
   @objc(registerStopHandlerForTrackId:block:)
@@ -498,105 +575,39 @@ final class NitroWebRTCTrackRegistry: NSObject {
     WebRTCEngine.shared.adjustVideoViews(delta)
   }
 
-  // MARK: - Opaque FrameCryptor Handle Registry (TOCTOU-safe v2 retain/release)
+  // MARK: - Opaque FrameCryptor Handle Registry (backed by canonical NitroWebRTCSPIC C registry)
 
   /// Registers a native `NitroFrameCryptorBridge*` pointer and returns a non-zero opaque token.
   /// JS passes only this token into `RtpSender.setNativeFrameEncryptor` / `RtpReceiver.setNativeFrameDecryptor`
   /// so arbitrary JS integers can never be dereferenced as raw pointers in Chromium.
   static func registerCryptorBridge(_ rawPtr: Int64) -> Int64 {
-    guard rawPtr != 0 else { return 0 }
-    lock.lock()
-    defer { lock.unlock() }
-    let token = nextCryptorToken
-    nextCryptorToken &+= 1
-    if nextCryptorToken <= 0 {
-      nextCryptorToken = 1
-    }
-    cryptorBridges[token] = rawPtr
-    return token
+    return nitro_webrtc_register_frame_cryptor_bridge(rawPtr)
   }
 
   static func unregisterCryptorBridge(token: Int64) {
-    guard token != 0 else { return }
-    lock.lock()
-    cryptorBridges.removeValue(forKey: token)
-    lock.unlock()
+    nitro_webrtc_unregister_frame_cryptor_bridge(token)
   }
 
   static func resolveCryptorBridge(token: Int64) -> Int64? {
-    guard token != 0 else { return nil }
-    lock.lock()
-    defer { lock.unlock() }
-    return cryptorBridges[token]
+    let rawPtr = nitro_webrtc_resolve_frame_cryptor_bridge(token)
+    return rawPtr == 0 ? nil : rawPtr
   }
 
-  /// Resolves `token` and, for v2+ `NitroFrameCryptorBridge` instances, invokes `bridge->retain`
-  /// under the registry lock to close the TOCTOU window between lookup and Chromium attachment.
-  static func retainCryptorBridge(token: Int64) -> Int64? {
-    guard token != 0 else { return nil }
-    lock.lock()
-    defer { lock.unlock() }
-    guard let rawPtr = cryptorBridges[token], rawPtr != 0 else { return nil }
-    let address = UInt(bitPattern: Int(truncatingIfNeeded: rawPtr))
-    if let ptr = UnsafePointer<NitroFrameCryptorBridge>(bitPattern: address) {
-      let bridge = ptr.pointee
-      if bridge.magic == NITRO_FRAME_CRYPTOR_BRIDGE_MAGIC,
-         bridge.version >= NITRO_FRAME_CRYPTOR_BRIDGE_VERSION,
-         let retainFn = bridge.retain,
-         bridge.release != nil {
-        retainFn(bridge.context)
-        activeCryptorRetains[rawPtr, default: 0] += 1
-      }
-    }
-    return rawPtr
-  }
-
-  /// Releases a temporary v2 retain previously acquired by `retainCryptorBridge(token:)`.
-  /// Invokes `bridge->release` strictly outside `lock` to prevent deadlock if dropping the last
-  /// reference triggers `~CryptorCore()` -> `nitro_webrtc_unregister_frame_cryptor_bridge`.
-  static func releaseCryptorBridge(rawPtr: Int64) {
-    guard rawPtr != 0 else { return }
-    var releaseFn: (@convention(c) (UnsafeMutableRawPointer?) -> Void)?
-    var context: UnsafeMutableRawPointer?
-    lock.lock()
-    if let count = activeCryptorRetains[rawPtr], count > 0 {
-      if count == 1 {
-        activeCryptorRetains.removeValue(forKey: rawPtr)
-      } else {
-        activeCryptorRetains[rawPtr] = count - 1
-      }
-      let address = UInt(bitPattern: Int(truncatingIfNeeded: rawPtr))
-      if let ptr = UnsafePointer<NitroFrameCryptorBridge>(bitPattern: address) {
-        let bridge = ptr.pointee
-        releaseFn = bridge.release
-        context = bridge.context
-      }
-    }
-    lock.unlock()
-    releaseFn?(context)
-  }
-
-  /// Scoped helper ensuring every `retainCryptorBridge` is paired with `releaseCryptorBridge`.
+  /// Scoped helper ensuring every `nitro_webrtc_retain_frame_cryptor_bridge` is paired
+  /// with `nitro_webrtc_release_frame_cryptor_bridge`.
   static func withRetainedCryptorBridge<T>(
     token: Int64,
     _ body: (Int64) throws -> T
   ) throws -> T? {
-    guard let rawPtr = retainCryptorBridge(token: token) else {
-      return nil
+    guard token != 0 else { return nil }
+    var wasRetained: Int32 = 0
+    let rawPtr = nitro_webrtc_retain_frame_cryptor_bridge(token, &wasRetained)
+    guard rawPtr != 0 else { return nil }
+    defer {
+      nitro_webrtc_release_frame_cryptor_bridge(rawPtr, wasRetained)
     }
-    defer { releaseCryptorBridge(rawPtr: rawPtr) }
     return try body(rawPtr)
   }
-}
-
-@_cdecl("nitro_webrtc_register_frame_cryptor_bridge")
-public func nitroWebRTCRegisterFrameCryptorBridge(_ rawPtr: Int64) -> Int64 {
-  return NitroWebRTCTrackRegistry.registerCryptorBridge(rawPtr)
-}
-
-@_cdecl("nitro_webrtc_unregister_frame_cryptor_bridge")
-public func nitroWebRTCUnregisterFrameCryptorBridge(_ token: Int64) {
-  NitroWebRTCTrackRegistry.unregisterCryptorBridge(token: token)
 }
 
 /// Zero-overhead capturer delegate proxy that invokes any registered native video

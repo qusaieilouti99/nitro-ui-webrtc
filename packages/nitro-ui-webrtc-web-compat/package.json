@@ -34,7 +34,7 @@
     "directory": "packages/nitro-ui-webrtc-web-compat"
   },
   "peerDependencies": {
-    "nitro-ui-webrtc": "^0.1.0"
+    "nitro-ui-webrtc": ">=0.1.0 <1.0.0"
   },
   "devDependencies": {
     "nitro-ui-webrtc": "workspace:*",

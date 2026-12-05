@@ -15,8 +15,9 @@ class HybridDataChannel(
   subprotocol: String = "",
   ordered: Boolean = true,
 ) : HybridDataChannelSpec() {
+  private val nativeLock = Any()
   private val lock = Any()
-  private var isClosed = false
+  @Volatile private var isClosed = false
   private val nativeDisposed = AtomicBoolean(false)
 
   @Volatile private var lastKnownId: Int = nativeChannel.id()
@@ -31,7 +32,8 @@ class HybridDataChannel(
   private class PendingBinaryItem(val data: ArrayBuffer, val byteCount: Long)
 
   private var _bufferedAmountLowThreshold: Long = 0L
-  private var _previousBufferedAmount: Long = _bufferedAmount
+  private var _sendGeneration: Long = 0L
+  private var _lastLowFiredGeneration: Long = 0L
   private var _hasEverAttachedTextListener = false
   private var _hasEverAttachedBinaryListener = false
   private var _isDrainingTextMessages = false
@@ -61,14 +63,19 @@ class HybridDataChannel(
       if (isClosed || nativeDisposed.get()) {
         return lastKnownId.toDouble()
       }
-      return try {
-        val current = nativeChannel.id()
-        if (current >= 0) {
-          lastKnownId = current
+      return synchronized(nativeLock) {
+        if (isClosed || nativeDisposed.get()) {
+          return@synchronized lastKnownId.toDouble()
         }
-        current.toDouble()
-      } catch (_: Throwable) {
-        lastKnownId.toDouble()
+        try {
+          val current = nativeChannel.id()
+          if (current >= 0) {
+            lastKnownId = current
+          }
+          current.toDouble()
+        } catch (_: Throwable) {
+          lastKnownId.toDouble()
+        }
       }
     }
 
@@ -85,45 +92,84 @@ class HybridDataChannel(
     get() = _readyState
 
   override val bufferedAmount: Double
-    get() = _bufferedAmount.toDouble()
+    get() {
+      if (isClosed || nativeDisposed.get()) {
+        return _bufferedAmount.toDouble()
+      }
+      return synchronized(nativeLock) {
+        if (isClosed || nativeDisposed.get()) {
+          return@synchronized _bufferedAmount.toDouble()
+        }
+        try {
+          val current = nativeChannel.bufferedAmount()
+          _bufferedAmount = current
+          current.toDouble()
+        } catch (_: Throwable) {
+          _bufferedAmount.toDouble()
+        }
+      }
+    }
 
   override var bufferedAmountLowThreshold: Double
     get() = synchronized(lock) { _bufferedAmountLowThreshold.toDouble() }
     set(value) {
-      synchronized(lock) { _bufferedAmountLowThreshold = value.toLong().coerceAtLeast(0L) }
+      synchronized(lock) {
+        _bufferedAmountLowThreshold = value.toLong().coerceAtLeast(0L)
+        if (_bufferedAmount > _bufferedAmountLowThreshold) {
+          _lastLowFiredGeneration = 0L
+        }
+      }
     }
 
   override fun sendText(text: String): Boolean {
-    if (nativeDisposed.get()) return false
+    if (isClosed || nativeDisposed.get()) return false
     val bytes = text.toByteArray(StandardCharsets.UTF_8)
     val buffer = NativeDataChannel.Buffer(ByteBuffer.wrap(bytes), false)
-    val sent = nativeChannel.send(buffer)
-    if (sent && !nativeDisposed.get()) {
-      try {
-        val current = nativeChannel.bufferedAmount()
-        _bufferedAmount = current
-        synchronized(lock) { _previousBufferedAmount = current }
-      } catch (_: Throwable) {
+    return synchronized(nativeLock) {
+      if (isClosed || nativeDisposed.get()) return@synchronized false
+      synchronized(lock) {
+        _sendGeneration += 1L
+        if (_sendGeneration == 0L) _sendGeneration = 1L
       }
+      val sent = try {
+        nativeChannel.send(buffer)
+      } catch (_: Throwable) {
+        false
+      }
+      if (sent && !nativeDisposed.get()) {
+        try {
+          _bufferedAmount = nativeChannel.bufferedAmount()
+        } catch (_: Throwable) {
+        }
+      }
+      sent
     }
-    return sent
   }
 
   override fun sendBinary(data: ArrayBuffer): Boolean {
-    if (nativeDisposed.get()) return false
+    if (isClosed || nativeDisposed.get()) return false
     // Zero-copy direct ByteBuffer handoff — Chromium copies synchronously into webrtc::DataBuffer.
     val byteBuffer = data.getBuffer(false)
     val buffer = NativeDataChannel.Buffer(byteBuffer, true)
-    val sent = nativeChannel.send(buffer)
-    if (sent && !nativeDisposed.get()) {
-      try {
-        val current = nativeChannel.bufferedAmount()
-        _bufferedAmount = current
-        synchronized(lock) { _previousBufferedAmount = current }
-      } catch (_: Throwable) {
+    return synchronized(nativeLock) {
+      if (isClosed || nativeDisposed.get()) return@synchronized false
+      synchronized(lock) {
+        _sendGeneration += 1L
+        if (_sendGeneration == 0L) _sendGeneration = 1L
       }
+      val sent = try {
+        nativeChannel.send(buffer)
+      } catch (_: Throwable) {
+        false
+      }
+      if (sent && !nativeDisposed.get()) {
+        try {
+          _bufferedAmount = nativeChannel.bufferedAmount()
+        } catch (_: Throwable) {
+        }
+      }
+      sent
     }
-    return sent
   }
 
   override fun addOnTextMessageListener(listener: Callback<(String) -> Unit>): ListenerSubscription {
@@ -199,13 +245,15 @@ class HybridDataChannel(
   }
 
   override fun close() {
-    if (!nativeDisposed.get()) {
-      try {
-        val currentId = nativeChannel.id()
-        if (currentId >= 0) {
-          lastKnownId = currentId
+    synchronized(nativeLock) {
+      if (!nativeDisposed.get()) {
+        try {
+          val currentId = nativeChannel.id()
+          if (currentId >= 0) {
+            lastKnownId = currentId
+          }
+        } catch (_: Throwable) {
         }
-      } catch (_: Throwable) {
       }
     }
     val shouldDecrement: Boolean
@@ -239,50 +287,64 @@ class HybridDataChannel(
     if (!nativeDisposed.compareAndSet(false, true)) return
     val ch = nativeChannel
     WebRTCEngine.signalingExecutor.execute {
-      try {
-        ch.unregisterObserver()
-      } catch (_: Throwable) {
-      }
-      try {
-        ch.close()
-      } catch (_: Throwable) {
-      }
-      try {
-        ch.dispose()
-      } catch (_: Throwable) {
+      synchronized(nativeLock) {
+        try {
+          ch.unregisterObserver()
+        } catch (_: Throwable) {
+        }
+        try {
+          ch.close()
+        } catch (_: Throwable) {
+        }
+        try {
+          ch.dispose()
+        } catch (_: Throwable) {
+        }
       }
     }
   }
 
   internal fun handleBufferedAmountChange(previousAmount: Long) {
-    if (nativeDisposed.get()) return
-    val current = try {
-      nativeChannel.bufferedAmount()
-    } catch (_: Throwable) {
-      return
+    if (isClosed || nativeDisposed.get()) return
+    val current = synchronized(nativeLock) {
+      if (isClosed || nativeDisposed.get()) return
+      try {
+        nativeChannel.bufferedAmount()
+      } catch (_: Throwable) {
+        return
+      }
     }
     _bufferedAmount = current
     val listeners = synchronized(lock) {
       if (isClosed) return
-      val prev = maxOf(_previousBufferedAmount, previousAmount)
-      val crossedDown = prev > _bufferedAmountLowThreshold &&
-        current <= _bufferedAmountLowThreshold
-      _previousBufferedAmount = current
-      if (crossedDown) bufferedLowListeners.values.toList() else emptyList()
+      if (current > _bufferedAmountLowThreshold) {
+        _lastLowFiredGeneration = 0L
+        emptyList()
+      } else if (previousAmount > _bufferedAmountLowThreshold &&
+        (_lastLowFiredGeneration == 0L || _lastLowFiredGeneration != _sendGeneration)
+      ) {
+        _lastLowFiredGeneration = if (_sendGeneration == 0L) 1L else _sendGeneration
+        bufferedLowListeners.values.toList()
+      } else {
+        emptyList()
+      }
     }
     listeners.forEach { it.callAndForget() }
   }
 
   internal fun handleStateChange() {
-    if (nativeDisposed.get()) return
-    val mapped = try {
-      val currentId = nativeChannel.id()
-      if (currentId >= 0) {
-        lastKnownId = currentId
+    if (isClosed || nativeDisposed.get()) return
+    val mapped = synchronized(nativeLock) {
+      if (isClosed || nativeDisposed.get()) return
+      try {
+        val currentId = nativeChannel.id()
+        if (currentId >= 0) {
+          lastKnownId = currentId
+        }
+        WebRTCConverters.toDataChannelState(nativeChannel.state())
+      } catch (_: Throwable) {
+        return
       }
-      WebRTCConverters.toDataChannelState(nativeChannel.state())
-    } catch (_: Throwable) {
-      return
     }
     val listeners = synchronized(lock) {
       if (isClosed) return

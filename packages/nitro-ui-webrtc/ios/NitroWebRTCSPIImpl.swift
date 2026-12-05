@@ -167,9 +167,10 @@ final class ClosureRegistrationToken: NitroRegistrationToken {
 }
 
 /// Adapts a `NitroVideoSink` onto Chromium's `RTCVideoRenderer` with immediate invalidation on cancel.
+/// Holds `sink` weakly so a view/sink retaining its `NitroRegistrationToken` cannot form a reference cycle.
 private final class RTCSinkRendererAdapter: NSObject, RTCVideoRenderer {
   private let lock = NSLock()
-  private var sink: NitroVideoSink?
+  private weak var sink: NitroVideoSink?
 
   init(sink: NitroVideoSink) {
     self.sink = sink
@@ -374,7 +375,11 @@ private final class NitroExternalVideoSourceImpl: NitroExternalVideoSource {
     }
     NitroWebRTCTrackRegistry.registerStopHandler(forTrackId: trackId, block: nil)
     NitroWebRTCTrackRegistry.clearExternalTrackMetadata(trackId: trackId)
-    NitroWebRTCTrackRegistry.unregister(trackId: trackId)
+    if let activeTrack {
+      NitroWebRTCTrackRegistry.unregister(activeTrack)
+    } else {
+      NitroWebRTCTrackRegistry.unregister(trackId: trackId)
+    }
   }
 
   private func handleStopFromTrack() {

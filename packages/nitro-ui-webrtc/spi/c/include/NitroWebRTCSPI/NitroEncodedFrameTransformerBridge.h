@@ -96,6 +96,14 @@ typedef struct NitroEncodedFrameTransformerBridge {
    * If NULL, the caller allocates at least `input_size` bytes.
    */
   size_t (*max_output_byte_size)(void* context, size_t input_size);
+
+  /**
+   * Optional fallible atomic retain (e.g. `weak_from_this().lock()`).
+   * Returns non-zero if a strong reference was acquired, or 0 if tearing down.
+   * Checked only when `struct_size` includes this field and `try_retain != NULL`;
+   * falls back to `retain` otherwise.
+   */
+  int (*try_retain)(void* context);
 } NitroEncodedFrameTransformerBridge;
 
 #ifdef __cplusplus

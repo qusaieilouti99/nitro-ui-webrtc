@@ -27,13 +27,28 @@ let package = Package(
   dependencies: [
     .package(path: "../nitro-core"),
     // Pure upstream Chromium WebRTC M150 XCFramework with ABI-stable NitroFrameCryptorBridge E2EE hooks.
-    .package(url: "https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework.git", "150.7871.2"..<"150.7872.0"),
+    .package(url: "https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework.git", "150.7871.3"..<"150.7872.0"),
   ],
   targets: [
     .target(
       name: "NitroWebRTCSPIC",
       path: "spi/c",
-      publicHeadersPath: "include"
+      publicHeadersPath: "include",
+      linkerSettings: [
+        .unsafeFlags([
+          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_spi_version",
+          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_register_frame_cryptor_bridge",
+          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_unregister_frame_cryptor_bridge",
+          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_resolve_frame_cryptor_bridge",
+          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_retain_frame_cryptor_bridge",
+          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_release_frame_cryptor_bridge",
+          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_register_frame_transformer_bridge",
+          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_unregister_frame_transformer_bridge",
+          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_resolve_frame_transformer_bridge",
+          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_retain_frame_transformer_bridge",
+          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_release_frame_transformer_bridge",
+        ]),
+      ]
     ),
     .target(
       name: "NitroWebRTCSPI",
@@ -80,12 +95,6 @@ let package = Package(
         .unsafeFlags([
           "-Xfrontend", "-clang-header-expose-module",
           "-Xfrontend", "NitroModules=NitroModules-Swift.h",
-        ]),
-      ],
-      linkerSettings: [
-        .unsafeFlags([
-          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_register_frame_cryptor_bridge",
-          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_unregister_frame_cryptor_bridge",
         ]),
       ]
     ),

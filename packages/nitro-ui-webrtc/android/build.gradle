@@ -10,8 +10,8 @@ import java.util.zip.ZipFile
 //
 // Enterprises and air-gapped CI mirrors can override the GitHub Releases download by setting:
 //   -PnitroWebRtcMavenCoord=com.example:libwebrtc:M150-e2ee
-def nitroWebRtcVersion = "M150-v2-e2ee"
-def nitroWebRtcUrl = "https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/download/webrtc-${nitroWebRtcVersion}/libwebrtc.aar"
+def nitroWebRtcVersion = "150.7871.2"
+def nitroWebRtcUrl = "https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework/releases/download/${nitroWebRtcVersion}/libwebrtc.aar"
 def nitroWebRtcSha256 = "d64945f3808d605be29c340cf2ab51826d127d39b7106b20cbf05c2ffdb019e2"
 def nitroShortSha = nitroWebRtcSha256.take(12)
 

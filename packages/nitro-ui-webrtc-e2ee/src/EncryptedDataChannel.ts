@@ -239,6 +239,10 @@ function toHexPreview(buffer: ArrayBuffer, maxBytes: number = 20): string {
  * Supports live toggling of `enabled` mid-call so peers can switch between plaintext
  * and authenticated AES-256-GCM while rejecting unencrypted plaintext downgrade attacks
  * whenever local E2EE is enabled.
+ *
+ * NOTE: `EncryptedDataChannel.enabled` is strictly local to this DataChannel wrapper and
+ * NEVER mutates the underlying `FrameCryptor.enabled` flag, so toggling DataChannel E2EE
+ * cannot accidentally disable RTP media encryption on a shared `FrameCryptor`.
  */
 export class EncryptedDataChannel {
   private readonly channel: DataChannelLike
@@ -263,10 +267,6 @@ export class EncryptedDataChannel {
     const initialEnabled =
       typeof options === 'boolean' ? options : (options.enabled ?? true)
     this._enabled = initialEnabled
-    this.encryptor.enabled = initialEnabled
-    if (this.decryptor !== this.encryptor) {
-      this.decryptor.enabled = initialEnabled
-    }
   }
 
   get enabled(): boolean {
@@ -275,10 +275,6 @@ export class EncryptedDataChannel {
 
   set enabled(value: boolean) {
     this._enabled = value
-    this.encryptor.enabled = value
-    if (this.decryptor !== this.encryptor) {
-      this.decryptor.enabled = value
-    }
   }
 
   /** Sends text encrypted with C++20 SFrame AES-256-GCM when enabled, or plaintext when disabled. */

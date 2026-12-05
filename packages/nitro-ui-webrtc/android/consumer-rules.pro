@@ -26,4 +26,6 @@
 -keep interface com.margelo.nitro.webrtc.** { *; }
 -keepclassmembers class com.margelo.nitro.webrtc.WebRTCEngine {
   private static native long nativeResolveCryptorBridge(long);
+  private static native long nativeRetainCryptorBridge(long, boolean[]);
+  private static native void nativeReleaseCryptorBridge(long, boolean);
 }

@@ -16,7 +16,7 @@ import org.webrtc.VideoTrack as NativeVideoTrack
 import kotlin.math.abs
 
 class HybridVideoTrack(
-  internal val nativeVideoTrack: NativeVideoTrack,
+  nativeVideoTrack: NativeVideoTrack,
   private var capturer: CameraVideoCapturer? = null,
   private var surfaceTextureHelper: SurfaceTextureHelper? = null,
   private var videoSource: VideoSource? = null,
@@ -29,7 +29,14 @@ class HybridVideoTrack(
   private var onStopCallback: (() -> Unit)? = null,
   initialHasTorch: Boolean = false,
   initialMaxZoom: Double = 1.0,
+  internal val ownerPcId: Long? = null,
 ) : HybridVideoTrackSpec() {
+  @Volatile
+  internal var nativeVideoTrack: NativeVideoTrack = nativeVideoTrack
+    private set
+
+  private val ownsNativeJavaHandle: Boolean = (capturer != null || isLocalSource)
+
   override val isLocal: Boolean = isLocalSource
 
   private val cachedId: String = nativeVideoTrack.id()
@@ -84,11 +91,39 @@ class HybridVideoTrack(
     get() = _enabled
     set(value) {
       _enabled = value
+      val track = synchronized(lock) { nativeVideoTrack }
       try {
-        nativeVideoTrack.setEnabled(value)
+        if (WebRTCConverters.isTrackAlive(track)) {
+          track.setEnabled(value)
+        }
       } catch (_: Throwable) {
       }
     }
+
+  /**
+   * Atomically rebinds this wrapper's live Java `VideoTrack` handle when Android libwebrtc
+   * disposes previously returned `RtpReceiver`/`RtpTransceiver` track handles during list refresh,
+   * and re-attaches active video sinks to the fresh Java handle.
+   */
+  internal fun updateNativeTrack(freshTrack: NativeVideoTrack) {
+    if (!WebRTCConverters.isTrackAlive(freshTrack)) return
+    val previousTrack: NativeVideoTrack
+    val shouldRebindRegistry: Boolean
+    synchronized(lock) {
+      if (isStopped) return
+      val current = nativeVideoTrack
+      if (current === freshTrack) return
+      if (ownsNativeJavaHandle && WebRTCConverters.isTrackAlive(current)) {
+        return
+      }
+      previousTrack = current
+      nativeVideoTrack = freshTrack
+      shouldRebindRegistry = !hasUnregistered
+    }
+    if (shouldRebindRegistry) {
+      WebRTCEngine.rebindVideoTrack(cachedId, previousTrack, freshTrack)
+    }
+  }
 
   /** Updates source-driven muted state independently of [enabled] and notifies listeners. */
   internal fun setSourceMuted(muted: Boolean) {
@@ -115,6 +150,7 @@ class HybridVideoTrack(
   internal fun notifyExternalEnded() {
     val listenersToNotify: List<Callback<() -> Unit>>
     val shouldUnregister: Boolean
+    val trackToDisable: NativeVideoTrack
     synchronized(lock) {
       if (isStopped) return
       isStopped = true
@@ -122,17 +158,20 @@ class HybridVideoTrack(
       _enabled = false
       shouldUnregister = !hasUnregistered
       hasUnregistered = true
+      trackToDisable = nativeVideoTrack
       onStopCallback = null
       listenersToNotify = endedListeners.values.toList()
       endedListeners.clear()
       muteListeners.clear()
     }
     try {
-      nativeVideoTrack.setEnabled(false)
+      if (WebRTCConverters.isTrackAlive(trackToDisable)) {
+        trackToDisable.setEnabled(false)
+      }
     } catch (_: Throwable) {
     }
     if (shouldUnregister) {
-      WebRTCEngine.unregisterVideoTrack(cachedId)
+      WebRTCEngine.unregisterVideoTrack(cachedId, trackToDisable)
       WebRTCEngine.adjustVideoTracks(-1)
     }
     listenersToNotify.forEach { it.callAndForget() }
@@ -145,6 +184,7 @@ class HybridVideoTrack(
     val sourceToDispose: VideoSource?
     val stopHandler: (() -> Unit)?
     val shouldUnregister: Boolean
+    val trackToDisable: NativeVideoTrack
 
     synchronized(lock) {
       if (isStopped) return
@@ -153,6 +193,7 @@ class HybridVideoTrack(
       _enabled = false
       shouldUnregister = !hasUnregistered
       hasUnregistered = true
+      trackToDisable = nativeVideoTrack
       capturerToStop = capturer
       helperToDispose = surfaceTextureHelper
       sourceToDispose = videoSource
@@ -167,12 +208,14 @@ class HybridVideoTrack(
     }
 
     try {
-      nativeVideoTrack.setEnabled(false)
+      if (WebRTCConverters.isTrackAlive(trackToDisable)) {
+        trackToDisable.setEnabled(false)
+      }
     } catch (_: Throwable) {
     }
 
     if (shouldUnregister) {
-      WebRTCEngine.unregisterVideoTrack(cachedId)
+      WebRTCEngine.unregisterVideoTrack(cachedId, trackToDisable)
       WebRTCEngine.adjustVideoTracks(-1)
     }
 
@@ -214,15 +257,17 @@ class HybridVideoTrack(
     } else {
       // Wrapper GC/dispose must NEVER stop an external source (only explicit JS `track.stop()` does).
       val shouldUnregister: Boolean
+      val trackToUnregister: NativeVideoTrack
       synchronized(lock) {
         shouldUnregister = !hasUnregistered
         hasUnregistered = true
+        trackToUnregister = nativeVideoTrack
         onStopCallback = null
         endedListeners.clear()
         muteListeners.clear()
       }
       if (shouldUnregister) {
-        WebRTCEngine.unregisterVideoTrack(cachedId)
+        WebRTCEngine.unregisterVideoTrack(cachedId, trackToUnregister)
         WebRTCEngine.adjustVideoTracks(-1)
       }
     }

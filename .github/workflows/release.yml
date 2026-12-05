@@ -19,13 +19,11 @@ on:
         required: false
         default: true
 
-permissions:
-  contents: write
-  id-token: write
-
 jobs:
   verify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -39,36 +37,51 @@ jobs:
       - name: Verify specs, types, and JS tests
         run: |
           bun run specs
-          git diff --exit-code packages/*/nitrogen
+          git status --short packages/*/nitrogen
+          test -z "$(git status --porcelain packages/*/nitrogen)"
           bun run typecheck
           bun run test
-      - name: Run C++20 E2EE Tests (HW + portable, ASan + UBSan + TSan)
+      - name: Run C++20 E2EE Tests (OpenSSL, ASan + UBSan + TSan)
         run: |
           set -euo pipefail
-          for MODE in "" "-DSFRAME_CRYPTO_FORCE_PORTABLE=1"; do
-            clang++ -std=c++20 -O2 -Wall -Wextra $MODE \
-              -fsanitize=address,undefined -fno-omit-frame-pointer \
-              -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
-              -Ipackages/nitro-ui-webrtc/spi/c/include \
-              packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
-              packages/nitro-ui-webrtc-e2ee/test/cpp/sframe_crypto_test.cpp \
-              -o /tmp/sframe_crypto_test
-            /tmp/sframe_crypto_test
+          OPENSSL_FLAGS="$(pkg-config --cflags --libs openssl 2>/dev/null || echo "-lcrypto")"
+          clang++ -std=c++20 -O2 -Wall -Wextra -Werror -DNITRO_E2EE_USE_OPENSSL=1 \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
+            -Ipackages/nitro-ui-webrtc/spi/c/include \
+            packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
+            packages/nitro-ui-webrtc-e2ee/test/cpp/sframe_crypto_test.cpp \
+            $OPENSSL_FLAGS \
+            -o /tmp/sframe_crypto_test
+          /tmp/sframe_crypto_test
 
-            clang++ -std=c++20 -O2 -Wall -Wextra $MODE \
-              -fsanitize=address,undefined -fno-omit-frame-pointer \
-              -Ipackages/nitro-ui-webrtc-e2ee/test/cpp/stubs \
-              -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
-              -Ipackages/nitro-ui-webrtc/spi/c/include \
-              -Ipackages/nitro-ui-webrtc-e2ee/nitrogen/generated/shared/c++/include \
-              packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
-              packages/nitro-ui-webrtc-e2ee/cpp/HybridKeyProvider.cpp \
-              packages/nitro-ui-webrtc-e2ee/cpp/HybridFrameCryptor.cpp \
-              packages/nitro-ui-webrtc-e2ee/test/cpp/frame_cryptor_integration_test.cpp \
-              -rdynamic -ldl -pthread \
-              -o /tmp/frame_cryptor_integration_test
-            /tmp/frame_cryptor_integration_test
-          done
+          clang++ -std=c++20 -O2 -Wall -Wextra -Werror -DNITRO_E2EE_USE_OPENSSL=1 \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Ipackages/nitro-ui-webrtc-e2ee/test/cpp/stubs \
+            -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
+            -Ipackages/nitro-ui-webrtc/spi/c/include \
+            -Ipackages/nitro-ui-webrtc-e2ee/nitrogen/generated/shared/c++/include \
+            packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
+            packages/nitro-ui-webrtc-e2ee/cpp/HybridKeyProvider.cpp \
+            packages/nitro-ui-webrtc-e2ee/cpp/HybridFrameCryptor.cpp \
+            packages/nitro-ui-webrtc-e2ee/test/cpp/frame_cryptor_integration_test.cpp \
+            $OPENSSL_FLAGS -rdynamic -ldl -pthread \
+            -o /tmp/frame_cryptor_integration_test
+          /tmp/frame_cryptor_integration_test
+
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -DNITRO_E2EE_USE_OPENSSL=1 \
+            -fsanitize=thread -fno-omit-frame-pointer \
+            -Ipackages/nitro-ui-webrtc-e2ee/test/cpp/stubs \
+            -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
+            -Ipackages/nitro-ui-webrtc/spi/c/include \
+            -Ipackages/nitro-ui-webrtc-e2ee/nitrogen/generated/shared/c++/include \
+            packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
+            packages/nitro-ui-webrtc-e2ee/cpp/HybridKeyProvider.cpp \
+            packages/nitro-ui-webrtc-e2ee/cpp/HybridFrameCryptor.cpp \
+            packages/nitro-ui-webrtc-e2ee/test/cpp/frame_cryptor_integration_test.cpp \
+            $OPENSSL_FLAGS -rdynamic -ldl -pthread \
+            -o /tmp/frame_cryptor_tsan_test
+          /tmp/frame_cryptor_tsan_test
       - name: Verify Android Debug & Release build
         run: |
           SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)
@@ -80,10 +93,22 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     needs: [verify]
+    permissions:
+      contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Verify tagged commit is on origin/main
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Tagged commit $(git rev-parse HEAD) is not an ancestor of origin/main. Refusing to publish from a non-main branch."
+            exit 1
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -95,11 +120,17 @@ jobs:
 
       - name: Resolve release parameters
         id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DIST_TAG: ${{ inputs.dist_tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            TAG="${GITHUB_REF_NAME}"
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$GITHUB_REF_NAME"
             DRY_RUN="false"
-            if echo "$TAG" | grep -q "-"; then
+            if printf '%s\n' "$TAG" | grep -q "-"; then
               DIST_TAG="next"
               PRERELEASE="true"
             else
@@ -107,23 +138,28 @@ jobs:
               PRERELEASE="false"
             fi
           else
-            TAG="${{ inputs.tag }}"
-            DIST_TAG="${{ inputs.dist_tag }}"
-            DRY_RUN="${{ inputs.dry_run }}"
-            if echo "$TAG" | grep -q "-"; then
+            TAG="$INPUT_TAG"
+            DIST_TAG="$INPUT_DIST_TAG"
+            DRY_RUN="$INPUT_DRY_RUN"
+            if printf '%s\n' "$TAG" | grep -q "-"; then
               PRERELEASE="true"
             else
               PRERELEASE="false"
             fi
           fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "dist_tag=$DIST_TAG" >> "$GITHUB_OUTPUT"
-          echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$TAG"
+            echo "dist_tag=$DIST_TAG"
+            echo "dry_run=$DRY_RUN"
+            echo "prerelease=$PRERELEASE"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Pack with Bun and publish to npm in dependency order (with provenance)
+        id: publish_npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DRY_RUN: ${{ steps.meta.outputs.dry_run }}
+          DIST_TAG: ${{ steps.meta.outputs.dist_tag }}
         run: |
           set -euo pipefail
           PUBLISHED=""
@@ -148,11 +184,11 @@ jobs:
             (cd "$dir" && bun pm pack --destination "$TARBALL_DIR")
             TARBALL=$(ls "$TARBALL_DIR"/*.tgz | head -n 1)
 
-            if [ "${{ steps.meta.outputs.dry_run }}" = "true" ]; then
-              echo "Dry-run: npm publish --access public --tag ${{ steps.meta.outputs.dist_tag }} --dry-run $TARBALL"
-              npm publish --access public --tag "${{ steps.meta.outputs.dist_tag }}" --dry-run "$TARBALL"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "Dry-run: npm publish --access public --tag $DIST_TAG --dry-run $TARBALL"
+              npm publish --access public --tag "$DIST_TAG" --dry-run "$TARBALL"
             else
-              npm publish --provenance --access public --tag "${{ steps.meta.outputs.dist_tag }}" "$TARBALL"
+              npm publish --provenance --access public --tag "$DIST_TAG" "$TARBALL"
             fi
             rm -rf "$TARBALL_DIR"
             PUBLISHED="${PUBLISHED:+$PUBLISHED,}${PKG_NAME}"
@@ -160,27 +196,34 @@ jobs:
           echo "published=$PUBLISHED" >> "$GITHUB_OUTPUT"
 
       - name: Build inline per-package release notes
+        env:
+          PUBLISHED_PACKAGES: ${{ steps.publish_npm.outputs.published }}
         run: |
           set -euo pipefail
-          bun scripts/build-release-notes.ts --out /tmp/release-notes.md
+          if [ -n "$PUBLISHED_PACKAGES" ]; then
+            bun scripts/build-release-notes.ts --only "$PUBLISHED_PACKAGES" --out /tmp/release-notes.md
+          else
+            bun scripts/build-release-notes.ts --out /tmp/release-notes.md
+          fi
           cat /tmp/release-notes.md
 
       - name: Create GitHub Release with inline per-package changelogs
         if: steps.meta.outputs.dry_run != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.meta.outputs.tag }}"
-          EXTRA_FLAGS=""
-          if [ "${{ steps.meta.outputs.prerelease }}" = "true" ]; then
-            EXTRA_FLAGS="--prerelease"
+          EXTRA_ARGS=()
+          if [ "$PRERELEASE" = "true" ]; then
+            EXTRA_ARGS+=(--prerelease)
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --notes-file /tmp/release-notes.md $EXTRA_FLAGS
+            gh release edit "$TAG" --notes-file /tmp/release-notes.md ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
           else
             gh release create "$TAG" \
               --title "nitro-ui-webrtc $TAG" \
               --notes-file /tmp/release-notes.md \
-              $EXTRA_FLAGS
+              ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
           fi

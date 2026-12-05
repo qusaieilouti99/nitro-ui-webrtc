@@ -5,11 +5,37 @@ internal import WebRTC
 final class HybridRtpSender: HybridRtpSenderSpec {
   let nativeSender: RTCRtpSender
   private weak var peerConnection: RTCPeerConnection?
+  private let stateLock = NSLock()
+  private weak var ownerPeerConnection: HybridPeerConnection?
+  /// Strongly retains the canonical `HybridMediaStreamTrackSpec` wrapper while attached
+  /// so a local camera capturer stays alive even if JS drops its own track reference.
+  private var retainedTrack: (any HybridMediaStreamTrackSpec)?
 
-  init(nativeSender: RTCRtpSender, peerConnection: RTCPeerConnection?) throws {
+  init(
+    nativeSender: RTCRtpSender,
+    peerConnection: RTCPeerConnection?,
+    ownerPeerConnection: HybridPeerConnection? = nil,
+    initialTrack: (any HybridMediaStreamTrackSpec)? = nil
+  ) throws {
     self.nativeSender = nativeSender
     self.peerConnection = peerConnection
+    self.ownerPeerConnection = ownerPeerConnection
+    self.retainedTrack = initialTrack
     try super.init()
+  }
+
+  func attachOwnerPeerConnection(_ owner: HybridPeerConnection) {
+    stateLock.lock()
+    if ownerPeerConnection == nil {
+      ownerPeerConnection = owner
+    }
+    stateLock.unlock()
+  }
+
+  func setRetainedTrack(_ track: (any HybridMediaStreamTrackSpec)?) {
+    stateLock.lock()
+    retainedTrack = track
+    stateLock.unlock()
   }
 
   var id: String {
@@ -38,6 +64,15 @@ final class HybridRtpSender: HybridRtpSenderSpec {
         self.nativeSender.track = nil
       } else {
         throw RuntimeError("Unsupported MediaStreamTrack implementation passed to replaceTrack().")
+      }
+      self.stateLock.lock()
+      self.retainedTrack = track
+      let owner = self.ownerPeerConnection
+      self.stateLock.unlock()
+      if track != nil {
+        owner?.retainSender(self)
+      } else {
+        owner?.releaseRetainedSender(id: self.id)
       }
     }
   }

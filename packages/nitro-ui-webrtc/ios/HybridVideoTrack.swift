@@ -74,7 +74,7 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
       }
     }
     if shouldUnregister {
-      NitroWebRTCTrackRegistry.unregister(trackId: cachedId)
+      NitroWebRTCTrackRegistry.unregister(nativeVideoTrack)
       WebRTCEngine.shared.adjustVideoTracks(-1)
     }
   }
@@ -166,7 +166,7 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
 
     nativeVideoTrack.isEnabled = false
     if shouldUnregister {
-      NitroWebRTCTrackRegistry.unregister(trackId: cachedId)
+      NitroWebRTCTrackRegistry.unregister(nativeVideoTrack)
       WebRTCEngine.shared.adjustVideoTracks(-1)
     }
     for listener in listenersToNotify {
@@ -200,7 +200,7 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
 
     nativeVideoTrack.isEnabled = false
     if shouldUnregister {
-      NitroWebRTCTrackRegistry.unregister(trackId: cachedId)
+      NitroWebRTCTrackRegistry.unregister(nativeVideoTrack)
       WebRTCEngine.shared.adjustVideoTracks(-1)
     }
     stopHandler?()

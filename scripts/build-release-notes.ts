@@ -146,7 +146,10 @@ function main() {
   out.push('| Package | Version | Stability | npm |')
   out.push('| --- | --- | --- | --- |')
   for (const pkg of packages) {
-    const anchor = `${pkg.name}-${pkg.version}`.toLowerCase().replace(/[^a-z0-9-]/g, '')
+    const anchor = `${pkg.name}@${pkg.version}`
+      .toLowerCase()
+      .replace(/[^a-z0-9 -]/g, '')
+      .replace(/\s+/g, '-')
     out.push(
       `| [\`${pkg.name}\`](#${anchor}) | \`${pkg.version}\` | ${pkg.stability} | [npm](https://www.npmjs.com/package/${pkg.name}/v/${pkg.version}) |`
     )
