@@ -144,7 +144,7 @@ jobs:
         run: ./gradlew assembleRelease --no-daemon
 
   ios-native-build:
-    runs-on: macos-26
+    runs-on: xcode-27
     needs: [typecheck-and-test, cpp-e2ee-tests]
     steps:
       - uses: actions/checkout@v4
