@@ -4,15 +4,23 @@
 
 Compiled from a single zero-dependency C++20 codebase for both iOS and Android via Nitro v1 C++ `HybridObject`s:
 
-- **Hardware-accelerated + constant-time AES-256-GCM** authenticated encryption (16-byte tag, 1-bit tamper rejection):
-  - **ARMv8 Cryptography Extensions** (`vaeseq_u8` / `vaesmcq_u8` / `vmull_p64`) on Apple `arm64` (compile-time) and Android `arm64-v8a` (runtime-detected via `getauxval(AT_HWCAP)`).
-  - **100% constant-time portable fallback** using zero-lookup bitsliced AES-256 and branchless GF(2^128) GHASH on x86_64 / ARMv7 / CPUs without crypto extensions.
-  - Pre-expanded AES-256 round keys and GHASH subkey `H = AES_K(0^128)` cached once per key epoch (zero per-frame key expansion), with `memset_s` / `explicit_bzero` key zeroization on destruction.
-- **HKDF-SHA256** key derivation (RFC 5869 verified) and forward-secret automatic key ratcheting with a 2-epoch grace window for in-flight packets, monotonic generation tracking, and ratchet-flood DoS rate limiting.
-- **SFrame-inspired packet framing** (key ID + 52-bit CSPRNG-prefixed monotonic frame counter), 128-bit sliding-window replay protection per `(keyId, mediaType, epoch)`, and authenticated H.264 Annex-B framing for native video RTP streams.
+- **Full IETF RFC 9605 (`SFrame 1.0`) compliance** with both standard AEAD cipher suites:
+  - **`AES_256_GCM_SHA512_128` (`0x0005`, default):** AES-256-GCM (32-byte key, 12-byte nonce, 16-byte tag, 14 rounds) + SHA-512 / HKDF-SHA512.
+  - **`AES_128_GCM_SHA256_128` (`0x0004`):** AES-128-GCM (16-byte key, 12-byte nonce, 16-byte tag, 10 rounds) + SHA-256 / HKDF-SHA256.
+- **Hardware-accelerated + constant-time AES-GCM** authenticated encryption (16-byte tag, 1-bit tamper rejection):
+  - **ARMv8 Cryptography Extensions** (`vaeseq_u8` / `vaesmcq_u8` / `vmull_p64`) for both AES-128-GCM and AES-256-GCM on Apple `arm64` (compile-time) and Android `arm64-v8a` (runtime-detected via `getauxval(AT_HWCAP)`).
+  - **100% constant-time portable fallback** using zero-lookup bitsliced AES-128/AES-256 and branchless GF(2^128) GHASH on x86_64 / ARMv7 / CPUs without crypto extensions.
+  - Pre-expanded AES round keys (`176` or `240` bytes) and GHASH subkey `H = AES_K(0^128)` cached once per key epoch (zero per-frame key expansion), with `memset_s` / `explicit_bzero` key zeroization on destruction.
+- **RFC 9605 §4.4.2 HKDF key derivation & forward ratcheting:**
+  - `sframe_secret = HKDF-Extract("", base_key)`
+  - `sframe_key = HKDF-Expand(sframe_secret, "SFrame 1.0 Secret key " || BE64(KID) || BE16(cipher_suite), Nk)`
+  - `sframe_salt = HKDF-Expand(sframe_secret, "SFrame 1.0 Secret salt " || BE64(KID) || BE16(cipher_suite), Nn)`
+  - Forward-secret automatic key ratcheting (`HKDF(..., salt=ratchetSalt, info="SFrame 1.0 Ratchet", Nk)`) with a 2-epoch grace window for in-flight packets, monotonic generation tracking, and ratchet-flood DoS rate limiting.
+- **Canonical RFC 9605 §4.3 SFrame wire framing** (`X|K|Y|C` config byte, compact big-endian 64-bit KID & CTR with strict non-canonical header rejection, `nonce = sframe_salt XOR BE96(CTR)`, `AAD = header || metadata`), 52-bit CSPRNG-prefixed monotonic frame counters, 128-bit sliding-window replay protection per `(keyId, mediaType, epoch)`, and authenticated H.264 Annex-B framing for native video RTP streams.
+- **Opaque validated native handle tokens:** When linked alongside `nitro-ui-webrtc`, `FrameCryptor` registers its `NitroFrameCryptorBridge` via `nitro_webrtc_register_frame_cryptor_bridge` and exposes only an opaque validated `int64` handle token to JS (never raw heap addresses), unregistering automatically on destruction.
 - **Off-UI-thread async APIs** (`encryptFrameAsync`, `decryptFrameAsync`, `EncryptedDataChannel.sendTextAsync`) so large DataChannel payloads never block NitroUI's Main/UI thread.
 
-> **Security & interoperability scope:** The C++20 AES-256-GCM and HKDF-SHA256 primitives are verified against official NIST SP 800-38D (TC13–16) and RFC 5869 (TC1–3) test vectors, but have not undergone a formal third-party audit, and key derivation uses custom HKDF labels (not wire-interoperable with RFC 9605 or other SFrame libraries). If you need audited primitives or Signal/MLS wire interoperability, swap in your own native cryptor via [`docs/PLUGINS.md`](../../docs/PLUGINS.md) without recompiling Chromium.
+> **Verification & audit status:** The C++20 implementation is verified byte-for-byte against official IETF RFC 9605 Appendix C.1 & C.3 test vectors (`0x0004` and `0x0005`), NIST SP 800-38D AES-128-GCM (TC1–4) and AES-256-GCM (TC13–16), FIPS 180-4 SHA-512, RFC 4231 HMAC-SHA512, and RFC 5869 HKDF-SHA256 test vectors under both ARMv8 hardware acceleration and constant-time portable fallback. It has not undergone a formal third-party audit; if you require an audited third-party library or custom MLS/Signal framing, swap in your own native cryptor via [`docs/PLUGINS.md`](../../docs/PLUGINS.md) without recompiling Chromium.
 
 ---
 
@@ -24,7 +32,7 @@ Compiled from a single zero-dependency C++20 codebase for both iOS and Android v
 | **Raw Buffer E2EE** (`encryptFrame` / `decryptFrame` + `Async`) | Ready | Ready |
 | **Native RTP Media E2EE** (`attachFrameCryptor` / `attachFrameDecryptor`) | Ready (H.264 + Opus + generic) | Ready (H.264 + Opus + generic) |
 
-- Native RTP media E2EE runs on Chromium's C++ media worker thread via `NitroFrameCryptorBridge` v2 (with native `retain`/`release` reference counting and backward compatibility with v1 Chromium binaries).
+- Native RTP media E2EE runs on Chromium's C++ media worker thread via `NitroFrameCryptorBridge` v2 (with native `retain`/`release` reference counting, opaque registry handle tokens, and backward compatibility with v1 Chromium binaries).
 - Always check `isNativeMediaEncryptionSupported(sender)` / `isNativeMediaEncryptionSupported(receiver)` before attaching. On builds without `NitroFrameCryptorBridge`, `attachFrameCryptor` throws a descriptive error instead of crashing.
 
 ---
@@ -59,6 +67,7 @@ function wireSecureChat(
     sharedKeyMode: false,
     ratchetWindowSize: 16,
     ratchetSalt: 'my-app-chat-v1',
+    cipherSuite: 'AES_256_GCM_SHA512_128', // default (0x0005); or 'AES_128_GCM_SHA256_128' (0x0004)
   })
   keys.setKey('local', outboundKey32Bytes, 0)
   keys.setKey('remote', inboundKey32Bytes, 0)
@@ -202,8 +211,9 @@ const stats = cryptor.getStats() // { encryptedFrames, decryptedFrames, decrypti
 
 | Export | Summary |
 |---|---|
-| `KeyProvider` | Manages per-participant (`sharedKeyMode: false`) or shared keys (`>= 16` bytes) with HKDF-SHA256 derivation, pre-expanded AES-256 schedules, 2-epoch grace window, and `ratchetKey` / `ratchetSharedKey`. |
-| `FrameCryptor` | Shared C++20 encryptor/decryptor (`enabled`, `keyIndex`, `encryptFrame`, `decryptFrame`, `encryptFrameAsync`, `decryptFrameAsync`, `getStats`, `resetStats`, native v2 bridge handles). |
+| `KeyProvider` | Manages per-participant (`sharedKeyMode: false`) or shared keys (`>= 16` bytes) with RFC 9605 §4.4.2 HKDF-SHA512 (`0x0005`, default) / HKDF-SHA256 (`0x0004`) derivation, pre-expanded AES-256/AES-128 schedules, 2-epoch grace window, and `ratchetKey` / `ratchetSharedKey`. |
+| `SFrameCipherSuite` | TypeScript union for RFC 9605 cipher suites: `'AES_256_GCM_SHA512_128'` (`0x0005`, default) or `'AES_128_GCM_SHA256_128'` (`0x0004`). |
+| `FrameCryptor` | Shared C++20 RFC 9605 SFrame 1.0 encryptor/decryptor (`enabled`, `keyIndex`, `encryptFrame`, `decryptFrame`, `encryptFrameAsync`, `decryptFrameAsync`, `getStats`, `resetStats`, opaque native v2 bridge handle tokens). |
 | `EncryptedDataChannel` | Wraps a `DataChannel` for AES-256-GCM UTF-8 text messaging (`sendText`, `sendTextAsync`) with plaintext-downgrade protection and wire hex preview. |
 | `attachFrameCryptor` | Verifies support, strongly retains and attaches `FrameCryptor` to `RtpSender`, returns idempotent `{ detach() }`. |
 | `attachFrameDecryptor` | Verifies support, strongly retains and attaches `FrameCryptor` to `RtpReceiver`, returns idempotent `{ detach() }`. |

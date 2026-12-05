@@ -7,6 +7,7 @@ import {
   type EncryptedMessageEvent,
 } from '../src/EncryptedDataChannel'
 import type { FrameCryptor } from '../src/specs/FrameCryptor.nitro'
+import type { KeyProviderOptions, SFrameCipherSuite } from '../src/index'
 
 function createMockChannelPair(): [DataChannelLike, DataChannelLike] {
   const aText = new Set<(text: string) => void>()
@@ -184,5 +185,20 @@ describe('EncryptedDataChannel', () => {
     expect(receivedD[0].wireEncrypted).toBe(true)
     expect(receivedD[0].verified).toBe(false)
     expect(receivedD[0].error).toContain('authentication tag mismatch')
+  })
+
+  test('exports RFC 9605 SFrame 1.0 cipher suite types for KeyProviderOptions', () => {
+    const defaultSuite: SFrameCipherSuite = 'AES_256_GCM_SHA512_128'
+    const aes128Suite: SFrameCipherSuite = 'AES_128_GCM_SHA256_128'
+    const optsDefault: KeyProviderOptions = {
+      ratchetSalt: 'rfc9605-chat-v1',
+      cipherSuite: defaultSuite,
+    }
+    const opts128: KeyProviderOptions = {
+      ratchetSalt: 'rfc9605-chat-v1',
+      cipherSuite: aes128Suite,
+    }
+    expect(optsDefault.cipherSuite).toBe('AES_256_GCM_SHA512_128')
+    expect(opts128.cipherSuite).toBe('AES_128_GCM_SHA256_128')
   })
 })

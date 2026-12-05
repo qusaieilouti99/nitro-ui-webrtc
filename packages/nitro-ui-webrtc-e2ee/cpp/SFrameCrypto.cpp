@@ -77,11 +77,18 @@ void DerivedKeyMaterial::wipe() noexcept {
     secureZero(rawKey.data(), rawKey.size());
     rawKey.clear();
   }
+  keyId = 0;
+  aesKeySize = 0;
+  aesRounds = 0;
   generation = 0;
 }
 
 DerivedKeyMaterial::DerivedKeyMaterial(DerivedKeyMaterial&& other) noexcept
-    : aesKey(other.aesKey),
+    : cipherSuite(other.cipherSuite),
+      keyId(other.keyId),
+      aesKeySize(other.aesKeySize),
+      aesRounds(other.aesRounds),
+      aesKey(other.aesKey),
       baseSalt(other.baseSalt),
       roundKeys(other.roundKeys),
       ghashH(other.ghashH),
@@ -95,6 +102,10 @@ DerivedKeyMaterial& DerivedKeyMaterial::operator=(const DerivedKeyMaterial& othe
     return *this;
   }
   wipe();
+  cipherSuite = other.cipherSuite;
+  keyId = other.keyId;
+  aesKeySize = other.aesKeySize;
+  aesRounds = other.aesRounds;
   aesKey = other.aesKey;
   baseSalt = other.baseSalt;
   roundKeys = other.roundKeys;
@@ -109,6 +120,10 @@ DerivedKeyMaterial& DerivedKeyMaterial::operator=(DerivedKeyMaterial&& other) no
     return *this;
   }
   wipe();
+  cipherSuite = other.cipherSuite;
+  keyId = other.keyId;
+  aesKeySize = other.aesKeySize;
+  aesRounds = other.aesRounds;
   aesKey = other.aesKey;
   baseSalt = other.baseSalt;
   roundKeys = other.roundKeys;
@@ -128,7 +143,8 @@ namespace {
 // NIST SP 800-38D Section 5.2.1.1: max plaintext is 2^39 - 256 bits = (2^32 - 2) * 16 bytes.
 constexpr uint64_t kMaxGcmPlaintextBytes = ((1ULL << 32) - 2ULL) * 16ULL;
 // RFC 5869 Section 2.3: L <= 255 * HashLen.
-constexpr size_t kMaxHkdfOutputLen = 255 * kSha256Size;
+constexpr size_t kMaxHkdfSha256OutputLen = 255 * kSha256Size;
+constexpr size_t kMaxHkdfSha512OutputLen = 255 * kSha512Size;
 
 constexpr uint32_t kSha256K[64] = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -141,10 +157,42 @@ constexpr uint32_t kSha256K[64] = {
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 };
 
-constexpr uint8_t kRcon[8] = {0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80};
+constexpr uint64_t kSha512K[80] = {
+    0x428a2f98d728ae22ULL, 0x7137449123ef65cdULL, 0xb5c0fbcfec4d3b2fULL, 0xe9b5dba58189dbbcULL,
+    0x3956c25bf348b538ULL, 0x59f111f1b605d019ULL, 0x923f82a4af194f9bULL, 0xab1c5ed5da6d8118ULL,
+    0xd807aa98a3030242ULL, 0x12835b0145706fbeULL, 0x243185be4ee4b28cULL, 0x550c7dc3d5ffb4e2ULL,
+    0x72be5d74f27b896fULL, 0x80deb1fe3b1696b1ULL, 0x9bdc06a725c71235ULL, 0xc19bf174cf692694ULL,
+    0xe49b69c19ef14ad2ULL, 0xefbe4786384f25e3ULL, 0x0fc19dc68b8cd5b5ULL, 0x240ca1cc77ac9c65ULL,
+    0x2de92c6f592b0275ULL, 0x4a7484aa6ea6e483ULL, 0x5cb0a9dcbd41fbd4ULL, 0x76f988da831153b5ULL,
+    0x983e5152ee66dfabULL, 0xa831c66d2db43210ULL, 0xb00327c898fb213fULL, 0xbf597fc7beef0ee4ULL,
+    0xc6e00bf33da88fc2ULL, 0xd5a79147930aa725ULL, 0x06ca6351e003826fULL, 0x142929670a0e6e70ULL,
+    0x27b70a8546d22ffcULL, 0x2e1b21385c26c926ULL, 0x4d2c6dfc5ac42aedULL, 0x53380d139d95b3dfULL,
+    0x650a73548baf63deULL, 0x766a0abb3c77b2a8ULL, 0x81c2c92e47edaee6ULL, 0x92722c851482353bULL,
+    0xa2bfe8a14cf10364ULL, 0xa81a664bbc423001ULL, 0xc24b8b70d0f89791ULL, 0xc76c51a30654be30ULL,
+    0xd192e819d6ef5218ULL, 0xd69906245565a910ULL, 0xf40e35855771202aULL, 0x106aa07032bbd1b8ULL,
+    0x19a4c116b8d2d0c8ULL, 0x1e376c085141ab53ULL, 0x2748774cdf8eeb99ULL, 0x34b0bcb5e19b48a8ULL,
+    0x391c0cb3c5c95a63ULL, 0x4ed8aa4ae3418acbULL, 0x5b9cca4f7763e373ULL, 0x682e6ff3d6b2b8a3ULL,
+    0x748f82ee5defb2fcULL, 0x78a5636f43172f60ULL, 0x84c87814a1f0ab72ULL, 0x8cc702081a6439ecULL,
+    0x90befffa23631e28ULL, 0xa4506cebde82bde9ULL, 0xbef9a3f7b2c67915ULL, 0xc67178f2e372532bULL,
+    0xca273eceea26619cULL, 0xd186b8c721c0c207ULL, 0xeada7dd6cde0eb1eULL, 0xf57d4f7fee6ed178ULL,
+    0x06f067aa72176fbaULL, 0x0a637dc5a2c898a6ULL, 0x113f9804bef90daeULL, 0x1b710b35131c471bULL,
+    0x28db77f523047d84ULL, 0x32caab7b40c72493ULL, 0x3c9ebe0a15c9bebcULL, 0x431d67c49c100d4cULL,
+    0x4cc5d4becb3e42b6ULL, 0x597f299cfc657e2aULL, 0x5fcb6fab3ad6faecULL, 0x6c44198c4a475817ULL,
+};
+
+constexpr uint8_t kRcon[10] = {0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36};
 
 inline uint32_t rotr32(uint32_t x, uint32_t n) noexcept {
   return (x >> n) | (x << (32 - n));
+}
+
+inline uint64_t rotr64(uint64_t x, uint32_t n) noexcept {
+  return (x >> n) | (x << (64 - n));
+}
+
+inline void storeBE16(uint8_t* p, uint16_t v) noexcept {
+  p[0] = static_cast<uint8_t>(v >> 8);
+  p[1] = static_cast<uint8_t>(v & 0xff);
 }
 
 inline uint32_t loadBE32(const uint8_t* p) noexcept {
@@ -180,7 +228,7 @@ inline uint8_t xtime(uint8_t x) noexcept {
 }
 
 // ============================================================================
-// Constant-Time Bitsliced AES-256 (ZERO secret-indexed tables, ZERO branches)
+// Constant-Time Bitsliced AES-128 & AES-256 (ZERO lookup tables, ZERO branches)
 // ============================================================================
 // Processes all 16 state bytes simultaneously as 8 x uint16_t bit-planes in
 // GF(2^8) = GF(2)[x] / (x^8 + x^4 + x^3 + x + 1).
@@ -282,16 +330,43 @@ void aesSubWord4ConstantTime(uint8_t word[4]) noexcept {
   secureZero(block, sizeof(block));
 }
 
+void expandAes128Key(
+    const uint8_t key[kAes128KeySize],
+    uint8_t rk[kAes128RoundKeysSize]) noexcept {
+  std::memcpy(rk, key, kAes128KeySize);
+  size_t bytesGenerated = kAes128KeySize;
+  size_t rconIdx = 0;
+  uint8_t temp[4] = {};
+
+  while (bytesGenerated < kAes128RoundKeysSize) {
+    std::memcpy(temp, rk + bytesGenerated - 4, 4);
+    if (bytesGenerated % 16 == 0) {
+      const uint8_t t = temp[0];
+      temp[0] = temp[1];
+      temp[1] = temp[2];
+      temp[2] = temp[3];
+      temp[3] = t;
+      aesSubWord4ConstantTime(temp);
+      temp[0] ^= kRcon[rconIdx++];
+    }
+    for (int i = 0; i < 4; ++i) {
+      rk[bytesGenerated] = rk[bytesGenerated - 16] ^ temp[i];
+      ++bytesGenerated;
+    }
+  }
+  secureZero(temp, sizeof(temp));
+}
+
 void expandAes256Key(
-    const std::array<uint8_t, kAes256KeySize>& key,
-    std::array<uint8_t, kAes256RoundKeysSize>& rk) noexcept {
-  std::memcpy(rk.data(), key.data(), 32);
-  size_t bytesGenerated = 32;
+    const uint8_t key[kAes256KeySize],
+    uint8_t rk[kAes256RoundKeysSize]) noexcept {
+  std::memcpy(rk, key, kAes256KeySize);
+  size_t bytesGenerated = kAes256KeySize;
   size_t rconIdx = 0;
   uint8_t temp[4] = {};
 
   while (bytesGenerated < kAes256RoundKeysSize) {
-    std::memcpy(temp, rk.data() + bytesGenerated - 4, 4);
+    std::memcpy(temp, rk + bytesGenerated - 4, 4);
     if (bytesGenerated % 32 == 0) {
       const uint8_t t = temp[0];
       temp[0] = temp[1];
@@ -311,8 +386,9 @@ void expandAes256Key(
   secureZero(temp, sizeof(temp));
 }
 
-void aes256EncryptBlockPortable(
-    const uint8_t rk[kAes256RoundKeysSize],
+void aesEncryptBlockPortable(
+    const uint8_t* rk,
+    int numRounds,
     const uint8_t in[16],
     uint8_t out[16]) noexcept {
   uint8_t s[16];
@@ -320,7 +396,7 @@ void aes256EncryptBlockPortable(
     s[i] = in[i] ^ rk[i];
   }
 
-  for (int round = 1; round <= 14; ++round) {
+  for (int round = 1; round <= numRounds; ++round) {
     aesSubBytes16ConstantTime(s);
 
     uint8_t tmp = s[1];
@@ -336,7 +412,7 @@ void aes256EncryptBlockPortable(
     s[7] = s[3];
     s[3] = tmp;
 
-    if (round < 14) {
+    if (round < numRounds) {
       for (int c = 0; c < 4; ++c) {
         const int i = c * 4;
         const uint8_t a0 = s[i];
@@ -399,7 +475,7 @@ void ghashUpdatePortable(const uint8_t H[16], uint8_t Y[16], std::span<const uin
 }
 
 // ============================================================================
-// Hardware ARMv8 Cryptography Extensions (AES + PMULL) Fast Path
+// Hardware ARMv8 Cryptography Extensions (AES-128/256 + PMULL) Fast Path
 // ============================================================================
 #if defined(NITRO_E2EE_ARM64_APPLE_CRYPTO) || defined(NITRO_E2EE_ARM64_LINUX_CRYPTO)
 
@@ -420,17 +496,18 @@ inline constexpr bool hasArm64Crypto() noexcept {
 #endif
 
 NITRO_ARM64_CRYPTO_ATTR
-void aes256EncryptBlockArm64(
-    const uint8_t rk[kAes256RoundKeysSize],
+void aesEncryptBlockArm64(
+    const uint8_t* rk,
+    int numRounds,
     const uint8_t in[16],
     uint8_t out[16]) noexcept {
   uint8x16_t s = vld1q_u8(in);
-  for (int r = 0; r < 13; ++r) {
+  for (int r = 0; r < numRounds - 1; ++r) {
     s = vaeseq_u8(s, vld1q_u8(rk + r * 16));
     s = vaesmcq_u8(s);
   }
-  s = vaeseq_u8(s, vld1q_u8(rk + 13 * 16));
-  s = veorq_u8(s, vld1q_u8(rk + 14 * 16));
+  s = vaeseq_u8(s, vld1q_u8(rk + (numRounds - 1) * 16));
+  s = veorq_u8(s, vld1q_u8(rk + numRounds * 16));
   vst1q_u8(out, s);
 }
 
@@ -491,14 +568,15 @@ void ghashUpdateArm64(const uint8_t H[16], uint8_t Y[16], std::span<const uint8_
   vst1q_u8(Y, vrbitq_u8(yRef));
 }
 
+template <int NumRounds>
 NITRO_ARM64_CRYPTO_ATTR
-void gctrApplyArm64(
-    const uint8_t rk[kAes256RoundKeysSize],
+void gctrApplyArm64Rounds(
+    const uint8_t* rk,
     const uint8_t J0[16],
     std::span<const uint8_t> input,
     uint8_t* output) noexcept {
-  uint8x16_t rks[15];
-  for (int r = 0; r < 15; ++r) {
+  uint8x16_t rks[NumRounds + 1];
+  for (int r = 0; r <= NumRounds; ++r) {
     rks[r] = vld1q_u8(rk + r * 16);
   }
 
@@ -507,7 +585,7 @@ void gctrApplyArm64(
   uint32_t counter = loadBE32(ctr + 12);
 
   size_t offset = 0;
-  // 4-way interleaved AES-256 CTR pipeline to saturate ARMv8 crypto execution ports.
+  // 4-way interleaved AES CTR pipeline to saturate ARMv8 crypto execution ports.
   while (offset + 64 <= input.size()) {
     uint8_t c0[16], c1[16], c2[16], c3[16];
     std::memcpy(c0, ctr, 12); storeBE32(c0 + 12, ++counter);
@@ -520,16 +598,16 @@ void gctrApplyArm64(
     uint8x16_t s2 = vld1q_u8(c2);
     uint8x16_t s3 = vld1q_u8(c3);
 
-    for (int r = 0; r < 13; ++r) {
+    for (int r = 0; r < NumRounds - 1; ++r) {
       s0 = vaesmcq_u8(vaeseq_u8(s0, rks[r]));
       s1 = vaesmcq_u8(vaeseq_u8(s1, rks[r]));
       s2 = vaesmcq_u8(vaeseq_u8(s2, rks[r]));
       s3 = vaesmcq_u8(vaeseq_u8(s3, rks[r]));
     }
-    s0 = veorq_u8(vaeseq_u8(s0, rks[13]), rks[14]);
-    s1 = veorq_u8(vaeseq_u8(s1, rks[13]), rks[14]);
-    s2 = veorq_u8(vaeseq_u8(s2, rks[13]), rks[14]);
-    s3 = veorq_u8(vaeseq_u8(s3, rks[13]), rks[14]);
+    s0 = veorq_u8(vaeseq_u8(s0, rks[NumRounds - 1]), rks[NumRounds]);
+    s1 = veorq_u8(vaeseq_u8(s1, rks[NumRounds - 1]), rks[NumRounds]);
+    s2 = veorq_u8(vaeseq_u8(s2, rks[NumRounds - 1]), rks[NumRounds]);
+    s3 = veorq_u8(vaeseq_u8(s3, rks[NumRounds - 1]), rks[NumRounds]);
 
     vst1q_u8(output + offset + 0, veorq_u8(vld1q_u8(input.data() + offset + 0), s0));
     vst1q_u8(output + offset + 16, veorq_u8(vld1q_u8(input.data() + offset + 16), s1));
@@ -541,10 +619,10 @@ void gctrApplyArm64(
   while (offset < input.size()) {
     storeBE32(ctr + 12, ++counter);
     uint8x16_t s = vld1q_u8(ctr);
-    for (int r = 0; r < 13; ++r) {
+    for (int r = 0; r < NumRounds - 1; ++r) {
       s = vaesmcq_u8(vaeseq_u8(s, rks[r]));
     }
-    s = veorq_u8(vaeseq_u8(s, rks[13]), rks[14]);
+    s = veorq_u8(vaeseq_u8(s, rks[NumRounds - 1]), rks[NumRounds]);
 
     const size_t chunk = std::min<size_t>(16, input.size() - offset);
     if (chunk == 16) {
@@ -562,23 +640,38 @@ void gctrApplyArm64(
 
   secureZero(ctr, sizeof(ctr));
 }
+
+NITRO_ARM64_CRYPTO_ATTR
+void gctrApplyArm64(
+    const uint8_t* rk,
+    int numRounds,
+    const uint8_t J0[16],
+    std::span<const uint8_t> input,
+    uint8_t* output) noexcept {
+  if (numRounds == 10) {
+    gctrApplyArm64Rounds<10>(rk, J0, input, output);
+  } else {
+    gctrApplyArm64Rounds<14>(rk, J0, input, output);
+  }
+}
 #endif
 
 // ============================================================================
 // Unified Dispatchers (ARMv8 HW when available, constant-time portable fallback)
 // ============================================================================
 
-inline void aes256EncryptBlock(
-    const uint8_t rk[kAes256RoundKeysSize],
+inline void aesEncryptBlock(
+    const uint8_t* rk,
+    int numRounds,
     const uint8_t in[16],
     uint8_t out[16]) noexcept {
 #if defined(NITRO_E2EE_ARM64_APPLE_CRYPTO) || defined(NITRO_E2EE_ARM64_LINUX_CRYPTO)
   if (hasArm64Crypto()) {
-    aes256EncryptBlockArm64(rk, in, out);
+    aesEncryptBlockArm64(rk, numRounds, in, out);
     return;
   }
 #endif
-  aes256EncryptBlockPortable(rk, in, out);
+  aesEncryptBlockPortable(rk, numRounds, in, out);
 }
 
 inline void ghashUpdate(const uint8_t H[16], uint8_t Y[16], std::span<const uint8_t> data) noexcept {
@@ -592,7 +685,8 @@ inline void ghashUpdate(const uint8_t H[16], uint8_t Y[16], std::span<const uint
 }
 
 void gctrApply(
-    const uint8_t rk[kAes256RoundKeysSize],
+    const uint8_t* rk,
+    int numRounds,
     const uint8_t J0[16],
     std::span<const uint8_t> input,
     uint8_t* output) {
@@ -601,7 +695,7 @@ void gctrApply(
   }
 #if defined(NITRO_E2EE_ARM64_APPLE_CRYPTO) || defined(NITRO_E2EE_ARM64_LINUX_CRYPTO)
   if (hasArm64Crypto()) {
-    gctrApplyArm64(rk, J0, input, output);
+    gctrApplyArm64(rk, numRounds, J0, input, output);
     return;
   }
 #endif
@@ -614,7 +708,7 @@ void gctrApply(
   while (offset < input.size()) {
     ++counter;
     storeBE32(ctr + 12, counter);
-    aes256EncryptBlockPortable(rk, ctr, keystream);
+    aesEncryptBlockPortable(rk, numRounds, ctr, keystream);
     const size_t chunk = std::min<size_t>(16, input.size() - offset);
     for (size_t i = 0; i < chunk; ++i) {
       output[offset + i] = input[offset + i] ^ keystream[i];
@@ -626,7 +720,8 @@ void gctrApply(
 }
 
 void gcmComputeTag(
-    const uint8_t rk[kAes256RoundKeysSize],
+    const uint8_t* rk,
+    int numRounds,
     const uint8_t H[16],
     const uint8_t J0[16],
     std::span<const uint8_t> aad,
@@ -647,7 +742,7 @@ void gcmComputeTag(
   ghashUpdate(H, S, lenBlock);
 
   uint8_t encJ0[16];
-  aes256EncryptBlock(rk, J0, encJ0);
+  aesEncryptBlock(rk, numRounds, J0, encJ0);
   for (int i = 0; i < 16; ++i) {
     outTag[i] = S[i] ^ encJ0[i];
   }
@@ -655,20 +750,25 @@ void gcmComputeTag(
   secureZero(encJ0, sizeof(encJ0));
 }
 
-std::vector<uint8_t> aes256GcmEncryptWithSchedule(
-    const uint8_t rk[kAes256RoundKeysSize],
+std::vector<uint8_t> aesGcmEncryptWithSchedule(
+    const uint8_t* rk,
+    int numRounds,
     const uint8_t H[16],
     const std::array<uint8_t, kGcmNonceSize>& nonce,
     std::span<const uint8_t> aad,
     std::span<const uint8_t> plaintext) {
+  if (numRounds != 10 && numRounds != 14) {
+    throw std::invalid_argument("Unsupported AES round count (expected 10 or 14).");
+  }
   uint8_t J0[16] = {};
   std::memcpy(J0, nonce.data(), kGcmNonceSize);
   J0[15] = 1;
 
   std::vector<uint8_t> out(plaintext.size() + kGcmTagSize);
-  gctrApply(rk, J0, plaintext, out.data());
+  gctrApply(rk, numRounds, J0, plaintext, out.data());
   gcmComputeTag(
       rk,
+      numRounds,
       H,
       J0,
       aad,
@@ -678,13 +778,17 @@ std::vector<uint8_t> aes256GcmEncryptWithSchedule(
   return out;
 }
 
-bool aes256GcmDecryptWithSchedule(
-    const uint8_t rk[kAes256RoundKeysSize],
+bool aesGcmDecryptWithSchedule(
+    const uint8_t* rk,
+    int numRounds,
     const uint8_t H[16],
     const std::array<uint8_t, kGcmNonceSize>& nonce,
     std::span<const uint8_t> aad,
     std::span<const uint8_t> ciphertextAndTag,
     std::vector<uint8_t>& outPlaintext) {
+  if (numRounds != 10 && numRounds != 14) {
+    return false;
+  }
   if (ciphertextAndTag.size() < kGcmTagSize) {
     return false;
   }
@@ -698,7 +802,7 @@ bool aes256GcmDecryptWithSchedule(
   J0[15] = 1;
 
   uint8_t expectedTag[16] = {};
-  gcmComputeTag(rk, H, J0, aad, ciphertextAndTag.subspan(0, ctLen), expectedTag);
+  gcmComputeTag(rk, numRounds, H, J0, aad, ciphertextAndTag.subspan(0, ctLen), expectedTag);
 
   const bool tagOk = constTimeEqual(
       std::span<const uint8_t>(expectedTag, kGcmTagSize),
@@ -710,11 +814,12 @@ bool aes256GcmDecryptWithSchedule(
   }
 
   outPlaintext.resize(ctLen);
-  gctrApply(rk, J0, ciphertextAndTag.subspan(0, ctLen), outPlaintext.data());
+  gctrApply(rk, numRounds, J0, ciphertextAndTag.subspan(0, ctLen), outPlaintext.data());
   secureZero(J0, sizeof(J0));
   return true;
 }
 
+// RFC 9605 Section 4.4.3 / 4.5: nonce = sframe_salt XOR BE96(CTR).
 std::array<uint8_t, kGcmNonceSize> buildSFrameNonce(
     const std::array<uint8_t, kGcmNonceSize>& baseSalt,
     uint64_t frameCounter) noexcept {
@@ -733,7 +838,105 @@ size_t minimalByteCount(uint64_t value) noexcept {
   return len;
 }
 
+std::array<uint8_t, kSha256Size> hkdfExtractSha256(
+    std::span<const uint8_t> salt,
+    std::span<const uint8_t> ikm) {
+  std::array<uint8_t, kSha256Size> zeroSalt{};
+  const std::span<const uint8_t> effectiveSalt =
+      salt.empty() ? std::span<const uint8_t>(zeroSalt) : salt;
+  return hmacSha256(effectiveSalt, ikm);
+}
+
+std::vector<uint8_t> hkdfExpandSha256(
+    const std::array<uint8_t, kSha256Size>& prk,
+    std::span<const uint8_t> info,
+    size_t outputLen) {
+  if (outputLen > kMaxHkdfSha256OutputLen) {
+    throw std::invalid_argument("HKDF-SHA256 output length exceeds RFC 5869 maximum (255 * 32).");
+  }
+  if (outputLen == 0) {
+    return {};
+  }
+
+  std::vector<uint8_t> okm;
+  okm.reserve(outputLen);
+  std::array<uint8_t, kSha256Size> prev{};
+  size_t prevLen = 0;
+  uint8_t counter = 1;
+
+  std::vector<uint8_t> input;
+  input.reserve(kSha256Size + info.size() + 1);
+
+  while (okm.size() < outputLen) {
+    input.clear();
+    input.insert(input.end(), prev.begin(), prev.begin() + prevLen);
+    input.insert(input.end(), info.begin(), info.end());
+    input.push_back(counter++);
+    prev = hmacSha256(prk, input);
+    prevLen = kSha256Size;
+    const size_t take = std::min(kSha256Size, outputLen - okm.size());
+    okm.insert(okm.end(), prev.begin(), prev.begin() + take);
+  }
+
+  secureZero(prev.data(), prev.size());
+  if (!input.empty()) {
+    secureZero(input.data(), input.size());
+  }
+  return okm;
+}
+
+std::array<uint8_t, kSha512Size> hkdfExtractSha512(
+    std::span<const uint8_t> salt,
+    std::span<const uint8_t> ikm) {
+  std::array<uint8_t, kSha512Size> zeroSalt{};
+  const std::span<const uint8_t> effectiveSalt =
+      salt.empty() ? std::span<const uint8_t>(zeroSalt) : salt;
+  return hmacSha512(effectiveSalt, ikm);
+}
+
+std::vector<uint8_t> hkdfExpandSha512(
+    const std::array<uint8_t, kSha512Size>& prk,
+    std::span<const uint8_t> info,
+    size_t outputLen) {
+  if (outputLen > kMaxHkdfSha512OutputLen) {
+    throw std::invalid_argument("HKDF-SHA512 output length exceeds RFC 5869 maximum (255 * 64).");
+  }
+  if (outputLen == 0) {
+    return {};
+  }
+
+  std::vector<uint8_t> okm;
+  okm.reserve(outputLen);
+  std::array<uint8_t, kSha512Size> prev{};
+  size_t prevLen = 0;
+  uint8_t counter = 1;
+
+  std::vector<uint8_t> input;
+  input.reserve(kSha512Size + info.size() + 1);
+
+  while (okm.size() < outputLen) {
+    input.clear();
+    input.insert(input.end(), prev.begin(), prev.begin() + prevLen);
+    input.insert(input.end(), info.begin(), info.end());
+    input.push_back(counter++);
+    prev = hmacSha512(prk, input);
+    prevLen = kSha512Size;
+    const size_t take = std::min(kSha512Size, outputLen - okm.size());
+    okm.insert(okm.end(), prev.begin(), prev.begin() + take);
+  }
+
+  secureZero(prev.data(), prev.size());
+  if (!input.empty()) {
+    secureZero(input.data(), input.size());
+  }
+  return okm;
+}
+
 } // namespace
+
+// ============================================================================
+// SHA-256 / HMAC-SHA256 / HKDF-SHA256
+// ============================================================================
 
 std::array<uint8_t, kSha256Size> sha256(std::span<const uint8_t> data) {
   constexpr size_t kMaxSha256Input =
@@ -791,6 +994,7 @@ std::array<uint8_t, kSha256Size> sha256(std::span<const uint8_t> data) {
   for (int i = 0; i < 8; ++i) {
     storeBE32(out.data() + i * 4, h[i]);
   }
+  secureZero(h, sizeof(h));
   secureZero(w, sizeof(w));
   secureZero(padded.data(), padded.size());
   return out;
@@ -836,72 +1040,193 @@ std::vector<uint8_t> hkdfSha256(
     std::span<const uint8_t> salt,
     std::span<const uint8_t> info,
     size_t outputLen) {
-  if (outputLen > kMaxHkdfOutputLen) {
+  if (outputLen > kMaxHkdfSha256OutputLen) {
     throw std::invalid_argument("HKDF-SHA256 output length exceeds RFC 5869 maximum (255 * 32).");
   }
   if (outputLen == 0) {
     return {};
   }
-
-  // RFC 5869 Section 2.2: if salt is not provided, it is set to a string of HashLen zeros.
-  std::array<uint8_t, kSha256Size> zeroSalt{};
-  const std::span<const uint8_t> effectiveSalt = salt.empty() ? std::span<const uint8_t>(zeroSalt) : salt;
-
-  auto prk = hmacSha256(effectiveSalt, ikm);
-  std::vector<uint8_t> okm;
-  okm.reserve(outputLen);
-  std::array<uint8_t, kSha256Size> prev{};
-  size_t prevLen = 0;
-  uint8_t counter = 1;
-
-  std::vector<uint8_t> input;
-  input.reserve(kSha256Size + info.size() + 1);
-
-  while (okm.size() < outputLen) {
-    input.clear();
-    input.insert(input.end(), prev.begin(), prev.begin() + prevLen);
-    input.insert(input.end(), info.begin(), info.end());
-    input.push_back(counter++);
-    prev = hmacSha256(prk, input);
-    prevLen = kSha256Size;
-    const size_t take = std::min(kSha256Size, outputLen - okm.size());
-    okm.insert(okm.end(), prev.begin(), prev.begin() + take);
-  }
-
+  auto prk = hkdfExtractSha256(salt, ikm);
+  auto okm = hkdfExpandSha256(prk, info, outputLen);
   secureZero(prk.data(), prk.size());
-  secureZero(prev.data(), prev.size());
-  if (!input.empty()) {
-    secureZero(input.data(), input.size());
-  }
   return okm;
 }
 
+// ============================================================================
+// SHA-512 / HMAC-SHA512 / HKDF-SHA512 (RFC 6234 / RFC 2104 / RFC 5869)
+// ============================================================================
+
+std::array<uint8_t, kSha512Size> sha512(std::span<const uint8_t> data) {
+  constexpr size_t kMaxSha512Input = std::numeric_limits<size_t>::max() - 144;
+  if (data.size() > kMaxSha512Input) {
+    throw std::invalid_argument("SHA-512 input size overflow.");
+  }
+
+  uint64_t h[8] = {
+      0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL, 0x3c6ef372fe94f82bULL, 0xa54ff53a5f1d36f1ULL,
+      0x510e527fade682d1ULL, 0x9b05688c2b3e6c1fULL, 0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL,
+  };
+
+  const uint64_t bitLenHi = static_cast<uint64_t>(data.size()) >> 61;
+  const uint64_t bitLenLo = static_cast<uint64_t>(data.size()) << 3;
+  const size_t totalLen = ((data.size() + 17 + 127) / 128) * 128;
+  std::vector<uint8_t> padded(totalLen, 0);
+  if (!data.empty()) {
+    std::memcpy(padded.data(), data.data(), data.size());
+  }
+  padded[data.size()] = 0x80;
+  storeBE64(padded.data() + totalLen - 16, bitLenHi);
+  storeBE64(padded.data() + totalLen - 8, bitLenLo);
+
+  uint64_t w[80] = {};
+  for (size_t offset = 0; offset < totalLen; offset += 128) {
+    for (int i = 0; i < 16; ++i) {
+      w[i] = loadBE64(padded.data() + offset + i * 8);
+    }
+    for (int i = 16; i < 80; ++i) {
+      const uint64_t s0 = rotr64(w[i - 15], 1) ^ rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7);
+      const uint64_t s1 = rotr64(w[i - 2], 19) ^ rotr64(w[i - 2], 61) ^ (w[i - 2] >> 6);
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+
+    uint64_t a = h[0], b = h[1], c = h[2], d = h[3];
+    uint64_t e = h[4], f = h[5], g = h[6], hh = h[7];
+
+    for (int i = 0; i < 80; ++i) {
+      const uint64_t S1 = rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41);
+      const uint64_t ch = (e & f) ^ ((~e) & g);
+      const uint64_t temp1 = hh + S1 + ch + kSha512K[i] + w[i];
+      const uint64_t S0 = rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39);
+      const uint64_t maj = (a & b) ^ (a & c) ^ (b & c);
+      const uint64_t temp2 = S0 + maj;
+
+      hh = g; g = f; f = e; e = d + temp1;
+      d = c; c = b; b = a; a = temp1 + temp2;
+    }
+
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+    h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+  }
+
+  std::array<uint8_t, kSha512Size> out{};
+  for (int i = 0; i < 8; ++i) {
+    storeBE64(out.data() + i * 8, h[i]);
+  }
+  secureZero(h, sizeof(h));
+  secureZero(w, sizeof(w));
+  secureZero(padded.data(), padded.size());
+  return out;
+}
+
+std::array<uint8_t, kSha512Size> hmacSha512(
+    std::span<const uint8_t> key,
+    std::span<const uint8_t> data) {
+  constexpr size_t kSha512BlockSize = 128;
+  std::array<uint8_t, kSha512BlockSize> blockKey{};
+  if (key.size() > kSha512BlockSize) {
+    auto hashed = sha512(key);
+    std::memcpy(blockKey.data(), hashed.data(), kSha512Size);
+    secureZero(hashed.data(), hashed.size());
+  } else if (!key.empty()) {
+    std::memcpy(blockKey.data(), key.data(), key.size());
+  }
+
+  std::vector<uint8_t> inner(kSha512BlockSize + data.size());
+  for (size_t i = 0; i < kSha512BlockSize; ++i) {
+    inner[i] = blockKey[i] ^ 0x36;
+  }
+  if (!data.empty()) {
+    std::memcpy(inner.data() + kSha512BlockSize, data.data(), data.size());
+  }
+  auto innerHash = sha512(inner);
+
+  std::array<uint8_t, kSha512BlockSize + kSha512Size> outer{};
+  for (size_t i = 0; i < kSha512BlockSize; ++i) {
+    outer[i] = blockKey[i] ^ 0x5c;
+  }
+  std::memcpy(outer.data() + kSha512BlockSize, innerHash.data(), kSha512Size);
+  auto result = sha512(outer);
+
+  secureZero(blockKey.data(), blockKey.size());
+  secureZero(inner.data(), inner.size());
+  secureZero(innerHash.data(), innerHash.size());
+  secureZero(outer.data(), outer.size());
+  return result;
+}
+
+std::vector<uint8_t> hkdfSha512(
+    std::span<const uint8_t> ikm,
+    std::span<const uint8_t> salt,
+    std::span<const uint8_t> info,
+    size_t outputLen) {
+  if (outputLen > kMaxHkdfSha512OutputLen) {
+    throw std::invalid_argument("HKDF-SHA512 output length exceeds RFC 5869 maximum (255 * 64).");
+  }
+  if (outputLen == 0) {
+    return {};
+  }
+  auto prk = hkdfExtractSha512(salt, ikm);
+  auto okm = hkdfExpandSha512(prk, info, outputLen);
+  secureZero(prk.data(), prk.size());
+  return okm;
+}
+
+// ============================================================================
+// IETF RFC 9605 Section 4.4.2 Key Derivation & Forward Ratcheting
+// ============================================================================
+
 DerivedKeyMaterial deriveSFrameMaterial(
     std::span<const uint8_t> rawKey,
-    std::string_view ratchetSalt,
+    uint64_t keyId,
+    CipherSuiteId cipherSuite,
     uint64_t generation) {
-  const std::span<const uint8_t> saltSpan(
-      reinterpret_cast<const uint8_t*>(ratchetSalt.data()), ratchetSalt.size());
-  constexpr std::string_view kKeyInfo = "NitroUI-SFrame-AES256GCM-Key";
-  constexpr std::string_view kSaltInfo = "NitroUI-SFrame-AES256GCM-Salt";
+  constexpr std::string_view kKeyPrefix = "SFrame 1.0 Secret key ";
+  constexpr std::string_view kSaltPrefix = "SFrame 1.0 Secret salt ";
 
-  auto derivedKey = hkdfSha256(
-      rawKey,
-      saltSpan,
-      std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(kKeyInfo.data()), kKeyInfo.size()),
-      kAes256KeySize);
-  auto derivedSalt = hkdfSha256(
-      rawKey,
-      saltSpan,
-      std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(kSaltInfo.data()), kSaltInfo.size()),
-      kGcmNonceSize);
+  std::array<uint8_t, 22 + 8 + 2> keyLabel{};
+  std::memcpy(keyLabel.data(), kKeyPrefix.data(), kKeyPrefix.size());
+  storeBE64(keyLabel.data() + 22, keyId);
+  storeBE16(keyLabel.data() + 30, static_cast<uint16_t>(cipherSuite));
+
+  std::array<uint8_t, 23 + 8 + 2> saltLabel{};
+  std::memcpy(saltLabel.data(), kSaltPrefix.data(), kSaltPrefix.size());
+  storeBE64(saltLabel.data() + 23, keyId);
+  storeBE16(saltLabel.data() + 31, static_cast<uint16_t>(cipherSuite));
+
+  const size_t keySize = cipherSuiteKeySize(cipherSuite);
+  const int aesRounds = cipherSuiteAesRounds(cipherSuite);
+
+  std::vector<uint8_t> derivedKey;
+  std::vector<uint8_t> derivedSalt;
+
+  if (cipherSuite == CipherSuiteId::AES_128_GCM_SHA256_128) {
+    auto sframeSecret = hkdfExtractSha256({}, rawKey);
+    derivedKey = hkdfExpandSha256(sframeSecret, keyLabel, keySize);
+    derivedSalt = hkdfExpandSha256(sframeSecret, saltLabel, kGcmNonceSize);
+    secureZero(sframeSecret.data(), sframeSecret.size());
+  } else {
+    auto sframeSecret = hkdfExtractSha512({}, rawKey);
+    derivedKey = hkdfExpandSha512(sframeSecret, keyLabel, keySize);
+    derivedSalt = hkdfExpandSha512(sframeSecret, saltLabel, kGcmNonceSize);
+    secureZero(sframeSecret.data(), sframeSecret.size());
+  }
 
   DerivedKeyMaterial mat;
-  std::memcpy(mat.aesKey.data(), derivedKey.data(), kAes256KeySize);
+  mat.cipherSuite = cipherSuite;
+  mat.keyId = keyId;
+  mat.aesKeySize = keySize;
+  mat.aesRounds = aesRounds;
+  std::memcpy(mat.aesKey.data(), derivedKey.data(), keySize);
   std::memcpy(mat.baseSalt.data(), derivedSalt.data(), kGcmNonceSize);
-  expandAes256Key(mat.aesKey, mat.roundKeys);
+
+  if (cipherSuite == CipherSuiteId::AES_128_GCM_SHA256_128) {
+    expandAes128Key(mat.aesKey.data(), mat.roundKeys.data());
+  } else {
+    expandAes256Key(mat.aesKey.data(), mat.roundKeys.data());
+  }
+
   const uint8_t zero[16] = {};
-  aes256EncryptBlock(mat.roundKeys.data(), zero, mat.ghashH.data());
+  aesEncryptBlock(mat.roundKeys.data(), mat.aesRounds, zero, mat.ghashH.data());
   mat.rawKey.assign(rawKey.begin(), rawKey.end());
   mat.generation = generation;
 
@@ -912,15 +1237,57 @@ DerivedKeyMaterial deriveSFrameMaterial(
 
 std::vector<uint8_t> ratchetRawKey(
     std::span<const uint8_t> rawKey,
-    std::string_view ratchetSalt) {
+    std::string_view ratchetSalt,
+    CipherSuiteId cipherSuite) {
   const std::span<const uint8_t> saltSpan(
       reinterpret_cast<const uint8_t*>(ratchetSalt.data()), ratchetSalt.size());
-  constexpr std::string_view kRatchetInfo = "NitroUI-SFrame-Ratchet-Key";
-  return hkdfSha256(
-      rawKey,
-      saltSpan,
-      std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(kRatchetInfo.data()), kRatchetInfo.size()),
-      kAes256KeySize);
+  constexpr std::string_view kRatchetInfo = "SFrame 1.0 Ratchet";
+  const std::span<const uint8_t> infoSpan(
+      reinterpret_cast<const uint8_t*>(kRatchetInfo.data()), kRatchetInfo.size());
+
+  if (cipherSuite == CipherSuiteId::AES_128_GCM_SHA256_128) {
+    return hkdfSha256(rawKey, saltSpan, infoSpan, kAes128KeySize);
+  }
+  return hkdfSha512(rawKey, saltSpan, infoSpan, kAes256KeySize);
+}
+
+// ============================================================================
+// Direct AES-128-GCM and AES-256-GCM AEAD Functions
+// ============================================================================
+
+std::vector<uint8_t> aes128GcmEncrypt(
+    const std::array<uint8_t, kAes128KeySize>& key,
+    const std::array<uint8_t, kGcmNonceSize>& nonce,
+    std::span<const uint8_t> aad,
+    std::span<const uint8_t> plaintext) {
+  std::array<uint8_t, kAes128RoundKeysSize> rk{};
+  expandAes128Key(key.data(), rk.data());
+  const uint8_t zero[16] = {};
+  uint8_t H[16] = {};
+  aesEncryptBlock(rk.data(), 10, zero, H);
+
+  auto out = aesGcmEncryptWithSchedule(rk.data(), 10, H, nonce, aad, plaintext);
+  secureZero(rk.data(), rk.size());
+  secureZero(H, sizeof(H));
+  return out;
+}
+
+bool aes128GcmDecrypt(
+    const std::array<uint8_t, kAes128KeySize>& key,
+    const std::array<uint8_t, kGcmNonceSize>& nonce,
+    std::span<const uint8_t> aad,
+    std::span<const uint8_t> ciphertextAndTag,
+    std::vector<uint8_t>& outPlaintext) {
+  std::array<uint8_t, kAes128RoundKeysSize> rk{};
+  expandAes128Key(key.data(), rk.data());
+  const uint8_t zero[16] = {};
+  uint8_t H[16] = {};
+  aesEncryptBlock(rk.data(), 10, zero, H);
+
+  const bool ok = aesGcmDecryptWithSchedule(rk.data(), 10, H, nonce, aad, ciphertextAndTag, outPlaintext);
+  secureZero(rk.data(), rk.size());
+  secureZero(H, sizeof(H));
+  return ok;
 }
 
 std::vector<uint8_t> aes256GcmEncrypt(
@@ -929,12 +1296,12 @@ std::vector<uint8_t> aes256GcmEncrypt(
     std::span<const uint8_t> aad,
     std::span<const uint8_t> plaintext) {
   std::array<uint8_t, kAes256RoundKeysSize> rk{};
-  expandAes256Key(key, rk);
+  expandAes256Key(key.data(), rk.data());
   const uint8_t zero[16] = {};
   uint8_t H[16] = {};
-  aes256EncryptBlock(rk.data(), zero, H);
+  aesEncryptBlock(rk.data(), 14, zero, H);
 
-  auto out = aes256GcmEncryptWithSchedule(rk.data(), H, nonce, aad, plaintext);
+  auto out = aesGcmEncryptWithSchedule(rk.data(), 14, H, nonce, aad, plaintext);
   secureZero(rk.data(), rk.size());
   secureZero(H, sizeof(H));
   return out;
@@ -947,100 +1314,109 @@ bool aes256GcmDecrypt(
     std::span<const uint8_t> ciphertextAndTag,
     std::vector<uint8_t>& outPlaintext) {
   std::array<uint8_t, kAes256RoundKeysSize> rk{};
-  expandAes256Key(key, rk);
+  expandAes256Key(key.data(), rk.data());
   const uint8_t zero[16] = {};
   uint8_t H[16] = {};
-  aes256EncryptBlock(rk.data(), zero, H);
+  aesEncryptBlock(rk.data(), 14, zero, H);
 
-  const bool ok = aes256GcmDecryptWithSchedule(rk.data(), H, nonce, aad, ciphertextAndTag, outPlaintext);
+  const bool ok = aesGcmDecryptWithSchedule(rk.data(), 14, H, nonce, aad, ciphertextAndTag, outPlaintext);
   secureZero(rk.data(), rk.size());
   secureZero(H, sizeof(H));
   return ok;
 }
 
-std::vector<uint8_t> sframeEncrypt(
-    const DerivedKeyMaterial& material,
-    uint32_t keyId,
-    uint64_t frameCounter,
-    std::span<const uint8_t> plaintext,
-    std::span<const uint8_t> extraAad) {
-  const size_t ctrLen = minimalByteCount(frameCounter);
+// ============================================================================
+// IETF RFC 9605 Section 4.3 Canonical SFrame Header & Packet Protect/Unprotect
+// ============================================================================
+
+std::vector<uint8_t> encodeSFrameHeader(uint64_t keyId, uint64_t frameCounter) {
   const bool extendedKid = keyId >= 8;
+  const bool extendedCtr = frameCounter >= 8;
   const size_t kidLen = extendedKid ? minimalByteCount(keyId) : 0;
+  const size_t ctrLen = extendedCtr ? minimalByteCount(frameCounter) : 0;
 
-  uint8_t headerBuf[1 + 4 + 8];
-  size_t headerLen = 0;
+  std::vector<uint8_t> header;
+  header.reserve(1 + kidLen + ctrLen);
 
-  uint8_t configByte = static_cast<uint8_t>(((ctrLen - 1) & 0x07) << 4);
+  // RFC 9605 Section 4.3 config byte: X(bit 7) | K(bits 6..4) | Y(bit 3) | C(bits 2..0)
+  uint8_t configByte = 0;
   if (extendedKid) {
-    configByte |= 0x08;
-    configByte |= static_cast<uint8_t>((kidLen - 1) & 0x07);
+    configByte |= 0x80;
+    configByte |= static_cast<uint8_t>(((kidLen - 1) & 0x07) << 4);
   } else {
-    configByte |= static_cast<uint8_t>(keyId & 0x07);
+    configByte |= static_cast<uint8_t>((keyId & 0x07) << 4);
   }
-  headerBuf[headerLen++] = configByte;
+  if (extendedCtr) {
+    configByte |= 0x08;
+    configByte |= static_cast<uint8_t>((ctrLen - 1) & 0x07);
+  } else {
+    configByte |= static_cast<uint8_t>(frameCounter & 0x07);
+  }
+  header.push_back(configByte);
 
   if (extendedKid) {
     for (size_t i = 0; i < kidLen; ++i) {
-      headerBuf[headerLen++] = static_cast<uint8_t>((keyId >> ((kidLen - 1 - i) * 8)) & 0xff);
+      header.push_back(static_cast<uint8_t>((keyId >> ((kidLen - 1 - i) * 8)) & 0xff));
     }
   }
-  for (size_t i = 0; i < ctrLen; ++i) {
-    headerBuf[headerLen++] = static_cast<uint8_t>((frameCounter >> ((ctrLen - 1 - i) * 8)) & 0xff);
+  if (extendedCtr) {
+    for (size_t i = 0; i < ctrLen; ++i) {
+      header.push_back(static_cast<uint8_t>((frameCounter >> ((ctrLen - 1 - i) * 8)) & 0xff));
+    }
   }
-
-  std::span<const uint8_t> headerSpan(headerBuf, headerLen);
-  std::vector<uint8_t> combinedAad;
-  std::span<const uint8_t> aadSpan = headerSpan;
-  if (!extraAad.empty()) {
-    combinedAad.reserve(headerLen + extraAad.size());
-    combinedAad.insert(combinedAad.end(), headerSpan.begin(), headerSpan.end());
-    combinedAad.insert(combinedAad.end(), extraAad.begin(), extraAad.end());
-    aadSpan = combinedAad;
-  }
-
-  const auto nonce = buildSFrameNonce(material.baseSalt, frameCounter);
-  const auto encrypted = aes256GcmEncryptWithSchedule(
-      material.roundKeys.data(), material.ghashH.data(), nonce, aadSpan, plaintext);
-
-  std::vector<uint8_t> packet;
-  packet.reserve(headerLen + encrypted.size());
-  packet.insert(packet.end(), headerSpan.begin(), headerSpan.end());
-  packet.insert(packet.end(), encrypted.begin(), encrypted.end());
-  return packet;
+  return header;
 }
 
 bool parseSFrameHeader(std::span<const uint8_t> packet, SFrameHeader& outHeader) {
-  if (packet.size() < 2 + kGcmTagSize) {
+  if (packet.size() < 1 + kGcmTagSize) {
     return false;
   }
-  const uint8_t configByte = packet[0];
-  if ((configByte & 0x80) != 0) {
-    return false;
-  }
-  const size_t ctrLen = ((configByte >> 4) & 0x07) + 1;
-  const bool extendedKid = (configByte & 0x08) != 0;
-  size_t pos = 1;
-  uint32_t keyId = 0;
 
+  const uint8_t configByte = packet[0];
+  const bool extendedKid = (configByte & 0x80) != 0;
+  const uint8_t kField = static_cast<uint8_t>((configByte >> 4) & 0x07);
+  const bool extendedCtr = (configByte & 0x08) != 0;
+  const uint8_t cField = static_cast<uint8_t>(configByte & 0x07);
+
+  const size_t kidLen = extendedKid ? static_cast<size_t>(kField) + 1 : 0;
+  const size_t ctrLen = extendedCtr ? static_cast<size_t>(cField) + 1 : 0;
+  const size_t headerLen = 1 + kidLen + ctrLen;
+
+  if (headerLen + kGcmTagSize > packet.size()) {
+    return false;
+  }
+
+  size_t pos = 1;
+  uint64_t keyId = 0;
   if (extendedKid) {
-    const size_t kidLen = (configByte & 0x07) + 1;
-    if (kidLen > 4 || pos + kidLen + ctrLen + kGcmTagSize > packet.size()) {
+    // RFC 9605 Section 4.3 canonical form: minimal big-endian bytes (no leading zeros, value >= 8).
+    if (packet[pos] == 0x00) {
       return false;
     }
     for (size_t i = 0; i < kidLen; ++i) {
       keyId = (keyId << 8) | packet[pos++];
     }
-  } else {
-    keyId = configByte & 0x07;
-    if (pos + ctrLen + kGcmTagSize > packet.size()) {
+    if (keyId < 8) {
       return false;
     }
+  } else {
+    keyId = kField;
   }
 
   uint64_t ctr = 0;
-  for (size_t i = 0; i < ctrLen; ++i) {
-    ctr = (ctr << 8) | packet[pos++];
+  if (extendedCtr) {
+    // RFC 9605 Section 4.3 canonical form: minimal big-endian bytes (no leading zeros, value >= 8).
+    if (packet[pos] == 0x00) {
+      return false;
+    }
+    for (size_t i = 0; i < ctrLen; ++i) {
+      ctr = (ctr << 8) | packet[pos++];
+    }
+    if (ctr < 8) {
+      return false;
+    }
+  } else {
+    ctr = cField;
   }
 
   outHeader.keyId = keyId;
@@ -1049,13 +1425,47 @@ bool parseSFrameHeader(std::span<const uint8_t> packet, SFrameHeader& outHeader)
   return true;
 }
 
+std::vector<uint8_t> sframeEncrypt(
+    const DerivedKeyMaterial& material,
+    uint64_t keyId,
+    uint64_t frameCounter,
+    std::span<const uint8_t> plaintext,
+    std::span<const uint8_t> extraAad) {
+  const auto header = encodeSFrameHeader(keyId, frameCounter);
+  std::span<const uint8_t> headerSpan(header.data(), header.size());
+
+  std::vector<uint8_t> combinedAad;
+  std::span<const uint8_t> aadSpan = headerSpan;
+  if (!extraAad.empty()) {
+    combinedAad.reserve(header.size() + extraAad.size());
+    combinedAad.insert(combinedAad.end(), header.begin(), header.end());
+    combinedAad.insert(combinedAad.end(), extraAad.begin(), extraAad.end());
+    aadSpan = combinedAad;
+  }
+
+  const auto nonce = buildSFrameNonce(material.baseSalt, frameCounter);
+  const auto encrypted = aesGcmEncryptWithSchedule(
+      material.roundKeys.data(),
+      material.aesRounds,
+      material.ghashH.data(),
+      nonce,
+      aadSpan,
+      plaintext);
+
+  std::vector<uint8_t> packet;
+  packet.reserve(header.size() + encrypted.size());
+  packet.insert(packet.end(), header.begin(), header.end());
+  packet.insert(packet.end(), encrypted.begin(), encrypted.end());
+  return packet;
+}
+
 bool sframeDecrypt(
     const DerivedKeyMaterial& material,
     const SFrameHeader& header,
     std::span<const uint8_t> packet,
     std::vector<uint8_t>& outPlaintext,
     std::span<const uint8_t> extraAad) {
-  if (packet.size() < header.headerLength + kGcmTagSize) {
+  if (header.headerLength == 0 || packet.size() < header.headerLength + kGcmTagSize) {
     return false;
   }
   const auto headerSpan = packet.subspan(0, header.headerLength);
@@ -1071,8 +1481,14 @@ bool sframeDecrypt(
   }
 
   const auto nonce = buildSFrameNonce(material.baseSalt, header.frameCounter);
-  return aes256GcmDecryptWithSchedule(
-      material.roundKeys.data(), material.ghashH.data(), nonce, aadSpan, payload, outPlaintext);
+  return aesGcmDecryptWithSchedule(
+      material.roundKeys.data(),
+      material.aesRounds,
+      material.ghashH.data(),
+      nonce,
+      aadSpan,
+      payload,
+      outPlaintext);
 }
 
 } // namespace margelo::nitro::webrtce2ee::crypto

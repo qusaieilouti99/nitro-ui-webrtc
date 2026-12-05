@@ -67,12 +67,12 @@ No `stream.toURL()` string registries and no Base64 encoding on binary DataChann
 
 | Feature | iOS | Android |
 |---|---|---|
-| **Chromium Engine** | Upstream M150 (E2EE hooks, SwiftPM) | Upstream M150 (E2EE hooks, Gradle + R8 `consumer-rules.pro` + `-PnitroWebRtcMavenCoord`) |
+| **Chromium Engine** | Upstream M150 (E2EE hooks, zero-media `nitro-ui-webrtc-xcframework` SwiftPM repo) | Upstream M150 (E2EE hooks, Gradle + R8 `consumer-rules.pro` + Maven Central / `-PnitroWebRtcMavenCoord`) |
 | **Calls, Simulcast & Codecs** | Ready (RTX/RED/ULPFEC + FMTP ranking) | Ready (RTX/RED/ULPFEC + FMTP ranking) |
 | **Native `<RTCVideoView />`** | Ready (off-main `AVSampleBufferDisplayLayer`, zero-copy `CALayer` rotation, PiP) | Ready (shared `EglBase`, zero-stall `TextureView` teardown, Activity PiP) |
 | **Binary DataChannels** | Ready (`ArrayBuffer`, no Base64) | Ready (`ArrayBuffer`, no Base64) |
-| **DataChannel E2EE** | Ready (ARMv8 Crypto / constant-time C++20 AES-256-GCM + HKDF, replay protection, async API) | Ready (ARMv8 Crypto / constant-time C++20 AES-256-GCM + HKDF, replay protection, async API) |
-| **Native RTP Media E2EE** | Ready (`NitroFrameCryptorBridge` v2 `retain`/`release` + AAD/CSRCs; H.264 + Opus out of the box) | Ready (`NitroFrameCryptorBridge` v2 `retain`/`release` + AAD/CSRCs; H.264 + Opus out of the box) |
+| **DataChannel E2EE** | Ready (IETF RFC 9605 `SFrame 1.0`: `AES_256_GCM_SHA512_128` / `AES_128_GCM_SHA256_128`, ARMv8 Crypto / constant-time C++20, replay protection, async API) | Ready (IETF RFC 9605 `SFrame 1.0`: `AES_256_GCM_SHA512_128` / `AES_128_GCM_SHA256_128`, ARMv8 Crypto / constant-time C++20, replay protection, async API) |
+| **Native RTP Media E2EE** | Ready (`NitroFrameCryptorBridge` v2 `retain`/`release` + AAD/CSRCs + opaque handle registry; H.264 + Opus out of the box) | Ready (`NitroFrameCryptorBridge` v2 `retain`/`release` + AAD/CSRCs + opaque handle registry; H.264 + Opus out of the box) |
 | **GPU Video Filters** | Ready (shared `CIContext` Metal CoreImage) | Ready (OpenGL ES 2.0 + `glFenceSync` + I420 fallback) |
 | **Screen Sharing (End-to-End)** | Ready (ReplayKit in-app + Broadcast Extension App Group receiver → `MediaDevices.getVideoTrack`) | Ready (zero-boilerplate `activityResultRegistry`, Android 14+ single-use token, synchronized Foreground Service → `MediaDevices.getVideoTrack`) |
 | **W3C `web-compat` Shim** | Ready (shared `MediaStream`, wrapped `RTCRtpSender`/`Receiver`/`Transceiver`, `getCapabilities`, `getSettings`, W3C constraints) | Ready (same pure-TS layer) |
@@ -90,9 +90,9 @@ No `stream.toURL()` string registries and no Base64 encoding on binary DataChann
 
 | Package | Role | Native |
 |---|---|---|
-| [`nitro-ui-webrtc`](./packages/nitro-ui-webrtc/README.md) | Core engine, React 19 hooks, `web-compat` (re-exports `RTCVideoView`) | Swift + Kotlin |
+| [`nitro-ui-webrtc`](./packages/nitro-ui-webrtc/README.md) | Headless core engine, `web-compat`, optional React 19 hooks (`nitro-ui-webrtc/hooks`) | Swift + Kotlin + C++ |
 | [`nitro-ui-webrtc-view`](./packages/nitro-ui-webrtc-view/README.md) | Hardware-accelerated `<RTCVideoView />`, PiP, PNG snapshots | Swift + Kotlin |
-| [`nitro-ui-webrtc-e2ee`](./packages/nitro-ui-webrtc-e2ee/README.md) | Hardware-accelerated / constant-time C++20 AES-256-GCM + HKDF, replay protection, AAD binding, async DataChannel & RTP media E2EE | Shared C++20 |
+| [`nitro-ui-webrtc-e2ee`](./packages/nitro-ui-webrtc-e2ee/README.md) | IETF RFC 9605 (`SFrame 1.0`) `AES_256_GCM_SHA512_128` / `AES_128_GCM_SHA256_128`, ARMv8 / constant-time C++20, replay protection, AAD binding, async DataChannel & RTP media E2EE | Shared C++20 |
 | [`nitro-ui-webrtc-processors`](./packages/nitro-ui-webrtc-processors/README.md) | Pre-encode GPU video filters (`blur`, `noir`, `sepia`, `pixelate`, `vivid`, `invert`) & `AudioProcessor` registry | Metal / OpenGL ES 2.0 |
 | [`nitro-ui-webrtc-screen`](./packages/nitro-ui-webrtc-screen/README.md) | End-to-end screen capture (iOS ReplayKit / Broadcast Extension App Group, Android `MediaProjection`) | Swift + Kotlin |
 
@@ -105,8 +105,11 @@ Every companion package connects to core through native extension hooks so you c
 ### 1. Install
 
 ```bash
-# Core engine (includes RTCVideoView)
+# Headless core engine (audio, DataChannels, signaling — zero UI/React required)
 bun add nitro-ui-webrtc
+
+# Add native <RTCVideoView /> when rendering video
+bun add nitro-ui-webrtc-view
 
 # Optional plugins (install only what you use)
 bun add nitro-ui-webrtc-e2ee nitro-ui-webrtc-processors nitro-ui-webrtc-screen
@@ -115,7 +118,7 @@ bun add nitro-ui-webrtc-e2ee nitro-ui-webrtc-processors nitro-ui-webrtc-screen
 bun run nitro-ui prepare
 ```
 
-> **Android R8 & Offline / Enterprise Mirrors:** `nitro-ui-webrtc` ships `consumer-rules.pro` automatically for R8 release builds, uses Gradle `FileLock` cache locking with `--offline` support for the SHA-256-verified Chromium AAR, and supports `-PnitroWebRtcMavenCoord=<group:artifact:version>` to resolve `libwebrtc` from an internal Maven mirror instead of GitHub Releases.
+> **Fast Native Distribution:** On iOS, SwiftPM resolves Chromium M150 from the zero-media [`qusaieilouti99/nitro-ui-webrtc-xcframework`](https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework) repository (`"150.7871.1"..<"150.7872.0"`). On Android, `nitro-ui-webrtc` ships `consumer-rules.pro` automatically for R8 release builds, uses Gradle `FileLock` cache locking with `--offline` support for the SHA-256-verified Chromium AAR, and supports Maven Central / enterprise mirrors via `-PnitroWebRtcMavenCoord=<group:artifact:version>` (with publishing tooling in [`engine/maven/`](./engine/maven/publish-maven-central.sh)).
 
 ### 2. Platform Permissions
 
@@ -208,7 +211,7 @@ dc.addOnBinaryMessageListener((buffer: ArrayBuffer) => {
 
 ### Shared C++20 E2EE (`nitro-ui-webrtc-e2ee`)
 
-Each direction uses its own key so two peers never reuse AES-GCM nonces, uses hardware-accelerated ARMv8 Crypto (with constant-time portable fallback), replay protection, AAD binding, and supports async off-UI-thread DataChannel encryption (`encryptFrameAsync`/`decryptFrameAsync` / `sendTextAsync`):
+Implements **IETF RFC 9605 (`SFrame 1.0`)** (`AES_256_GCM_SHA512_128` and `AES_128_GCM_SHA256_128` cipher suites) with hardware-accelerated ARMv8 Crypto (and constant-time portable fallback), per-direction keys, replay protection, AAD binding, opaque native handle tokens (JS never passes raw pointers into Chromium), and async off-UI-thread DataChannel encryption (`encryptFrameAsync`/`decryptFrameAsync` / `sendTextAsync`):
 
 ```ts
 import {

@@ -37,14 +37,19 @@
       "version": "1.0.0",
       "dependencies": {
         "nitro-core": "catalog:",
-        "nitro-ui-webrtc-view": "workspace:*",
-        "react": "catalog:",
       },
       "devDependencies": {
         "@types/react": "catalog:",
         "nitrogen": "catalog:",
+        "react": "catalog:",
         "typescript": "catalog:",
       },
+      "peerDependencies": {
+        "react": ">=19.0.0",
+      },
+      "optionalPeers": [
+        "react",
+      ],
     },
     "packages/nitro-ui-webrtc-e2ee": {
       "name": "nitro-ui-webrtc-e2ee",
@@ -67,6 +72,9 @@
         "nitrogen": "catalog:",
         "typescript": "catalog:",
       },
+      "peerDependencies": {
+        "nitro-ui-webrtc": "^1.0.0",
+      },
     },
     "packages/nitro-ui-webrtc-screen": {
       "name": "nitro-ui-webrtc-screen",
@@ -77,6 +85,9 @@
       "devDependencies": {
         "nitrogen": "catalog:",
         "typescript": "catalog:",
+      },
+      "peerDependencies": {
+        "nitro-ui-webrtc": "^1.0.0",
       },
     },
     "packages/nitro-ui-webrtc-view": {
@@ -91,6 +102,9 @@
         "@types/react": "catalog:",
         "nitrogen": "catalog:",
         "typescript": "catalog:",
+      },
+      "peerDependencies": {
+        "nitro-ui-webrtc": "^1.0.0",
       },
     },
   },

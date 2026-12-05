@@ -60,7 +60,7 @@ export function HomeScreen() {
             layout={{ height: 44, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'flex-start' }}
           >
             <Mono tone={color.accent}>$</Mono>
-            <Mono tone={color.paper}>bun add nitro-ui-webrtc</Mono>
+            <Mono tone={color.paper}>bun add nitro-ui-webrtc nitro-ui-webrtc-view</Mono>
           </View>
           <Body size={13}>Video is drawn by nitro-ui-webrtc-view in every demo.</Body>
         </View>

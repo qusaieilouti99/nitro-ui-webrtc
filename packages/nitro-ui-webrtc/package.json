@@ -42,13 +42,20 @@
     }
   },
   "dependencies": {
-    "nitro-core": "catalog:",
-    "nitro-ui-webrtc-view": "workspace:*",
-    "react": "catalog:"
+    "nitro-core": "catalog:"
+  },
+  "peerDependencies": {
+    "react": ">=19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/react": "catalog:",
     "nitrogen": "catalog:",
+    "react": "catalog:",
     "typescript": "catalog:"
   },
   "scripts": {

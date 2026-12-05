@@ -63,12 +63,20 @@ class HybridRtpSender(
 
   override fun setNativeFrameEncryptor(nativePointer: Long) {
     val method = bridgeMethod
-    if (method != null) {
-      method.invoke(nativeSender, nativePointer)
+    if (nativePointer == 0L) {
+      if (method != null) {
+        method.invoke(nativeSender, 0L)
+      } else {
+        nativeSender.setFrameEncryptor(null)
+      }
       return
     }
-    if (nativePointer == 0L) {
-      nativeSender.setFrameEncryptor(null)
+    val verifiedPtr = WebRTCEngine.resolveCryptorBridge(nativePointer)
+      ?: throw IllegalArgumentException(
+        "Invalid or unregistered FrameCryptor handle. Obtain a handle from FrameCryptor or register your custom native bridge via nitro_webrtc_register_frame_cryptor_bridge()."
+      )
+    if (method != null) {
+      method.invoke(nativeSender, verifiedPtr)
     } else {
       throw UnsupportedOperationException(
         "Native RTP frame encryption/decryption requires the nitro-ui-webrtc Chromium build with NitroFrameCryptorBridge hooks."

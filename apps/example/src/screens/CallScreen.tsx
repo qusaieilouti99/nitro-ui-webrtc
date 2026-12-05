@@ -1,18 +1,16 @@
 import { useEffect, useState } from 'react'
 import { Platform } from 'nitro-ui-core'
 import { Keyboard, View, useKeyboardInset } from 'nitro-ui-renderer'
+import { AudioSession, type AudioTrack } from 'nitro-ui-webrtc'
 import {
-  AudioSession,
-  RTCVideoView,
   useAudioLevel,
   useAudioRoute,
   useConnectionStats,
   usePeerConnectionState,
   useUserMedia,
-  type AudioTrack,
-  type VideoDimensions,
-} from 'nitro-ui-webrtc'
+} from 'nitro-ui-webrtc/hooks'
 import { clearVideoFilter } from 'nitro-ui-webrtc-processors'
+import { RTCVideoView, type VideoDimensions } from 'nitro-ui-webrtc-view'
 import callEndIcon from '../assets/icons/call-end.svg'
 import flipCameraIcon from '../assets/icons/flip-camera.svg'
 import micOffIcon from '../assets/icons/mic-off.svg'

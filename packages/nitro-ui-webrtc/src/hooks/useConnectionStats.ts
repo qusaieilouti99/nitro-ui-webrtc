@@ -28,6 +28,13 @@ interface PreviousSample {
   bytesReceived: number
 }
 
+interface TimerGlobals {
+  setInterval: (callback: () => void, ms: number) => unknown
+  clearInterval: (handle: unknown) => void
+}
+
+const timerGlobals = globalThis as unknown as TimerGlobals
+
 export function useConnectionStats(
   peerConnection: PeerConnection | undefined,
   intervalMs: number = 1000
@@ -122,11 +129,11 @@ export function useConnectionStats(
     }
 
     poll()
-    const handle = setInterval(poll, intervalMs)
+    const handle = timerGlobals.setInterval(poll, intervalMs)
     return () => {
       cancelled = true
       inFlightRef.current = false
-      clearInterval(handle)
+      timerGlobals.clearInterval(handle)
     }
   }, [peerConnection, intervalMs])
 

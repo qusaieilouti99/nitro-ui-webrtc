@@ -12,6 +12,10 @@
 #include <unordered_map>
 #include <vector>
 
+#if defined(__APPLE__) || defined(__linux__) || defined(__ANDROID__)
+#include <dlfcn.h>
+#endif
+
 #if defined(__APPLE__) || defined(__ANDROID__)
 #include <stdlib.h>
 #elif defined(__linux__)
@@ -289,9 +293,30 @@ std::vector<uint8_t> buildMediaExtraAad(
   return extra;
 }
 
+using RegisterBridgeFn = int64_t (*)(int64_t);
+using UnregisterBridgeFn = void (*)(int64_t);
+
+RegisterBridgeFn resolveRegisterBridgeFn() noexcept {
+#if defined(__APPLE__) || defined(__linux__) || defined(__ANDROID__)
+  return reinterpret_cast<RegisterBridgeFn>(
+      ::dlsym(RTLD_DEFAULT, "nitro_webrtc_register_frame_cryptor_bridge"));
+#else
+  return nullptr;
+#endif
+}
+
+UnregisterBridgeFn resolveUnregisterBridgeFn() noexcept {
+#if defined(__APPLE__) || defined(__linux__) || defined(__ANDROID__)
+  return reinterpret_cast<UnregisterBridgeFn>(
+      ::dlsym(RTLD_DEFAULT, "nitro_webrtc_unregister_frame_cryptor_bridge"));
+#else
+  return nullptr;
+#endif
+}
+
 struct ReplayKey {
   uint64_t generation;
-  uint32_t keyId;
+  uint64_t keyId;
   uint8_t mediaType;
 
   bool operator==(const ReplayKey& o) const noexcept = default;
@@ -300,7 +325,7 @@ struct ReplayKey {
 struct ReplayKeyHash {
   size_t operator()(const ReplayKey& k) const noexcept {
     size_t h = std::hash<uint64_t>{}(k.generation);
-    h ^= std::hash<uint32_t>{}(k.keyId) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    h ^= std::hash<uint64_t>{}(k.keyId) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
     h ^= static_cast<size_t>(k.mediaType) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
     return h;
   }
@@ -416,9 +441,128 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
   std::shared_ptr<CryptorCore> selfPin;
   size_t externalRefs{0};
   NitroFrameCryptorBridge bridge{};
+  int64_t opaqueHandle{0};
+  UnregisterBridgeFn unregisterBridgeFn{nullptr};
+
+  static int bridgeEncryptThunk(
+      void* context,
+      int mediaType,
+      uint32_t /*ssrc*/,
+      const uint8_t* inData,
+      size_t inSize,
+      uint8_t* outData,
+      size_t outCapacity,
+      size_t* outWritten) {
+    auto* core = static_cast<CryptorCore*>(context);
+    if (!core) return -1;
+    return core->encryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, nullptr, 0);
+  }
+
+  static int bridgeDecryptThunk(
+      void* context,
+      int mediaType,
+      uint32_t /*ssrc*/,
+      const uint8_t* inData,
+      size_t inSize,
+      uint8_t* outData,
+      size_t outCapacity,
+      size_t* outWritten) {
+    auto* core = static_cast<CryptorCore*>(context);
+    if (!core) return -1;
+    return core->decryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, nullptr, 0);
+  }
+
+  static int bridgeEncryptV2Thunk(
+      void* context,
+      int mediaType,
+      uint32_t /*ssrc*/,
+      const uint8_t* aad,
+      size_t aadSize,
+      const uint8_t* inData,
+      size_t inSize,
+      uint8_t* outData,
+      size_t outCapacity,
+      size_t* outWritten) {
+    auto* core = static_cast<CryptorCore*>(context);
+    if (!core) return -1;
+    return core->encryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, aad, aadSize);
+  }
+
+  static int bridgeDecryptV2Thunk(
+      void* context,
+      int mediaType,
+      uint32_t /*ssrc*/,
+      const uint32_t* /*csrcs*/,
+      size_t /*csrcCount*/,
+      const uint8_t* aad,
+      size_t aadSize,
+      const uint8_t* inData,
+      size_t inSize,
+      uint8_t* outData,
+      size_t outCapacity,
+      size_t* outWritten) {
+    auto* core = static_cast<CryptorCore*>(context);
+    if (!core) return -1;
+    return core->decryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, aad, aadSize);
+  }
+
+  static void bridgeRetainThunk(void* context) {
+    auto* core = static_cast<CryptorCore*>(context);
+    if (core) core->retainExternal();
+  }
+
+  static void bridgeReleaseThunk(void* context) {
+    auto* core = static_cast<CryptorCore*>(context);
+    if (core) core->releaseExternal();
+  }
+
+  static size_t bridgeMaxCiphertextThunk(void* /*context*/, size_t plaintextSize) {
+    // Worst-case: cleartext SPS/PPS prefix (<= plaintextSize) + Annex-B NAL wrapper (6B) +
+    // RFC 9605 SFrame header (up to 17B) + GCM tag (16B) + RBSP expansion (up to 1.5x)
+    // <= 3 * plaintextSize + 128.
+    constexpr size_t kOverhead = 128;
+    if (plaintextSize > (std::numeric_limits<size_t>::max() - kOverhead) / 3) {
+      return std::numeric_limits<size_t>::max();
+    }
+    return plaintextSize * 3 + kOverhead;
+  }
+
+  static size_t bridgeMaxPlaintextThunk(void* /*context*/, size_t ciphertextSize) {
+    return ciphertextSize;
+  }
 
   CryptorCore(std::string pid, std::shared_ptr<HybridKeyProvider> kp)
-      : participantId(std::move(pid)), keyProvider(std::move(kp)) {}
+      : participantId(std::move(pid)), keyProvider(std::move(kp)) {
+    bridge.magic = NITRO_FRAME_CRYPTOR_BRIDGE_MAGIC;
+    bridge.version = NITRO_FRAME_CRYPTOR_BRIDGE_VERSION;
+    bridge.context = this;
+    bridge.encrypt = &bridgeEncryptThunk;
+    bridge.decrypt = &bridgeDecryptThunk;
+    bridge.maxCiphertextByteSize = &bridgeMaxCiphertextThunk;
+    bridge.maxPlaintextByteSize = &bridgeMaxPlaintextThunk;
+    bridge.retain = &bridgeRetainThunk;
+    bridge.release = &bridgeReleaseThunk;
+    bridge.encryptV2 = &bridgeEncryptV2Thunk;
+    bridge.decryptV2 = &bridgeDecryptV2Thunk;
+
+    if (auto registerFn = resolveRegisterBridgeFn(); registerFn != nullptr) {
+      const int64_t handle = registerFn(reinterpret_cast<int64_t>(&bridge));
+      if (handle != 0) {
+        opaqueHandle = handle;
+        unregisterBridgeFn = resolveUnregisterBridgeFn();
+      }
+    }
+  }
+
+  ~CryptorCore() {
+    if (opaqueHandle != 0) {
+      auto fn = unregisterBridgeFn ? unregisterBridgeFn : resolveUnregisterBridgeFn();
+      if (fn != nullptr) {
+        fn(opaqueHandle);
+      }
+      opaqueHandle = 0;
+    }
+  }
 
   void retainExternal() {
     std::lock_guard<std::mutex> lock(pinMutex);
@@ -461,7 +605,7 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     }
   }
 
-  bool isReplayCandidate(uint64_t generation, uint32_t kid, uint8_t mediaType, uint64_t counter) {
+  bool isReplayCandidate(uint64_t generation, uint64_t kid, uint8_t mediaType, uint64_t counter) {
     std::lock_guard<std::mutex> lock(replayMutex);
     auto it = replayWindows.find(ReplayKey{generation, kid, mediaType});
     if (it == replayWindows.end()) {
@@ -470,7 +614,7 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     return it->second.isReplay(counter);
   }
 
-  bool acceptReplayCounter(uint64_t generation, uint32_t kid, uint8_t mediaType, uint64_t counter) {
+  bool acceptReplayCounter(uint64_t generation, uint64_t kid, uint8_t mediaType, uint64_t counter) {
     std::lock_guard<std::mutex> lock(replayMutex);
     const ReplayKey key{generation, kid, mediaType};
     auto it = replayWindows.find(key);
@@ -556,11 +700,12 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     }
 
     const uint64_t baseGen = snapshot.current->generation;
+    const auto suite = keyProvider->cipherSuite();
     auto candidate = std::make_shared<crypto::DerivedKeyMaterial>(*snapshot.current);
     for (size_t step = 1; step <= maxSteps; ++step) {
-      auto nextRaw = crypto::ratchetRawKey(candidate->rawKey, keyProvider->ratchetSalt());
+      auto nextRaw = crypto::ratchetRawKey(candidate->rawKey, keyProvider->ratchetSalt(), suite);
       auto nextMat = std::make_shared<crypto::DerivedKeyMaterial>(
-          crypto::deriveSFrameMaterial(nextRaw, keyProvider->ratchetSalt(), baseGen + step));
+          crypto::deriveSFrameMaterial(nextRaw, header.keyId, suite, baseGen + step));
       crypto::secureZero(nextRaw.data(), nextRaw.size());
       candidate = std::move(nextMat);
 
@@ -756,103 +901,13 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
         throw std::runtime_error("No E2EE key available for SFrame keyId.");
       }
       throw std::runtime_error(
-          "SFrame AES-256-GCM authentication failed (tampered frame, replay, or wrong key).");
+          "SFrame AES-GCM authentication failed (tampered frame, replay, or wrong key).");
     }
 
     decryptedFrames.fetch_add(1, std::memory_order_relaxed);
     return outPlaintext;
   }
 };
-
-namespace {
-
-int bridgeEncryptThunk(
-    void* context,
-    int mediaType,
-    uint32_t /*ssrc*/,
-    const uint8_t* inData,
-    size_t inSize,
-    uint8_t* outData,
-    size_t outCapacity,
-    size_t* outWritten) {
-  auto* core = static_cast<HybridFrameCryptor::CryptorCore*>(context);
-  if (!core) return -1;
-  return core->encryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, nullptr, 0);
-}
-
-int bridgeDecryptThunk(
-    void* context,
-    int mediaType,
-    uint32_t /*ssrc*/,
-    const uint8_t* inData,
-    size_t inSize,
-    uint8_t* outData,
-    size_t outCapacity,
-    size_t* outWritten) {
-  auto* core = static_cast<HybridFrameCryptor::CryptorCore*>(context);
-  if (!core) return -1;
-  return core->decryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, nullptr, 0);
-}
-
-int bridgeEncryptV2Thunk(
-    void* context,
-    int mediaType,
-    uint32_t /*ssrc*/,
-    const uint8_t* aad,
-    size_t aadSize,
-    const uint8_t* inData,
-    size_t inSize,
-    uint8_t* outData,
-    size_t outCapacity,
-    size_t* outWritten) {
-  auto* core = static_cast<HybridFrameCryptor::CryptorCore*>(context);
-  if (!core) return -1;
-  return core->encryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, aad, aadSize);
-}
-
-int bridgeDecryptV2Thunk(
-    void* context,
-    int mediaType,
-    uint32_t /*ssrc*/,
-    const uint32_t* /*csrcs*/,
-    size_t /*csrcCount*/,
-    const uint8_t* aad,
-    size_t aadSize,
-    const uint8_t* inData,
-    size_t inSize,
-    uint8_t* outData,
-    size_t outCapacity,
-    size_t* outWritten) {
-  auto* core = static_cast<HybridFrameCryptor::CryptorCore*>(context);
-  if (!core) return -1;
-  return core->decryptRaw(mediaType, inData, inSize, outData, outCapacity, outWritten, aad, aadSize);
-}
-
-void bridgeRetainThunk(void* context) {
-  auto* core = static_cast<HybridFrameCryptor::CryptorCore*>(context);
-  if (core) core->retainExternal();
-}
-
-void bridgeReleaseThunk(void* context) {
-  auto* core = static_cast<HybridFrameCryptor::CryptorCore*>(context);
-  if (core) core->releaseExternal();
-}
-
-size_t bridgeMaxCiphertextThunk(void* /*context*/, size_t plaintextSize) {
-  // Worst-case: cleartext SPS/PPS prefix (<= plaintextSize) + Annex-B NAL wrapper (6B) +
-  // SFrame header (13B) + GCM tag (16B) + RBSP expansion (up to 1.5x) <= 3 * plaintextSize + 128.
-  constexpr size_t kOverhead = 128;
-  if (plaintextSize > (std::numeric_limits<size_t>::max() - kOverhead) / 3) {
-    return std::numeric_limits<size_t>::max();
-  }
-  return plaintextSize * 3 + kOverhead;
-}
-
-size_t bridgeMaxPlaintextThunk(void* /*context*/, size_t ciphertextSize) {
-  return ciphertextSize;
-}
-
-} // namespace
 
 HybridFrameCryptor::HybridFrameCryptor(
     const std::string& participantId,
@@ -862,17 +917,6 @@ HybridFrameCryptor::HybridFrameCryptor(
     throw std::invalid_argument("FrameCryptor requires a valid KeyProvider instance.");
   }
   _core = std::make_shared<CryptorCore>(participantId, std::move(kp));
-  _core->bridge.magic = NITRO_FRAME_CRYPTOR_BRIDGE_MAGIC;
-  _core->bridge.version = NITRO_FRAME_CRYPTOR_BRIDGE_VERSION;
-  _core->bridge.context = _core.get();
-  _core->bridge.encrypt = &bridgeEncryptThunk;
-  _core->bridge.decrypt = &bridgeDecryptThunk;
-  _core->bridge.maxCiphertextByteSize = &bridgeMaxCiphertextThunk;
-  _core->bridge.maxPlaintextByteSize = &bridgeMaxPlaintextThunk;
-  _core->bridge.retain = &bridgeRetainThunk;
-  _core->bridge.release = &bridgeReleaseThunk;
-  _core->bridge.encryptV2 = &bridgeEncryptV2Thunk;
-  _core->bridge.decryptV2 = &bridgeDecryptV2Thunk;
 }
 
 std::string HybridFrameCryptor::getParticipantId() {
@@ -993,11 +1037,13 @@ Promise<ArrayBuffer> HybridFrameCryptor::decryptFrameAsync(const ArrayBuffer& ci
 }
 
 int64_t HybridFrameCryptor::getNativeEncryptorHandle() {
-  return reinterpret_cast<int64_t>(&_core->bridge);
+  return _core->opaqueHandle != 0 ? _core->opaqueHandle
+                                  : reinterpret_cast<int64_t>(&_core->bridge);
 }
 
 int64_t HybridFrameCryptor::getNativeDecryptorHandle() {
-  return reinterpret_cast<int64_t>(&_core->bridge);
+  return _core->opaqueHandle != 0 ? _core->opaqueHandle
+                                  : reinterpret_cast<int64_t>(&_core->bridge);
 }
 
 FrameCryptorStats HybridFrameCryptor::getStats() {

@@ -114,4 +114,39 @@ describe('MediaFrameCryptor', () => {
     expect(() => h2.detach()).not.toThrow()
     expect(_getRetainedMediaCryptorCount().senders).toBe(before.senders)
   })
+
+  it('forwards opaque native bridge handle tokens and detaches cleanly with 0n', () => {
+    const senderTokens: bigint[] = []
+    const receiverTokens: bigint[] = []
+
+    const sender: RtpSenderLike = {
+      id: 'sender-opaque-1',
+      supportsNativeFrameEncryption: true,
+      setNativeFrameEncryptor(token) {
+        senderTokens.push(token)
+      },
+    }
+    const receiver: RtpReceiverLike = {
+      id: 'receiver-opaque-1',
+      supportsNativeFrameDecryption: true,
+      setNativeFrameDecryptor(token) {
+        receiverTokens.push(token)
+      },
+    }
+
+    // Opaque registry handle tokens (never raw heap pointers)
+    const opaqueToken = 1n
+    const cryptor = createFakeCryptor(opaqueToken)
+    const sAttachment = attachFrameCryptor(sender, cryptor)
+    const rAttachment = attachFrameDecryptor(receiver, cryptor)
+
+    expect(senderTokens).toEqual([1n])
+    expect(receiverTokens).toEqual([1n])
+
+    sAttachment.detach()
+    rAttachment.detach()
+
+    expect(senderTokens).toEqual([1n, 0n])
+    expect(receiverTokens).toEqual([1n, 0n])
+  })
 })

@@ -24,3 +24,6 @@
 # Keep Nitro WebRTC HybridObjects, JNI bridges, and activity initializer entrypoints.
 -keep class com.margelo.nitro.webrtc.** { *; }
 -keep interface com.margelo.nitro.webrtc.** { *; }
+-keepclassmembers class com.margelo.nitro.webrtc.WebRTCEngine {
+  private static native long nativeResolveCryptorBridge(long);
+}

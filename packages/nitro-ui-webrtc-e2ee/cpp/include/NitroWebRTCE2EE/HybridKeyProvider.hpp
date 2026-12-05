@@ -39,11 +39,11 @@ public:
   // Internal C++ API consumed directly by HybridFrameCryptor (zero copy, zero JS/JNI/ObjC overhead).
   std::shared_ptr<const crypto::DerivedKeyMaterial> getDerivedKey(
       const std::string& participantId,
-      uint32_t keyIndex) const;
+      uint64_t keyIndex) const;
 
   KeyEpochSnapshot getKeyEpochSnapshot(
       const std::string& participantId,
-      uint32_t keyIndex) const;
+      uint64_t keyIndex) const;
 
   /**
    * Atomically commits a ratcheted key only if the slot has not already advanced past
@@ -51,12 +51,13 @@ public:
    */
   bool commitRatchetedKey(
       const std::string& participantId,
-      uint32_t keyIndex,
+      uint64_t keyIndex,
       uint64_t expectedBaseGeneration,
       std::shared_ptr<const crypto::DerivedKeyMaterial> nextMaterial);
 
   const std::string& ratchetSalt() const { return _ratchetSalt; }
   size_t ratchetWindowSize() const { return _ratchetWindowSize; }
+  crypto::CipherSuiteId cipherSuite() const { return _cipherSuite; }
 
 private:
   struct KeySlot {
@@ -69,8 +70,9 @@ private:
   const std::string _ratchetSalt;
   const size_t _ratchetWindowSize;
   const bool _sharedKeyMode;
+  const crypto::CipherSuiteId _cipherSuite;
   mutable std::mutex _mutex;
-  std::unordered_map<std::string, std::unordered_map<uint32_t, KeySlot>> _rings;
+  std::unordered_map<std::string, std::unordered_map<uint64_t, KeySlot>> _rings;
 };
 
 } // namespace margelo::nitro::webrtce2ee

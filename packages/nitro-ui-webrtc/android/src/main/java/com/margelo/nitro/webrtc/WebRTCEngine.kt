@@ -78,6 +78,15 @@ object WebRTCEngine {
     }
   }
 
+  @JvmStatic
+  private external fun nativeResolveCryptorBridge(token: Long): Long
+
+  fun resolveCryptorBridge(token: Long): Long? {
+    if (token == 0L) return null
+    val resolved = nativeResolveCryptorBridge(token)
+    return if (resolved == 0L) null else resolved
+  }
+
   fun registerVideoTrack(track: NativeVideoTrack) {
     val id = track.id()
     synchronized(registryLock) {

@@ -109,21 +109,40 @@ Normally, attaching a custom `webrtc::FrameEncryptorInterface` or `webrtc::Frame
 2. **`NitroFrameCryptorBridge` v2** extends v1 while keeping fields 1..7 at identical byte offsets (100% backward-compatible with v1 engines and v1 plugins):
    - `retain(ctx)` / `release(ctx)`: called by Chromium's native encryptor/decryptor constructor and destructor so `context` stays alive safely even if the JS wrapper is GC'd mid-call.
    - `encryptV2(...)` / `decryptV2(...)`: forwards Chromium's `additional_data` (AAD) buffer and `csrcs` list alongside `mediaType` (`0 = AUDIO`, `1 = VIDEO`, `2 = DATA`) and `ssrc`.
-3. Plugin authors **never compile Chromium and never include a single Chromium header**. Just copy [`NitroFrameCryptorBridge.h`](../packages/nitro-ui-webrtc-e2ee/cpp/include/NitroWebRTCE2EE/NitroFrameCryptorBridge.h) and pass its `Int64` address into `RtpSender.setNativeFrameEncryptor(...)` / `RtpReceiver.setNativeFrameDecryptor(...)`.
+3. Plugin authors **never compile Chromium and never include a single Chromium header**. Just copy [`NitroFrameCryptorBridge.h`](../packages/nitro-ui-webrtc-e2ee/cpp/include/NitroWebRTCE2EE/NitroFrameCryptorBridge.h), register your native bridge pointer with core's opaque handle registry via `nitro_webrtc_register_frame_cryptor_bridge(rawPtr)` (and unregister on teardown with `nitro_webrtc_unregister_frame_cryptor_bridge(token)`), and pass the returned opaque `Int64` token into `RtpSender.setNativeFrameEncryptor(...)` / `RtpReceiver.setNativeFrameDecryptor(...)`.
 
-**Bridge contract notes:**
+**Opaque Handle Registry & Bridge Contract Notes:**
+- **No raw JS pointer dereferencing:** `RtpSender.setNativeFrameEncryptor` and `RtpReceiver.setNativeFrameDecryptor` **reject** arbitrary `Int64` integers from JS. Only `0n` (detach) or a live opaque token issued by `nitro_webrtc_register_frame_cryptor_bridge` is resolved to a native `NitroFrameCryptorBridge*` pointer inside core (`NitroWebRTCTrackRegistry` on iOS, `NitroCryptorHandleRegistry.cpp` + `WebRTCEngine.resolveCryptorBridge` on Android).
+- Look up the C registry symbols dynamically via `dlsym(RTLD_DEFAULT, "nitro_webrtc_register_frame_cryptor_bridge")` and `dlsym(RTLD_DEFAULT, "nitro_webrtc_unregister_frame_cryptor_bridge")` (zero link-time coupling to `NitroWebRTC`), register your `&bridge` once in your native cryptor constructor, and unregister the token in its destructor.
 - Always check `sender.supportsNativeFrameEncryption` / `receiver.supportsNativeFrameDecryption` before calling `setNativeFrameEncryptor` / `setNativeFrameDecryptor`.
 - Populate both v1 (`encrypt`/`decrypt`) and v2 (`retain`/`release`/`encryptV2`/`decryptV2`) fields when setting `version = 2` so your plugin works identically across both v1 and v2 engine builds.
 
-### Step 1: Implement the Pure-C Bridge (`NitroFrameCryptorBridge` v2) in Your Nitro Plugin
+### Step 1: Implement & Register the Pure-C Bridge (`NitroFrameCryptorBridge` v2) in Your Nitro Plugin
 
 ```cpp
 #include <cstdint>
 #include <cstring>
+#include <dlfcn.h>
 
 // Pure-C ABI-stable contract (zero Chromium headers required)
 static constexpr uint32_t NITRO_FRAME_CRYPTOR_BRIDGE_MAGIC = 0x4E574331u; // 'NWC1'
 static constexpr uint32_t NITRO_FRAME_CRYPTOR_BRIDGE_VERSION = 2u;
+
+using RegisterBridgeFn = int64_t (*)(int64_t rawPtr);
+using UnregisterBridgeFn = void (*)(int64_t token);
+
+inline int64_t registerBridgeHandle(const void* bridgePtr) {
+  auto fn = reinterpret_cast<RegisterBridgeFn>(
+      dlsym(RTLD_DEFAULT, "nitro_webrtc_register_frame_cryptor_bridge"));
+  return fn ? fn(reinterpret_cast<int64_t>(bridgePtr)) : 0;
+}
+
+inline void unregisterBridgeHandle(int64_t token) {
+  if (token == 0) return;
+  auto fn = reinterpret_cast<UnregisterBridgeFn>(
+      dlsym(RTLD_DEFAULT, "nitro_webrtc_unregister_frame_cryptor_bridge"));
+  if (fn) fn(token);
+}
 
 struct NitroFrameCryptorBridge {
   // --- v1 ABI (fields 1..7, fixed layout) ---
@@ -154,7 +173,7 @@ struct NitroFrameCryptorBridge {
 };
 ```
 
-See [`packages/nitro-ui-webrtc-e2ee/cpp/HybridFrameCryptor.cpp`](../packages/nitro-ui-webrtc-e2ee/cpp/HybridFrameCryptor.cpp) for the full production reference implementing `retain`/`release` strong refcounting, replay protection, AAD binding, and H.264 Annex-B framing.
+See [`packages/nitro-ui-webrtc-e2ee/cpp/HybridFrameCryptor.cpp`](../packages/nitro-ui-webrtc-e2ee/cpp/HybridFrameCryptor.cpp) for the full production reference implementing IETF RFC 9605 (`SFrame 1.0`: `AES_256_GCM_SHA512_128` / `AES_128_GCM_SHA256_128`), opaque handle registration, `retain`/`release` strong refcounting, replay protection, AAD binding, and H.264 Annex-B framing.
 
 ### Step 2: Attach Your Custom Cryptor to Any `PeerConnection`
 

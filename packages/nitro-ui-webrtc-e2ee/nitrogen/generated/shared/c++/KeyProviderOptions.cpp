@@ -10,6 +10,7 @@
 #include <NitroModules/PropNameIDCache.hpp>
 #include <string>
 #include <optional>
+#include <NitroWebRTCE2EE/SFrameCipherSuite.hpp>
 
 namespace margelo::nitro {
 
@@ -18,7 +19,8 @@ namespace margelo::nitro {
     return margelo::nitro::webrtce2ee::KeyProviderOptions(
       JSIConverter<std::string>::fromJSI(runtime, obj.getProperty(runtime, PropNameIDCache::get(runtime, "ratchetSalt"))),
       JSIConverter<std::optional<double>>::fromJSI(runtime, obj.getProperty(runtime, PropNameIDCache::get(runtime, "ratchetWindowSize"))),
-      JSIConverter<std::optional<bool>>::fromJSI(runtime, obj.getProperty(runtime, PropNameIDCache::get(runtime, "sharedKeyMode")))
+      JSIConverter<std::optional<bool>>::fromJSI(runtime, obj.getProperty(runtime, PropNameIDCache::get(runtime, "sharedKeyMode"))),
+      JSIConverter<std::optional<margelo::nitro::webrtce2ee::SFrameCipherSuite>>::fromJSI(runtime, obj.getProperty(runtime, PropNameIDCache::get(runtime, "cipherSuite")))
     );
   }
 
@@ -27,6 +29,7 @@ namespace margelo::nitro {
     obj.setProperty(runtime, PropNameIDCache::get(runtime, "ratchetSalt"), JSIConverter<std::string>::toJSI(runtime, arg.ratchetSalt));
     obj.setProperty(runtime, PropNameIDCache::get(runtime, "ratchetWindowSize"), JSIConverter<std::optional<double>>::toJSI(runtime, arg.ratchetWindowSize));
     obj.setProperty(runtime, PropNameIDCache::get(runtime, "sharedKeyMode"), JSIConverter<std::optional<bool>>::toJSI(runtime, arg.sharedKeyMode));
+    obj.setProperty(runtime, PropNameIDCache::get(runtime, "cipherSuite"), JSIConverter<std::optional<margelo::nitro::webrtce2ee::SFrameCipherSuite>>::toJSI(runtime, arg.cipherSuite));
     return obj;
   }
 
@@ -41,6 +44,7 @@ namespace margelo::nitro {
     if (!JSIConverter<std::string>::canConvert(runtime, obj.getProperty(runtime, PropNameIDCache::get(runtime, "ratchetSalt")))) return false;
     if (!JSIConverter<std::optional<double>>::canConvert(runtime, obj.getProperty(runtime, PropNameIDCache::get(runtime, "ratchetWindowSize")))) return false;
     if (!JSIConverter<std::optional<bool>>::canConvert(runtime, obj.getProperty(runtime, PropNameIDCache::get(runtime, "sharedKeyMode")))) return false;
+    if (!JSIConverter<std::optional<margelo::nitro::webrtce2ee::SFrameCipherSuite>>::canConvert(runtime, obj.getProperty(runtime, PropNameIDCache::get(runtime, "cipherSuite")))) return false;
     return true;
   }
 

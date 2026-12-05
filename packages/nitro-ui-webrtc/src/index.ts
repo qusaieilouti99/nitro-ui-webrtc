@@ -10,29 +10,6 @@ export { RtpTransceiver } from './specs/RtpTransceiver.nitro'
 export { VideoTrack } from './specs/VideoTrack.nitro'
 export { WebRTCDebug } from './specs/WebRTCDebug.nitro'
 
-export {
-  NativeRTCVideoView,
-  RTCVideoView,
-  type AndroidRenderMode,
-  type RTCVideoViewProps,
-  type VideoDimensions,
-  type VideoFit,
-  type VideoTrackLike,
-} from 'nitro-ui-webrtc-view'
-
-export {
-  useAudioLevel,
-  useAudioRoute,
-  useConnectionStats,
-  usePeerConnectionState,
-  useUserMedia,
-  type ConnectionQualitySummary,
-  type PeerConnectionSnapshot,
-  type UseAudioRouteResult,
-  type UseUserMediaOptions,
-  type UseUserMediaResult,
-} from './hooks/index'
-
 export type {
   AudioRoute,
   AudioRouteKind,

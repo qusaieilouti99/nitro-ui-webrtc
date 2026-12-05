@@ -11,6 +11,7 @@
 #include <NitroModules/NitroDefines.hpp>
 #include <string>
 #include <optional>
+#include <NitroWebRTCE2EE/SFrameCipherSuite.hpp>
 #include <utility>
 
 namespace margelo::nitro::webrtce2ee {
@@ -23,9 +24,10 @@ namespace margelo::nitro::webrtce2ee {
     std::string ratchetSalt     SWIFT_PRIVATE;
     std::optional<double> ratchetWindowSize     SWIFT_PRIVATE;
     std::optional<bool> sharedKeyMode     SWIFT_PRIVATE;
+    std::optional<SFrameCipherSuite> cipherSuite     SWIFT_PRIVATE;
 
   public:
-    explicit KeyProviderOptions(std::string ratchetSalt, std::optional<double> ratchetWindowSize, std::optional<bool> sharedKeyMode): ratchetSalt(std::move(ratchetSalt)), ratchetWindowSize(std::move(ratchetWindowSize)), sharedKeyMode(std::move(sharedKeyMode)) {}
+    explicit KeyProviderOptions(std::string ratchetSalt, std::optional<double> ratchetWindowSize, std::optional<bool> sharedKeyMode, std::optional<SFrameCipherSuite> cipherSuite): ratchetSalt(std::move(ratchetSalt)), ratchetWindowSize(std::move(ratchetWindowSize)), sharedKeyMode(std::move(sharedKeyMode)), cipherSuite(std::move(cipherSuite)) {}
 
   public:
     friend bool operator==(const KeyProviderOptions& lhs, const KeyProviderOptions& rhs) = default;

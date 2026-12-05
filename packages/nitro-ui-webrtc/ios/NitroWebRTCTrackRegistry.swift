@@ -25,6 +25,8 @@ final class NitroWebRTCTrackRegistry: NSObject {
   private static var _hasProcessors = false
   private static var audioProcessors: [String: AudioProcessorBlock] = [:]
   private static var stopHandlers: [String: StopHandlerBlock] = [:]
+  private static var nextCryptorToken: Int64 = 1
+  private static var cryptorBridges: [Int64: Int64] = [:]
 
   static var hasProcessors: Bool {
     return _hasProcessors
@@ -236,6 +238,46 @@ final class NitroWebRTCTrackRegistry: NSObject {
   static func adjustVideoViewsInt(_ delta: Int) {
     WebRTCEngine.shared.adjustVideoViews(delta)
   }
+
+  /// Registers a native `NitroFrameCryptorBridge*` pointer and returns a non-zero opaque token.
+  /// JS passes only this token into `RtpSender.setNativeFrameEncryptor` / `RtpReceiver.setNativeFrameDecryptor`
+  /// so arbitrary JS integers can never be dereferenced as raw pointers in Chromium.
+  static func registerCryptorBridge(_ rawPtr: Int64) -> Int64 {
+    guard rawPtr != 0 else { return 0 }
+    lock.lock()
+    defer { lock.unlock() }
+    let token = nextCryptorToken
+    nextCryptorToken &+= 1
+    if nextCryptorToken <= 0 {
+      nextCryptorToken = 1
+    }
+    cryptorBridges[token] = rawPtr
+    return token
+  }
+
+  static func unregisterCryptorBridge(token: Int64) {
+    guard token != 0 else { return }
+    lock.lock()
+    cryptorBridges.removeValue(forKey: token)
+    lock.unlock()
+  }
+
+  static func resolveCryptorBridge(token: Int64) -> Int64? {
+    guard token != 0 else { return nil }
+    lock.lock()
+    defer { lock.unlock() }
+    return cryptorBridges[token]
+  }
+}
+
+@_cdecl("nitro_webrtc_register_frame_cryptor_bridge")
+public func nitroWebRTCRegisterFrameCryptorBridge(_ rawPtr: Int64) -> Int64 {
+  return NitroWebRTCTrackRegistry.registerCryptorBridge(rawPtr)
+}
+
+@_cdecl("nitro_webrtc_unregister_frame_cryptor_bridge")
+public func nitroWebRTCUnregisterFrameCryptorBridge(_ token: Int64) {
+  NitroWebRTCTrackRegistry.unregisterCryptorBridge(token: token)
 }
 
 /// Zero-overhead capturer delegate proxy that invokes any registered native video

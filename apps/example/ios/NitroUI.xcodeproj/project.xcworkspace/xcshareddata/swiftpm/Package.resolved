@@ -2,11 +2,11 @@
   "originHash" : "c4908199ac109403ed3564b0c8be8353df55cd04564373ba5ff73d4420f1fb9c",
   "pins" : [
     {
-      "identity" : "nitro-ui-webrtc",
+      "identity" : "nitro-ui-webrtc-xcframework",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/qusaieilouti99/nitro-ui-webrtc.git",
+      "location" : "https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework.git",
       "state" : {
-        "revision" : "43285bc767a55b7d7ccd2d1c83e41fb91e763b99",
+        "revision" : "eab460f20ed6c353c8fc8a1b40756e85a53224eb",
         "version" : "150.7871.1"
       }
     },
