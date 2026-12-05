@@ -192,7 +192,9 @@ async function startEncryptedMedia(
 
 ### Coordinated Mid-Call Toggling
 
-Setting `outboundCryptor.enabled = false` passes outbound frames through unencrypted, **but a remote `inboundCryptor` with `enabled = true` drops plaintext frames**. If your app supports toggling media encryption mid-call, coordinate both peers over a control DataChannel (enable the receiver's decryptor *before* enabling the sender's encryptor, and keep the receiver's decryptor enabled for a short grace window after disabling the sender so in-flight encrypted frames are not handed to the decoder). See `apps/example/src/call/CallEnd.ts` for a working implementation.
+Setting `outboundCryptor.enabled = false` passes outbound frames through unencrypted, **but a remote `inboundCryptor` with `enabled = true` drops plaintext frames**. If your app supports toggling media encryption mid-call, coordinate both peers over a control DataChannel:
+- **Turning ON:** Enable the receiver's `inboundCryptor.enabled = true` *before* enabling `outboundCryptor.enabled = true`.
+- **Turning OFF:** Set `outboundCryptor.enabled = false` and notify the receiver to set `inboundCryptor.enabled = false`. When `inboundCryptor.enabled` transitions from `true` to `false`, `FrameCryptor` runs a brief `500ms` unseal grace window that still authenticates and decrypts any late in-flight encrypted RTP frames while passing new plaintext frames straight through without dropping delta frames mid-GOP. See `apps/example/src/call/CallEnd.ts` for a working implementation.
 
 ### How H.264 & Other Video Codecs Are Framed
 

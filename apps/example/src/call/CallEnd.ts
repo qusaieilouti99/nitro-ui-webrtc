@@ -1,5 +1,7 @@
 import {
   PeerConnection,
+  RtpTransceiver,
+  prioritizeCodecs,
   type AudioTrack,
   type DataChannel,
   type IceCandidate,
@@ -84,12 +86,6 @@ const KEY_OPTIONS = { sharedKeyMode: true, ratchetWindowSize: 16, ratchetSalt: '
 const KEY_STEP = '\u0000key'
 
 /**
- * How long an opener stays strict after the far end stops sealing. Sealed
- * frames still in flight are dropped in that time instead of reaching a decoder.
- */
-const OPENER_GRACE_MS = 400
-
-/**
  * 32 bytes spread from a label. This is not a key exchange: the demo's secrets
  * are a room name or a throwaway string, and a real app agrees on keys privately.
  */
@@ -171,7 +167,6 @@ export class CallEnd {
   /** The far end asked to seal before any of its tracks arrived here. */
   private sealAsked = false
   private openerOn = false
-  private openerTimer: ReturnType<typeof setTimeout> | undefined
   private control: DataChannel | undefined
   private outbox: EncryptedDataChannel | undefined
   private inbox: EncryptedDataChannel | undefined
@@ -211,8 +206,26 @@ export class CallEnd {
       this.events.onTrack(event)
     })
 
-    for (const track of [options.video, options.audio]) {
-      if (track !== undefined) this.senders.push(connection.addTrack(track, ['local']))
+    if (options.video !== undefined) {
+      const videoSender = connection.addTrack(options.video, ['local'])
+      this.senders.push(videoSender)
+      // Prefer hardware H.264 when available so Android & iOS share H.264 Annex-B E2EE framing
+      // without needing generic frame packetization (and avoid VP8 packetizer header collisions).
+      if (!options.configuration.requireFrameEncryption) {
+        try {
+          const videoTx = connection.getTransceivers().find((tx) => tx.sender.id === videoSender.id)
+          const caps = RtpTransceiver.getCapabilities('video')
+          if (videoTx !== undefined && caps !== undefined) {
+            const ordered = prioritizeCodecs(caps, ['video/H264'])
+            if (ordered.length > 0) videoTx.setCodecPreferences(ordered)
+          }
+        } catch {
+          // Fall back to platform defaults if codec preference ordering is unavailable.
+        }
+      }
+    }
+    if (options.audio !== undefined) {
+      this.senders.push(connection.addTrack(options.audio, ['local']))
     }
     if (options.configuration.requireFrameEncryption) {
       this.attachSealing()
@@ -309,7 +322,6 @@ export class CallEnd {
   close() {
     if (this.closed) return
     this.closed = true
-    clearTimeout(this.openerTimer)
     // Detached first, so the media thread never calls into a cryptor that is going away.
     this.detach(this.sealingAttachments)
     this.detach(this.openingAttachments)
@@ -359,15 +371,13 @@ export class CallEnd {
     if (this.closed) return
     switch (word) {
       case 'seal':
-        clearTimeout(this.openerTimer)
         if (this.receivers.length === 0) this.sealAsked = true
         else this.answerSeal()
         break
       case 'unseal':
-        clearTimeout(this.openerTimer)
-        this.openerTimer = setTimeout(() => {
-          this.opening.enabled = false
-        }, OPENER_GRACE_MS)
+        // FrameCryptor automatically runs a 500ms unseal grace window on true -> false,
+        // decrypting any late in-flight sealed frames while letting new plaintext through immediately.
+        this.opening.enabled = false
         break
       case 'opening':
         if (this.media !== 'asking') break

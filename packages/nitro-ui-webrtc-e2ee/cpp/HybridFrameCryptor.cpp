@@ -35,6 +35,7 @@ constexpr size_t kReplayWindowBits = 128;
 constexpr size_t kMaxReplayWindows = 64;
 constexpr uint32_t kRatchetFailureBurstLimit = 4;
 constexpr int64_t kRatchetCooldownMs = 1000;
+constexpr int64_t kUnsealGraceMs = 500;
 
 int64_t steadyNowMs() noexcept {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -443,6 +444,9 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
   // Ratchet DoS protection state
   std::atomic<uint32_t> consecutiveRatchetFailures{0};
   std::atomic<int64_t> ratchetCooldownUntilMs{0};
+  // Brief transition window after enabled flips true -> false so late in-flight
+  // encrypted RTP frames are still decrypted cleanly while new plaintext passes through.
+  std::atomic<int64_t> unsealGraceUntilMs{0};
 
   // Native bridge external reference count (v2 retain/release)
   std::mutex pinMutex;
@@ -651,6 +655,47 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     ratchetCooldownUntilMs.store(0, std::memory_order_relaxed);
   }
 
+  // Side-effect-free decrypt attempt used only during the brief unseal grace window
+  // after enabled transitions true -> false: tries current + previous epochs without
+  // mutating failure counters, triggering ratchets, or activating ratchet cooldown.
+  bool tryDecryptInUnsealGrace(
+      uint8_t mediaType,
+      const crypto::SFrameHeader& header,
+      std::span<const uint8_t> packet,
+      std::span<const uint8_t> extraAad,
+      std::vector<uint8_t>& outPlaintext) {
+    auto snapshot = keyProvider->getKeyEpochSnapshot(participantId, header.keyId);
+    if (!snapshot.current) {
+      return false;
+    }
+
+    auto tryMaterial = [&](const std::shared_ptr<const crypto::DerivedKeyMaterial>& mat) -> bool {
+      if (!mat) return false;
+      if (isReplayCandidate(mat->generation, header.keyId, mediaType, header.frameCounter)) {
+        return false;
+      }
+      if (!crypto::sframeDecrypt(*mat, header, packet, outPlaintext, extraAad)) {
+        return false;
+      }
+      if (!acceptReplayCounter(mat->generation, header.keyId, mediaType, header.frameCounter)) {
+        crypto::secureZero(outPlaintext.data(), outPlaintext.size());
+        outPlaintext.clear();
+        return false;
+      }
+      return true;
+    };
+
+    if (tryMaterial(snapshot.current)) {
+      return true;
+    }
+    for (const auto& prev : snapshot.previous) {
+      if (tryMaterial(prev)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // Shared decrypt helper with epoch grace window, replay protection, and ratchet DoS guard.
   bool decryptPacket(
       uint8_t mediaType,
@@ -749,7 +794,37 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
       const uint8_t* aad,
       size_t aadSize) {
     if ((!inData && inSize > 0) || !outData || !outWritten) return -1;
-    if (!enabled.load(std::memory_order_relaxed)) {
+    if (!enabled.load(std::memory_order_acquire)) {
+      const int64_t graceUntil = unsealGraceUntilMs.load(std::memory_order_acquire);
+      if (graceUntil > 0 && steadyNowMs() < graceUntil && inSize > 0) {
+        std::vector<uint8_t> unescaped;
+        std::span<const uint8_t> candidatePacket(inData, inSize);
+        if (mediaType == kMediaTypeVideo) {
+          const auto loc = findEncryptedH264Nal(inData, inSize);
+          if (loc.found && loc.payloadOffset < inSize) {
+            unescaped = rbspUnescape(inData + loc.payloadOffset, inSize - loc.payloadOffset);
+            candidatePacket = std::span<const uint8_t>(unescaped.data(), unescaped.size());
+          }
+        }
+        crypto::SFrameHeader graceHeader{};
+        if (crypto::parseSFrameHeader(candidatePacket, graceHeader)) {
+          std::vector<uint8_t> outPlaintext;
+          if (tryDecryptInUnsealGrace(
+                  static_cast<uint8_t>(mediaType & 0xFF),
+                  graceHeader,
+                  candidatePacket,
+                  buildMediaExtraAad(mediaType),
+                  outPlaintext)) {
+            if (outPlaintext.size() > outCapacity) return -5;
+            if (!outPlaintext.empty()) {
+              std::memcpy(outData, outPlaintext.data(), outPlaintext.size());
+            }
+            *outWritten = outPlaintext.size();
+            decryptedFrames.fetch_add(1, std::memory_order_relaxed);
+            return 0;
+          }
+        }
+      }
       if (inSize > outCapacity) return -2;
       if (inSize > 0) std::memcpy(outData, inData, inSize);
       *outWritten = inSize;
@@ -815,7 +890,37 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
       const uint8_t* aad,
       size_t aadSize) {
     if ((!inData && inSize > 0) || !outData || !outWritten) return -1;
-    if (!enabled.load(std::memory_order_relaxed)) {
+    if (!enabled.load(std::memory_order_acquire)) {
+      const int64_t graceUntil = unsealGraceUntilMs.load(std::memory_order_acquire);
+      if (graceUntil > 0 && steadyNowMs() < graceUntil && inSize > 0) {
+        std::vector<uint8_t> unescaped;
+        std::span<const uint8_t> candidatePacket(inData, inSize);
+        if (mediaType == kMediaTypeVideo) {
+          const auto loc = findEncryptedH264Nal(inData, inSize);
+          if (loc.found && loc.payloadOffset < inSize) {
+            unescaped = rbspUnescape(inData + loc.payloadOffset, inSize - loc.payloadOffset);
+            candidatePacket = std::span<const uint8_t>(unescaped.data(), unescaped.size());
+          }
+        }
+        crypto::SFrameHeader graceHeader{};
+        if (crypto::parseSFrameHeader(candidatePacket, graceHeader)) {
+          std::vector<uint8_t> outPlaintext;
+          if (tryDecryptInUnsealGrace(
+                  static_cast<uint8_t>(mediaType & 0xFF),
+                  graceHeader,
+                  candidatePacket,
+                  buildMediaExtraAad(mediaType),
+                  outPlaintext)) {
+            if (outPlaintext.size() > outCapacity) return -5;
+            if (!outPlaintext.empty()) {
+              std::memcpy(outData, outPlaintext.data(), outPlaintext.size());
+            }
+            *outWritten = outPlaintext.size();
+            decryptedFrames.fetch_add(1, std::memory_order_relaxed);
+            return 0;
+          }
+        }
+      }
       if (inSize > outCapacity) return -2;
       if (inSize > 0) std::memcpy(outData, inData, inSize);
       *outWritten = inSize;
@@ -936,7 +1041,12 @@ bool HybridFrameCryptor::getEnabled() {
 }
 
 void HybridFrameCryptor::setEnabled(bool enabled) {
-  _core->enabled.store(enabled, std::memory_order_relaxed);
+  const bool prev = _core->enabled.exchange(enabled, std::memory_order_acq_rel);
+  if (enabled) {
+    _core->unsealGraceUntilMs.store(0, std::memory_order_release);
+  } else if (prev) {
+    _core->unsealGraceUntilMs.store(steadyNowMs() + kUnsealGraceMs, std::memory_order_release);
+  }
 }
 
 double HybridFrameCryptor::getKeyIndex() {
