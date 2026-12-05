@@ -62,6 +62,7 @@ export class SecureLoop {
   private readonly sender = new PeerConnection({})
   private readonly peer = new PeerConnection({})
   private outbound: EncryptedDataChannel | undefined
+  private inbound: EncryptedDataChannel | undefined
   private nextId = 1
   private closed = false
 
@@ -79,7 +80,8 @@ export class SecureLoop {
     })
 
     this.peer.addOnDataChannelListener((channel) => {
-      new EncryptedDataChannel(channel, opening).addOnMessageListener((event) => {
+      this.inbound = new EncryptedDataChannel(channel, opening, this.state.encrypt)
+      this.inbound.addOnMessageListener((event) => {
         this.arrive(event.verified ? { accepted: true, text: event.text ?? '' } : { accepted: false })
       })
     })
@@ -124,9 +126,10 @@ export class SecureLoop {
     this.update({ exchanges: [exchange, ...this.state.exchanges].slice(0, HISTORY) })
   }
 
-  /** Off sends plain text. The peer still accepts it, and anyone on the path can read it. */
+  /** Off sends plain text. Both demo peers agree to switch off E2EE so plaintext is accepted. */
   setEncrypt(encrypt: boolean) {
     if (this.outbound !== undefined) this.outbound.enabled = encrypt
+    if (this.inbound !== undefined) this.inbound.enabled = encrypt
     this.update({ encrypt })
   }
 

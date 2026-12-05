@@ -174,6 +174,8 @@ export class CallEnd {
   private openerTimer: ReturnType<typeof setTimeout> | undefined
   private control: DataChannel | undefined
   private outbox: EncryptedDataChannel | undefined
+  private inbox: EncryptedDataChannel | undefined
+  private peerSealMessages = true
   private nextId = 1
   private closed = false
 
@@ -248,10 +250,11 @@ export class CallEnd {
     }
   }
 
-  /** Off sends plain text. The far end still accepts it, and anyone on the path can read it. */
+  /** Off sends plain text. Tells the far end over `control` so its receiver accepts plaintext. */
   setSealMessages(seal: boolean) {
     this.sealMessages = seal
     if (this.outbox !== undefined) this.outbox.enabled = seal
+    this.say(seal ? 'seal-messages' : 'unseal-messages')
     this.events.onChange()
   }
 
@@ -316,7 +319,8 @@ export class CallEnd {
   private adoptMessages(channel: DataChannel) {
     this.outbox = new EncryptedDataChannel(channel, this.messageSealing, this.sealMessages)
     // A second wrapper, because each direction has its own key.
-    new EncryptedDataChannel(channel, this.messageOpening).addOnMessageListener((event) => {
+    this.inbox = new EncryptedDataChannel(channel, this.messageOpening, this.peerSealMessages)
+    this.inbox.addOnMessageListener((event) => {
       if (this.closed) return
       if (event.wireEncrypted && event.verified && event.text === KEY_STEP) return
       this.events.onMessage({ accepted: event.verified, text: event.text ?? '', sealed: event.wireEncrypted })
@@ -342,7 +346,7 @@ export class CallEnd {
     })
   }
 
-  private say(word: 'seal' | 'unseal' | 'opening' | 'cannot-open') {
+  private say(word: 'seal' | 'unseal' | 'opening' | 'cannot-open' | 'seal-messages' | 'unseal-messages') {
     try {
       // Returns false until the channel opens. `adoptControl` asks again when it does.
       this.control?.sendText(word)
@@ -377,6 +381,14 @@ export class CallEnd {
         break
       case 'cannot-open':
         if (this.media === 'asking') this.setMedia('peer-unsupported')
+        break
+      case 'seal-messages':
+        this.peerSealMessages = true
+        if (this.inbox !== undefined) this.inbox.enabled = true
+        break
+      case 'unseal-messages':
+        this.peerSealMessages = false
+        if (this.inbox !== undefined) this.inbox.enabled = false
         break
     }
   }

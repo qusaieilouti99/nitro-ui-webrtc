@@ -1,6 +1,7 @@
 #include <NitroWebRTCE2EE/HybridFrameCryptor.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -136,8 +137,10 @@ bool isH264AnnexB(const uint8_t* data, size_t size) noexcept {
       return false;
     }
     const uint8_t nalType = nal0 & 0x1F;
-    // WebRTC H.264 frames use NAL types 1 (non-IDR), 5 (IDR), 6 (SEI), 7 (SPS), 8 (PPS), 9 (AUD).
-    if (nalType != 1 && nalType != 5 && nalType != 6 && nalType != 7 && nalType != 8 && nalType != 9) {
+    // Valid H.264 NAL unit types (1..15, 19, 20); rejects reserved/invalid types (0, 16..18, 21..31).
+    const bool validType =
+        (nalType >= 1 && nalType <= 15) || nalType == 19 || nalType == 20;
+    if (!validType) {
       return false;
     }
     if ((nalType == 7 || nalType == 8) && (nal0 & 0x60) == 0) {
@@ -153,11 +156,11 @@ bool isH264AnnexB(const uint8_t* data, size_t size) noexcept {
 }
 
 // Extracts ONLY leading H.264 SPS (NAL 7) and PPS (NAL 8) parameter sets so Chromium's
-// H264SpsPpsTracker initializes on Frame #1. SEI (NAL 6) and AUD (NAL 9) are NEVER left
-// in the clear.
-size_t leadingH264SpsPpsLength(const uint8_t* data, size_t size) noexcept {
+// H264SpsPpsTracker initializes on keyframes, even when hardware encoders (e.g. VideoToolbox)
+// emit AUD (NAL 9) or SEI (NAL 6) ahead of SPS/PPS. SEI and AUD are NEVER emitted in cleartext.
+std::vector<uint8_t> extractLeadingH264SpsPps(const uint8_t* data, size_t size) {
+  std::vector<uint8_t> out;
   size_t pos = 0;
-  size_t paramEnd = 0;
   while (pos < size) {
     size_t scLen = 0;
     if (!readStartCode(data, size, pos, scLen)) {
@@ -168,14 +171,21 @@ size_t leadingH264SpsPpsLength(const uint8_t* data, size_t size) noexcept {
     const uint8_t nal0 = data[nalPos];
     if ((nal0 & 0x80) != 0) break;
     const uint8_t nalType = nal0 & 0x1F;
-    if ((nalType != 7 && nalType != 8) || (nal0 & 0x60) == 0) {
+    // Stop once we reach a VCL slice NAL (1..5).
+    if (nalType >= 1 && nalType <= 5) {
       break;
     }
     const size_t next = findNextStartCode(data, size, nalPos + 1);
-    paramEnd = next;
+    if ((nalType == 7 || nalType == 8) && (nal0 & 0x60) != 0) {
+      out.push_back(0x00);
+      out.push_back(0x00);
+      out.push_back(0x00);
+      out.push_back(0x01);
+      out.insert(out.end(), data + nalPos, data + next);
+    }
     pos = next;
   }
-  return paramEnd;
+  return out;
 }
 
 // Scans Annex-B NAL units to determine whether this H.264 frame contains an IDR slice (NAL 5).
@@ -228,7 +238,7 @@ EncryptedNalLocation findEncryptedH264Nal(const uint8_t* data, size_t size) noex
         data[nalPos + 1] == kEncryptedNalMarker) {
       return EncryptedNalLocation{true, pos, nalPos + 2};
     }
-    if ((nalType != 7 && nalType != 8) || (nal0 & 0x60) == 0) {
+    if (nalType < 6 || nalType > 15) {
       break;
     }
     pos = findNextStartCode(data, size, nalPos + 1);
@@ -273,24 +283,22 @@ std::vector<uint8_t> rbspUnescape(const uint8_t* data, size_t size) {
   return out;
 }
 
-// Binds mediaType, any cleartext H.264 SPS/PPS prefix, and optional Chromium additional_data
-// into AES-256-GCM AAD so prefix injection or audio<->video cross-media substitution fails auth.
-std::vector<uint8_t> buildMediaExtraAad(
-    int mediaType,
-    std::span<const uint8_t> cleartextPrefix,
-    std::span<const uint8_t> chromiumAad) {
-  std::vector<uint8_t> extra;
-  extra.reserve(3 + cleartextPrefix.size() + chromiumAad.size());
-  extra.push_back(0x4E); // 'N'
-  extra.push_back(0x57); // 'W'
-  extra.push_back(static_cast<uint8_t>(mediaType & 0xFF));
-  if (!cleartextPrefix.empty()) {
-    extra.insert(extra.end(), cleartextPrefix.begin(), cleartextPrefix.end());
-  }
-  if (!chromiumAad.empty()) {
-    extra.insert(extra.end(), chromiumAad.begin(), chromiumAad.end());
-  }
-  return extra;
+// Binds mediaType into AES-GCM AAD so audio<->video cross-media substitution fails auth.
+// NOTE: Cleartext H.264 SPS/PPS prefixes MUST NOT be included in AAD because Chromium's
+// RtpPacketizerH264 / VideoRtpDepacketizerH264 / H264SpsPpsTracker legitimately normalizes
+// start codes, drops standalone SPS/PPS packets, and prepends cached SPS/PPS onto IDR frames.
+// The entire original frame (including SPS/PPS) is already encrypted & authenticated inside
+// the SFrame payload, and decryptRaw() discards the untrusted wire prefix completely.
+// Likewise, Chromium's `additional_data` (RtpDescriptorAuthentication) is NOT mixed into AAD
+// because Chromium enables WebRTC-GenericDescriptorAuth by default and RTPSenderVideo populates
+// descriptor bytes that do not match BufferedFrameDecryptor on standard H.264 RTP streams when
+// `requireFrameEncryption` is false (or across v1/v2 bridges).
+std::array<uint8_t, 3> buildMediaExtraAad(int mediaType) noexcept {
+  return {
+      0x4E, // 'N'
+      0x57, // 'W'
+      static_cast<uint8_t>(mediaType & 0xFF),
+  };
 }
 
 using RegisterBridgeFn = int64_t (*)(int64_t);
@@ -757,11 +765,11 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
       return -7; // Counter space exhausted; never reuse nonce.
     }
 
-    const std::span<const uint8_t> chromiumAad(aad, aad ? aadSize : 0);
+    (void)aad;
+    (void)aadSize;
     const bool wrapH264 = (mediaType == kMediaTypeVideo) && isH264AnnexB(inData, inSize);
-    const size_t paramLen = wrapH264 ? leadingH264SpsPpsLength(inData, inSize) : 0;
-    const std::span<const uint8_t> cleartextPrefix(inData, paramLen);
-    const auto extraAad = buildMediaExtraAad(mediaType, cleartextPrefix, chromiumAad);
+    const auto spsPpsPrefix = wrapH264 ? extractLeadingH264SpsPps(inData, inSize) : std::vector<uint8_t>{};
+    const auto extraAad = buildMediaExtraAad(mediaType);
 
     auto packet = crypto::sframeEncrypt(
         *material,
@@ -773,10 +781,11 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     if (wrapH264) {
       const uint8_t nalHeader = frameHasH264Idr(inData, inSize) ? 0x65 : 0x41;
       auto escaped = rbspEscape(packet.data(), packet.size());
+      const size_t paramLen = spsPpsPrefix.size();
       const size_t total = paramLen + 6 + escaped.size();
       if (total > outCapacity) return -4;
       if (paramLen > 0) {
-        std::memcpy(outData, inData, paramLen);
+        std::memcpy(outData, spsPpsPrefix.data(), paramLen);
       }
       outData[paramLen + 0] = 0x00;
       outData[paramLen + 1] = 0x00;
@@ -813,14 +822,14 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
       return 0;
     }
 
+    (void)aad;
+    (void)aadSize;
     std::vector<uint8_t> unescaped;
     std::span<const uint8_t> packet(inData, inSize);
-    std::span<const uint8_t> cleartextPrefix{};
 
     if (mediaType == kMediaTypeVideo) {
       const auto loc = findEncryptedH264Nal(inData, inSize);
       if (loc.found && loc.payloadOffset < inSize) {
-        cleartextPrefix = std::span<const uint8_t>(inData, loc.prefixLen);
         unescaped = rbspUnescape(inData + loc.payloadOffset, inSize - loc.payloadOffset);
         packet = std::span<const uint8_t>(unescaped.data(), unescaped.size());
       }
@@ -832,8 +841,7 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
       return -3;
     }
 
-    const std::span<const uint8_t> chromiumAad(aad, aad ? aadSize : 0);
-    const auto extraAad = buildMediaExtraAad(mediaType, cleartextPrefix, chromiumAad);
+    const auto extraAad = buildMediaExtraAad(mediaType);
 
     std::vector<uint8_t> outPlaintext;
     bool missingKey = false;
