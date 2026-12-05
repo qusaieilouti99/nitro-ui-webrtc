@@ -31,11 +31,13 @@ namespace margelo::nitro::webrtc {
       clazz.registerHybridProperty("id", &JHybridRtpSenderSpec::getId);
       clazz.registerHybridProperty("track", &JHybridRtpSenderSpec::getTrack);
       clazz.registerHybridProperty("supportsNativeFrameEncryption", &JHybridRtpSenderSpec::getSupportsNativeFrameEncryption);
+      clazz.registerHybridProperty("supportsNativeFrameTransform", &JHybridRtpSenderSpec::getSupportsNativeFrameTransform);
       clazz.registerHybridMethod("replaceTrack", &JHybridRtpSenderSpec::replaceTrack);
       clazz.registerHybridMethod("getParameters", &JHybridRtpSenderSpec::getParameters);
       clazz.registerHybridMethod("setParameters", &JHybridRtpSenderSpec::setParameters);
       clazz.registerHybridMethod("getStats", &JHybridRtpSenderSpec::getStats);
       clazz.registerHybridMethod("setNativeFrameEncryptor", &JHybridRtpSenderSpec::setNativeFrameEncryptor);
+      clazz.registerHybridMethod("setNativeFrameTransformer", &JHybridRtpSenderSpec::setNativeFrameTransformer);
     });
     return hybridClass;
   }
@@ -89,6 +91,11 @@ namespace margelo::nitro::webrtc {
     auto __result = __method(_javaPart, CxxPart::getClass());
     return __result;
   }
+  jboolean JHybridRtpSenderSpec::getSupportsNativeFrameTransform() {
+    static const auto __method = CxxPart::getClass()->getNonvirtualMethod<jboolean()>("getSupportsNativeFrameTransform");
+    auto __result = __method(_javaPart, CxxPart::getClass());
+    return __result;
+  }
 
   // Methods
   jni::local_ref<JTypedPromise<void>> JHybridRtpSenderSpec::replaceTrack(const jni::local_ref<JOptional<JHybridMediaStreamTrackSpecJavaPart>>& track) {
@@ -114,6 +121,10 @@ namespace margelo::nitro::webrtc {
   void JHybridRtpSenderSpec::setNativeFrameEncryptor(jlong nativePointer) {
     static const auto __method = CxxPart::getClass()->getNonvirtualMethod<void(jlong /* nativePointer */)>("setNativeFrameEncryptor");
     __method(_javaPart, CxxPart::getClass(), nativePointer);
+  }
+  void JHybridRtpSenderSpec::setNativeFrameTransformer(jlong handle) {
+    static const auto __method = CxxPart::getClass()->getNonvirtualMethod<void(jlong /* handle */)>("setNativeFrameTransformer");
+    __method(_javaPart, CxxPart::getClass(), handle);
   }
 
 } // namespace margelo::nitro::webrtc

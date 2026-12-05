@@ -33,6 +33,8 @@ public:
   Promise<ArrayBuffer> decryptFrameAsync(const ArrayBuffer& ciphertext) override;
   int64_t getNativeEncryptorHandle() override;
   int64_t getNativeDecryptorHandle() override;
+  int64_t getNativeEncryptorTransformerHandle() override;
+  int64_t getNativeDecryptorTransformerHandle() override;
   FrameCryptorStats getStats() override;
   void resetStats() override;
 

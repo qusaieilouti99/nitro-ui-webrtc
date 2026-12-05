@@ -36,7 +36,7 @@ import kotlin.math.sqrt
  * external video sources, and live resource counters.
  */
 object WebRTCEngine {
-  const val CHROMIUM_MILESTONE = "M150"
+  const val CHROMIUM_MILESTONE = "M159"
   private const val DEFAULT_PROCESSOR_KEY = "__default__"
   private const val LOCAL_AUDIO_STALE_MS = 300L
 
@@ -322,14 +322,27 @@ object WebRTCEngine {
   private val hasScheduledWarmUp = AtomicBoolean(false)
 
   private val supportsE2EEHooks: Boolean by lazy {
-    try {
+    val hasTransformer = try {
       org.webrtc.RtpSender::class.java.getMethod(
-        "setNitroFrameEncryptorBridge",
+        "setNativeFrameTransformerPointer",
         Long::class.javaPrimitiveType
       )
       true
     } catch (_: NoSuchMethodException) {
       false
+    }
+    if (hasTransformer) {
+      true
+    } else {
+      try {
+        org.webrtc.RtpSender::class.java.getMethod(
+          "setNitroFrameEncryptorBridge",
+          Long::class.javaPrimitiveType
+        )
+        true
+      } catch (_: NoSuchMethodException) {
+        false
+      }
     }
   }
 
@@ -341,6 +354,15 @@ object WebRTCEngine {
 
   @JvmStatic
   private external fun nativeReleaseCryptorBridge(rawPtr: Long, wasRetained: Boolean)
+
+  @JvmStatic
+  private external fun nativeResolveTransformerBridge(token: Long): Long
+
+  @JvmStatic
+  private external fun nativeRetainTransformerBridge(token: Long, outRetained: BooleanArray): Long
+
+  @JvmStatic
+  private external fun nativeReleaseTransformerBridge(rawPtr: Long, wasRetained: Boolean)
 
   fun resolveCryptorBridge(token: Long): Long? {
     if (token == 0L) return null
@@ -362,6 +384,29 @@ object WebRTCEngine {
       block(rawPtr)
     } finally {
       nativeReleaseCryptorBridge(rawPtr, retainedFlag[0])
+    }
+  }
+
+  fun resolveTransformerBridge(token: Long): Long? {
+    if (token == 0L) return null
+    val resolved = nativeResolveTransformerBridge(token)
+    return if (resolved == 0L) null else resolved
+  }
+
+  /**
+   * Resolves [token] and holds a temporary `NitroEncodedFrameTransformerBridge` retain across
+   * [block] via the canonical `NitroWebRTCSPIC` C registry so the bridge cannot be freed between
+   * handle lookup and Chromium attachment.
+   */
+  fun <T> withRetainedTransformerBridge(token: Long, block: (Long) -> T): T? {
+    if (token == 0L) return null
+    val retainedFlag = BooleanArray(1)
+    val rawPtr = nativeRetainTransformerBridge(token, retainedFlag)
+    if (rawPtr == 0L) return null
+    return try {
+      block(rawPtr)
+    } finally {
+      nativeReleaseTransformerBridge(rawPtr, retainedFlag[0])
     }
   }
 

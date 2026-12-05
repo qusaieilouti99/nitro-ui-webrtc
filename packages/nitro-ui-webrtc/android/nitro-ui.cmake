@@ -26,4 +26,7 @@ target_link_options(NitroUIRuntime PRIVATE
   "-Wl,-u,Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeResolveCryptorBridge"
   "-Wl,-u,Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeRetainCryptorBridge"
   "-Wl,-u,Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeReleaseCryptorBridge"
+  "-Wl,-u,Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeResolveTransformerBridge"
+  "-Wl,-u,Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeRetainTransformerBridge"
+  "-Wl,-u,Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeReleaseTransformerBridge"
 )

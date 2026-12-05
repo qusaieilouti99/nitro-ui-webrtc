@@ -40,6 +40,10 @@ abstract class HybridRtpReceiverSpec: HybridObject() {
   @get:Keep
   abstract val supportsNativeFrameDecryption: Boolean
 
+  @get:DoNotStrip
+  @get:Keep
+  abstract val supportsNativeFrameTransform: Boolean
+
   // Methods
   @DoNotStrip
   @Keep
@@ -48,6 +52,10 @@ abstract class HybridRtpReceiverSpec: HybridObject() {
   @DoNotStrip
   @Keep
   abstract fun setNativeFrameDecryptor(nativePointer: Long): Unit
+
+  @DoNotStrip
+  @Keep
+  abstract fun setNativeFrameTransformer(handle: Long): Unit
 
   // Default implementation of `HybridObject.toString()`
   override fun toString(): String {

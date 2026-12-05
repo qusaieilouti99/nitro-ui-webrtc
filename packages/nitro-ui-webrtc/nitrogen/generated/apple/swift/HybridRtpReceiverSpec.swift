@@ -16,10 +16,12 @@ public protocol HybridRtpReceiverSpec_protocol: HybridRtpReceiverSpec_base, Hybr
   var id: String { get }
   var track: (any HybridMediaStreamTrackSpec)? { get }
   var supportsNativeFrameDecryption: Bool { get }
+  var supportsNativeFrameTransform: Bool { get }
 
   // Methods
   func getStats() throws -> any Promise<RTCStatsReport>
   func setNativeFrameDecryptor(nativePointer: Int64) throws -> Void
+  func setNativeFrameTransformer(handle: Int64) throws -> Void
 
   // Static Properties
 

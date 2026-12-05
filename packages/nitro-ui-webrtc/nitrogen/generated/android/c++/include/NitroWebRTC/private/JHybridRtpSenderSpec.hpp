@@ -73,6 +73,7 @@ namespace margelo::nitro::webrtc {
     jni::local_ref<jni::JString> getId();
     jni::local_ref<JOptional<JHybridMediaStreamTrackSpecJavaPart>> getTrack();
     jboolean getSupportsNativeFrameEncryption();
+    jboolean getSupportsNativeFrameTransform();
 
   public:
     // Methods
@@ -81,6 +82,7 @@ namespace margelo::nitro::webrtc {
     jni::local_ref<JTypedPromise<void>> setParameters(const jni::local_ref<JRtpSendParameters>& parameters);
     jni::local_ref<JTypedPromise<jni::local_ref<JRTCStatsReport>>> getStats();
     void setNativeFrameEncryptor(jlong nativePointer);
+    void setNativeFrameTransformer(jlong handle);
 
   public:
     // Constructor and static members

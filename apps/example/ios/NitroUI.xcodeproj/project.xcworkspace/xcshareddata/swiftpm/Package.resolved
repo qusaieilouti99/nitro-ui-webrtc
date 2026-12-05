@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework.git",
       "state" : {
-        "revision" : "2538fcd994ae41503c978e0312c3e0dada1fd4f3",
-        "version" : "150.7871.3"
+        "revision" : "ce4dffab023b348af144f01e2ea892fe12ff52b3",
+        "version" : "159.8154.0"
       }
     },
     {

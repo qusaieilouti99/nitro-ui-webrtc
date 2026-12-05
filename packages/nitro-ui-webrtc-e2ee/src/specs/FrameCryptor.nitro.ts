@@ -53,6 +53,18 @@ export declare class FrameCryptor extends HybridObject {
   /** Native C++ pointer handle for attaching to `RtpReceiver.setNativeFrameDecryptor(...)`. */
   getNativeDecryptorHandle(): Int64
 
+  /**
+   * Opaque native handle for attaching outbound SFrame encryption to
+   * `RtpSender.setNativeFrameTransformer(...)` (Chromium M159+ `FrameTransformerInterface`).
+   */
+  getNativeEncryptorTransformerHandle(): Int64
+
+  /**
+   * Opaque native handle for attaching inbound SFrame decryption to
+   * `RtpReceiver.setNativeFrameTransformer(...)` (Chromium M159+ `FrameTransformerInterface`).
+   */
+  getNativeDecryptorTransformerHandle(): Int64
+
   getStats(): FrameCryptorStats
   resetStats(): void
 }

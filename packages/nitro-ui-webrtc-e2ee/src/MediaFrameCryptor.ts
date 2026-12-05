@@ -4,13 +4,17 @@ import type { FrameCryptor } from './specs/FrameCryptor.nitro'
 export interface RtpSenderLike {
   readonly id?: string
   readonly supportsNativeFrameEncryption: boolean
+  readonly supportsNativeFrameTransform?: boolean
   setNativeFrameEncryptor(nativePointer: Int64): void
+  setNativeFrameTransformer?(handle: Int64): void
 }
 
 export interface RtpReceiverLike {
   readonly id?: string
   readonly supportsNativeFrameDecryption: boolean
+  readonly supportsNativeFrameTransform?: boolean
   setNativeFrameDecryptor(nativePointer: Int64): void
+  setNativeFrameTransformer?(handle: Int64): void
 }
 
 export interface MediaCryptorAttachment {
@@ -67,15 +71,22 @@ export function _getRetainedMediaCryptorCount(): { senders: number; receivers: n
 export function isNativeMediaEncryptionSupported(
   target: RtpSenderLike | RtpReceiverLike
 ): boolean {
-  if ('supportsNativeFrameEncryption' in target) {
-    return target.supportsNativeFrameEncryption
+  if (target.supportsNativeFrameTransform === true) {
+    return true
   }
-  return target.supportsNativeFrameDecryption
+  if ('supportsNativeFrameEncryption' in target) {
+    return target.supportsNativeFrameEncryption === true
+  }
+  return target.supportsNativeFrameDecryption === true
 }
 
 /**
  * Attaches a `FrameCryptor` to a `PeerConnection` `RtpSender` so outbound encoded
  * audio/video frames are encrypted in C++20 SFrame AES-256-GCM before SRTP packetization.
+ *
+ * Prefers Chromium M159+ `webrtc::FrameTransformerInterface` (`setNativeFrameTransformer`)
+ * when available for exact codec/keyframe metadata, falling back to `setNativeFrameEncryptor`
+ * on older Chromium M150 binaries.
  *
  * Strongly retains `cryptor` until `detach()` is called (plus a 250ms grace period for
  * v1 Chromium binaries), so ephemeral `RtpSender` wrapper GC never leaves a dangling pointer.
@@ -84,16 +95,25 @@ export function attachFrameCryptor(
   sender: RtpSenderLike,
   cryptor: FrameCryptor
 ): MediaCryptorAttachment {
-  if (!sender.supportsNativeFrameEncryption) {
+  const useFrameTransformer =
+    sender.supportsNativeFrameTransform === true &&
+    typeof sender.setNativeFrameTransformer === 'function'
+
+  if (!useFrameTransformer && !sender.supportsNativeFrameEncryption) {
     throw new Error(
       'Native RTP media frame encryption is not available in this Chromium WebRTC build. ' +
-        'Link the nitro-ui-webrtc-xcframework Chromium engine binary (NitroFrameCryptorBridge hooks), ' +
+        'Link the nitro-ui-webrtc-xcframework Chromium engine binary (NitroEncodedFrameTransformerBridge / NitroFrameCryptorBridge hooks), ' +
         'or use EncryptedDataChannel for E2EE messaging on stock Chromium builds.'
     )
   }
 
-  const handle = cryptor.getNativeEncryptorHandle()
-  sender.setNativeFrameEncryptor(handle)
+  if (useFrameTransformer) {
+    const handle = cryptor.getNativeEncryptorTransformerHandle()
+    sender.setNativeFrameTransformer!(handle)
+  } else {
+    const handle = cryptor.getNativeEncryptorHandle()
+    sender.setNativeFrameEncryptor(handle)
+  }
 
   const previousToken = activeSenderTokens.get(sender)
   if (previousToken !== undefined) {
@@ -116,7 +136,11 @@ export function attachFrameCryptor(
       if (activeSenderTokens.get(sender) === token) {
         activeSenderTokens.delete(sender)
         try {
-          sender.setNativeFrameEncryptor(0n)
+          if (useFrameTransformer) {
+            sender.setNativeFrameTransformer!(0n)
+          } else {
+            sender.setNativeFrameEncryptor(0n)
+          }
         } catch {
           // Safe to call detach() after PeerConnection.close() or sender disposal.
         }
@@ -133,6 +157,10 @@ export function attachFrameCryptor(
  * audio/video frames are decrypted and authenticated in C++20 SFrame AES-256-GCM
  * after SRTP depacketization and before codec decoding.
  *
+ * Prefers Chromium M159+ `webrtc::FrameTransformerInterface` (`setNativeFrameTransformer`)
+ * when available for exact codec/SSRC metadata, falling back to `setNativeFrameDecryptor`
+ * on older Chromium M150 binaries.
+ *
  * Strongly retains `cryptor` until `detach()` is called (plus a 250ms grace period for
  * v1 Chromium binaries), so ephemeral `RtpReceiver` wrapper GC never leaves a dangling pointer.
  */
@@ -140,16 +168,25 @@ export function attachFrameDecryptor(
   receiver: RtpReceiverLike,
   cryptor: FrameCryptor
 ): MediaCryptorAttachment {
-  if (!receiver.supportsNativeFrameDecryption) {
+  const useFrameTransformer =
+    receiver.supportsNativeFrameTransform === true &&
+    typeof receiver.setNativeFrameTransformer === 'function'
+
+  if (!useFrameTransformer && !receiver.supportsNativeFrameDecryption) {
     throw new Error(
       'Native RTP media frame decryption is not available in this Chromium WebRTC build. ' +
-        'Link the nitro-ui-webrtc-xcframework Chromium engine binary (NitroFrameCryptorBridge hooks), ' +
+        'Link the nitro-ui-webrtc-xcframework Chromium engine binary (NitroEncodedFrameTransformerBridge / NitroFrameCryptorBridge hooks), ' +
         'or use EncryptedDataChannel for E2EE messaging on stock Chromium builds.'
     )
   }
 
-  const handle = cryptor.getNativeDecryptorHandle()
-  receiver.setNativeFrameDecryptor(handle)
+  if (useFrameTransformer) {
+    const handle = cryptor.getNativeDecryptorTransformerHandle()
+    receiver.setNativeFrameTransformer!(handle)
+  } else {
+    const handle = cryptor.getNativeDecryptorHandle()
+    receiver.setNativeFrameDecryptor(handle)
+  }
 
   const previousToken = activeReceiverTokens.get(receiver)
   if (previousToken !== undefined) {
@@ -172,7 +209,11 @@ export function attachFrameDecryptor(
       if (activeReceiverTokens.get(receiver) === token) {
         activeReceiverTokens.delete(receiver)
         try {
-          receiver.setNativeFrameDecryptor(0n)
+          if (useFrameTransformer) {
+            receiver.setNativeFrameTransformer!(0n)
+          } else {
+            receiver.setNativeFrameDecryptor(0n)
+          }
         } catch {
           // Safe to call detach() after PeerConnection.close() or receiver disposal.
         }

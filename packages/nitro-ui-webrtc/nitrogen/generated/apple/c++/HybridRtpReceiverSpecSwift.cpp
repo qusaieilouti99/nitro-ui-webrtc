@@ -30,6 +30,10 @@ namespace margelo::nitro::webrtc {
     return _swiftPart.getSupportsNativeFrameDecryption();
   }
 
+  bool HybridRtpReceiverSpecSwift::getSupportsNativeFrameTransform() {
+    return _swiftPart.getSupportsNativeFrameTransform();
+  }
+
   // Methods
 
   Promise<::NitroWebRTC::RTCStatsReport> HybridRtpReceiverSpecSwift::getStats() {
@@ -49,13 +53,22 @@ namespace margelo::nitro::webrtc {
     }
   }
 
+  void HybridRtpReceiverSpecSwift::setNativeFrameTransformer(int64_t handle) {
+    auto __result = _swiftPart.setNativeFrameTransformer(handle);
+    if (__result.hasError()) [[unlikely]] {
+      std::rethrow_exception(__result.error());
+    }
+  }
+
   const std::shared_ptr<const HybridClass>& HybridRtpReceiverSpecSwift::Class::get() {
     static const auto hybridClass = HybridClass::create<Class>([](HybridClass& clazz) {
       clazz.registerHybridProperty("id", &HybridRtpReceiverSpecSwift::getId);
       clazz.registerHybridProperty("track", &HybridRtpReceiverSpecSwift::getTrack);
       clazz.registerHybridProperty("supportsNativeFrameDecryption", &HybridRtpReceiverSpecSwift::getSupportsNativeFrameDecryption);
+      clazz.registerHybridProperty("supportsNativeFrameTransform", &HybridRtpReceiverSpecSwift::getSupportsNativeFrameTransform);
       clazz.registerHybridMethod("getStats", &HybridRtpReceiverSpecSwift::getStats);
       clazz.registerHybridMethod("setNativeFrameDecryptor", &HybridRtpReceiverSpecSwift::setNativeFrameDecryptor);
+      clazz.registerHybridMethod("setNativeFrameTransformer", &HybridRtpReceiverSpecSwift::setNativeFrameTransformer);
     });
     return hybridClass;
   }

@@ -18,6 +18,13 @@ export declare class RtpSender extends HybridObject {
    */
   readonly supportsNativeFrameEncryption: boolean
 
+  /**
+   * True when the linked Chromium WebRTC binary exposes ABI-stable
+   * `NitroEncodedFrameTransformerBridge` (`webrtc::FrameTransformerInterface`) hooks
+   * (Chromium M159+) for codec-aware native encoded frame transformation.
+   */
+  readonly supportsNativeFrameTransform: boolean
+
   replaceTrack(track?: MediaStreamTrack): Promise<void>
   getParameters(): RtpSendParameters
   setParameters(parameters: RtpSendParameters): Promise<void>
@@ -29,4 +36,11 @@ export declare class RtpSender extends HybridObject {
    * For `nitro-ui-webrtc-e2ee`, prefer `attachFrameCryptor(sender, cryptor)`.
    */
   setNativeFrameEncryptor(nativePointer: Int64): void
+
+  /**
+   * Low-level native extension point for attaching a registered opaque
+   * `NitroEncodedFrameTransformerBridge` handle (`webrtc::FrameTransformerInterface`).
+   * Pass `0n` to detach. For `nitro-ui-webrtc-e2ee`, prefer `attachFrameCryptor(sender, cryptor)`.
+   */
+  setNativeFrameTransformer(handle: Int64): void
 }

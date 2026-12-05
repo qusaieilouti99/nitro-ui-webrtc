@@ -16,6 +16,7 @@ public protocol HybridRtpSenderSpec_protocol: HybridRtpSenderSpec_base, HybridOb
   var id: String { get }
   var track: (any HybridMediaStreamTrackSpec)? { get }
   var supportsNativeFrameEncryption: Bool { get }
+  var supportsNativeFrameTransform: Bool { get }
 
   // Methods
   func replaceTrack(track: (any HybridMediaStreamTrackSpec)?) throws -> any Promise<Void>
@@ -23,6 +24,7 @@ public protocol HybridRtpSenderSpec_protocol: HybridRtpSenderSpec_base, HybridOb
   func setParameters(parameters: RtpSendParameters) throws -> any Promise<Void>
   func getStats() throws -> any Promise<RTCStatsReport>
   func setNativeFrameEncryptor(nativePointer: Int64) throws -> Void
+  func setNativeFrameTransformer(handle: Int64) throws -> Void
 
   // Static Properties
 

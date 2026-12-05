@@ -53,6 +53,9 @@ class HybridPeerConnection private constructor(
   /// Strongly retains active `HybridRtpSender`s (each holding its canonical `HybridMediaStreamTrackSpec`)
   /// so attached camera tracks keep capturing even if JS drops its references to both track and sender.
   private val retainedSenders = HashMap<String, HybridRtpSender>()
+  /// Weakly tracks DataChannels created or received by this PeerConnection so `close()` closes
+  /// any still-open channels immediately without waiting for JS/JVM GC.
+  private val trackedDataChannels = ArrayList<WeakReference<HybridDataChannel>>()
 
   private val iceCandidateListeners = LinkedHashMap<Long, Callback<(IceCandidate?) -> Unit>>()
   private val trackListeners = LinkedHashMap<Long, Callback<(TrackEvent) -> Unit>>()
@@ -434,6 +437,24 @@ class HybridPeerConnection private constructor(
     }
   }
 
+  private fun trackDataChannel(channel: HybridDataChannel) {
+    val shouldCloseImmediately = synchronized(lock) {
+      if (isClosedOrDisposed()) {
+        true
+      } else {
+        trackedDataChannels.removeAll { it.get() == null }
+        trackedDataChannels.add(WeakReference(channel))
+        false
+      }
+    }
+    if (shouldCloseImmediately) {
+      try {
+        channel.close()
+      } catch (_: Throwable) {
+      }
+    }
+  }
+
   override fun createDataChannel(label: String, options: DataChannelInit?): HybridDataChannelSpec {
     val config = NativeDataChannel.Init().apply {
       options?.ordered?.let { ordered = it }
@@ -450,11 +471,13 @@ class HybridPeerConnection private constructor(
       nativePeerConnection.createDataChannel(label, config)
         ?: throw RuntimeException("Failed to create DataChannel '$label'.")
     }
-    return HybridDataChannel(
+    val wrapped = HybridDataChannel(
       nativeChannel = channel,
       subprotocol = config.protocol ?: "",
       ordered = config.ordered
     )
+    trackDataChannel(wrapped)
+    return wrapped
   }
 
   override fun addOnIceCandidateListener(listener: Callback<(IceCandidate?) -> Unit>): ListenerSubscription {
@@ -590,6 +613,7 @@ class HybridPeerConnection private constructor(
   override fun close() {
     val shouldDecrement: Boolean
     val sendersToRelease: List<HybridRtpSender>
+    val dataChannelsToClose: List<HybridDataChannel>
     synchronized(lock) {
       shouldDecrement = !isClosed
       isClosed = true
@@ -600,6 +624,8 @@ class HybridPeerConnection private constructor(
       _remoteDescription = null
       sendersToRelease = retainedSenders.values.toList()
       retainedSenders.clear()
+      dataChannelsToClose = trackedDataChannels.mapNotNull { it.get() }
+      trackedDataChannels.clear()
       pendingIceCandidates.clear()
       pendingTrackEvents.clear()
       pendingDataChannels.clear()
@@ -616,6 +642,12 @@ class HybridPeerConnection private constructor(
       pendingQueueMemoryBytes.set(0L)
     }
     sendersToRelease.forEach { it.setRetainedTrack(null) }
+    dataChannelsToClose.forEach { ch ->
+      try {
+        ch.close()
+      } catch (_: Throwable) {
+      }
+    }
     if (shouldDecrement) {
       WebRTCEngine.adjustPeerConnections(-1)
     }
@@ -741,27 +773,41 @@ class HybridPeerConnection private constructor(
     val wrapped = HybridDataChannel(dataChannel)
     val directListeners: List<Callback<(HybridDataChannelSpec) -> Unit>>?
     var shouldStartDrain = false
+    var closedEarly = false
     synchronized(lock) {
-      if (isClosedOrDisposed()) return
-      if (dataChannelListeners.isEmpty()) {
-        if (!hasDataChannelListener && pendingDataChannels.size < MAX_PENDING_DATA_CHANNELS) {
-          pendingDataChannels.addLast(wrapped)
-          recomputePendingMemoryLocked()
-        }
-        return
-      }
-      if (isDrainingDataChannels || pendingDataChannels.isNotEmpty()) {
-        pendingDataChannels.addLast(wrapped)
-        recomputePendingMemoryLocked()
-        if (!isDrainingDataChannels) {
-          isDrainingDataChannels = true
-          shouldStartDrain = true
-        }
+      if (isClosedOrDisposed()) {
+        closedEarly = true
         directListeners = null
       } else {
-        isDrainingDataChannels = true
-        directListeners = dataChannelListeners.values.toList()
+        trackedDataChannels.removeAll { it.get() == null }
+        trackedDataChannels.add(WeakReference(wrapped))
+        if (dataChannelListeners.isEmpty()) {
+          if (!hasDataChannelListener && pendingDataChannels.size < MAX_PENDING_DATA_CHANNELS) {
+            pendingDataChannels.addLast(wrapped)
+            recomputePendingMemoryLocked()
+          }
+          return
+        }
+        if (isDrainingDataChannels || pendingDataChannels.isNotEmpty()) {
+          pendingDataChannels.addLast(wrapped)
+          recomputePendingMemoryLocked()
+          if (!isDrainingDataChannels) {
+            isDrainingDataChannels = true
+            shouldStartDrain = true
+          }
+          directListeners = null
+        } else {
+          isDrainingDataChannels = true
+          directListeners = dataChannelListeners.values.toList()
+        }
       }
+    }
+    if (closedEarly) {
+      try {
+        wrapped.close()
+      } catch (_: Throwable) {
+      }
+      return
     }
     if (shouldStartDrain) {
       drainDataChannels()

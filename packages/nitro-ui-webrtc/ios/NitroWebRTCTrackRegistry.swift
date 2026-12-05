@@ -608,6 +608,38 @@ final class NitroWebRTCTrackRegistry: NSObject {
     }
     return try body(rawPtr)
   }
+
+  // MARK: - Opaque FrameTransformer Handle Registry (backed by canonical NitroWebRTCSPIC C registry)
+
+  /// Registers a native `NitroEncodedFrameTransformerBridge*` pointer and returns a non-zero opaque token.
+  static func registerTransformerBridge(_ rawPtr: Int64) -> Int64 {
+    return nitro_webrtc_register_frame_transformer_bridge(rawPtr)
+  }
+
+  static func unregisterTransformerBridge(token: Int64) {
+    nitro_webrtc_unregister_frame_transformer_bridge(token)
+  }
+
+  static func resolveTransformerBridge(token: Int64) -> Int64? {
+    let rawPtr = nitro_webrtc_resolve_frame_transformer_bridge(token)
+    return rawPtr == 0 ? nil : rawPtr
+  }
+
+  /// Scoped helper ensuring every `nitro_webrtc_retain_frame_transformer_bridge` is paired
+  /// with `nitro_webrtc_release_frame_transformer_bridge`.
+  static func withRetainedTransformerBridge<T>(
+    token: Int64,
+    _ body: (Int64) throws -> T
+  ) throws -> T? {
+    guard token != 0 else { return nil }
+    var wasRetained: Int32 = 0
+    let rawPtr = nitro_webrtc_retain_frame_transformer_bridge(token, &wasRetained)
+    guard rawPtr != 0 else { return nil }
+    defer {
+      nitro_webrtc_release_frame_transformer_bridge(rawPtr, wasRetained)
+    }
+    return try body(rawPtr)
+  }
 }
 
 /// Zero-overhead capturer delegate proxy that invokes any registered native video

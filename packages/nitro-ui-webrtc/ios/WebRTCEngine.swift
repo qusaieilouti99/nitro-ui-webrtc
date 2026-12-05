@@ -5,7 +5,7 @@ internal import WebRTC
 /// off-main-thread queues, and live resource counters for diagnostics.
 final class WebRTCEngine {
   static let shared = WebRTCEngine()
-  static let chromiumMilestone = "M150"
+  static let chromiumMilestone = "M159"
 
   let signalingQueue = DispatchQueue(label: "com.nitroui.webrtc.signaling", qos: .userInitiated)
   let captureQueue = DispatchQueue(label: "com.nitroui.webrtc.capture", qos: .userInitiated)
@@ -101,6 +101,8 @@ final class WebRTCEngine {
     lock.lock()
     defer { lock.unlock() }
     let hasE2EEHooks = RTCRtpSender.instancesRespond(
+      to: NSSelectorFromString("setNativeFrameTransformerPointer:")
+    ) || RTCRtpSender.instancesRespond(
       to: NSSelectorFromString("setNativeFrameEncryptorPointer:")
     )
     return WebRTCDebugStats(

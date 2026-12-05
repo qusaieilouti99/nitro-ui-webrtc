@@ -465,6 +465,8 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
   NitroEncodedFrameTransformerBridge encryptTransformerBridge{};
   NitroEncodedFrameTransformerBridge decryptTransformerBridge{};
   std::atomic<int64_t> opaqueHandle{0};
+  std::atomic<int64_t> encryptTransformerHandle{0};
+  std::atomic<int64_t> decryptTransformerHandle{0};
 
   static int bridgeEncryptThunk(
       void* context,
@@ -596,6 +598,15 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     }
   }
 
+  static int bridgeTryRetainThunk(void* context) {
+    try {
+      auto* core = static_cast<CryptorCore*>(context);
+      return (core && core->tryRetainExternal()) ? 1 : 0;
+    } catch (...) {
+      return 0;
+    }
+  }
+
   static void bridgeReleaseThunk(void* context) {
     try {
       auto* core = static_cast<CryptorCore*>(context);
@@ -652,6 +663,7 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     encryptTransformerBridge.release = &bridgeReleaseThunk;
     encryptTransformerBridge.transform = &transformerEncryptThunk;
     encryptTransformerBridge.max_output_byte_size = &bridgeMaxCiphertextThunk;
+    encryptTransformerBridge.try_retain = &bridgeTryRetainThunk;
 
     decryptTransformerBridge.magic = NITRO_ENCODED_FRAME_TRANSFORMER_BRIDGE_MAGIC;
     decryptTransformerBridge.struct_size = sizeof(NitroEncodedFrameTransformerBridge);
@@ -662,14 +674,23 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     decryptTransformerBridge.release = &bridgeReleaseThunk;
     decryptTransformerBridge.transform = &transformerDecryptThunk;
     decryptTransformerBridge.max_output_byte_size = &bridgeMaxPlaintextThunk;
+    decryptTransformerBridge.try_retain = &bridgeTryRetainThunk;
 
     opaqueHandle.store(
         nitro_webrtc_register_frame_cryptor_bridge(reinterpret_cast<int64_t>(&bridge)),
         std::memory_order_release);
+    encryptTransformerHandle.store(
+        nitro_webrtc_register_frame_transformer_bridge(
+            reinterpret_cast<int64_t>(&encryptTransformerBridge)),
+        std::memory_order_release);
+    decryptTransformerHandle.store(
+        nitro_webrtc_register_frame_transformer_bridge(
+            reinterpret_cast<int64_t>(&decryptTransformerBridge)),
+        std::memory_order_release);
   }
 
   ~CryptorCore() {
-    // Safety net in case opaqueHandle was not already unregistered by ~HybridFrameCryptor().
+    // Safety net in case handles were not already unregistered by ~HybridFrameCryptor().
     unregisterHandle();
   }
 
@@ -678,20 +699,33 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
     if (handle != 0) {
       nitro_webrtc_unregister_frame_cryptor_bridge(handle);
     }
+    const int64_t encTx = encryptTransformerHandle.exchange(0, std::memory_order_acq_rel);
+    if (encTx != 0) {
+      nitro_webrtc_unregister_frame_transformer_bridge(encTx);
+    }
+    const int64_t decTx = decryptTransformerHandle.exchange(0, std::memory_order_acq_rel);
+    if (decTx != 0) {
+      nitro_webrtc_unregister_frame_transformer_bridge(decTx);
+    }
   }
 
-  void retainExternal() {
+  bool tryRetainExternal() {
     std::lock_guard<std::mutex> lock(pinMutex);
     if (externalRefs == 0) {
       // Use weak_from_this().lock() rather than shared_from_this() so if refcount has
-      // already hit 0, this safely no-ops instead of throwing std::bad_weak_ptr.
+      // already hit 0, this safely returns false instead of throwing std::bad_weak_ptr.
       auto pinned = weak_from_this().lock();
       if (!pinned) {
-        return;
+        return false;
       }
       selfPin = std::move(pinned);
     }
     ++externalRefs;
+    return true;
+  }
+
+  void retainExternal() {
+    (void)tryRetainExternal();
   }
 
   void releaseExternal() {
@@ -1520,6 +1554,16 @@ int64_t HybridFrameCryptor::getNativeEncryptorHandle() {
 int64_t HybridFrameCryptor::getNativeDecryptorHandle() {
   const int64_t handle = _core->opaqueHandle.load(std::memory_order_acquire);
   return handle != 0 ? handle : reinterpret_cast<int64_t>(&_core->bridge);
+}
+
+int64_t HybridFrameCryptor::getNativeEncryptorTransformerHandle() {
+  const int64_t handle = _core->encryptTransformerHandle.load(std::memory_order_acquire);
+  return handle != 0 ? handle : reinterpret_cast<int64_t>(&_core->encryptTransformerBridge);
+}
+
+int64_t HybridFrameCryptor::getNativeDecryptorTransformerHandle() {
+  const int64_t handle = _core->decryptTransformerHandle.load(std::memory_order_acquire);
+  return handle != 0 ? handle : reinterpret_cast<int64_t>(&_core->decryptTransformerBridge);
 }
 
 FrameCryptorStats HybridFrameCryptor::getStats() {

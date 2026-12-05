@@ -59,9 +59,11 @@ namespace margelo::nitro::webrtc {
     swift::String getId();
     swift::Optional<::NitroWebRTC::HybridMediaStreamTrackSpec_cxx> getTrack();
     bool getSupportsNativeFrameDecryption();
+    bool getSupportsNativeFrameTransform();
     // Methods
     Promise<::NitroWebRTC::RTCStatsReport> getStats();
     void setNativeFrameDecryptor(int64_t nativePointer);
+    void setNativeFrameTransformer(int64_t handle);
 
   protected:
     const std::shared_ptr<const HybridClass>& getHybridClass() override {

@@ -9,10 +9,16 @@ import {
 } from '../src/MediaFrameCryptor'
 import type { FrameCryptor } from '../src/specs/FrameCryptor.nitro'
 
-function createFakeCryptor(handle: bigint): FrameCryptor {
+function createFakeCryptor(
+  handle: bigint,
+  encryptTransformerHandle: bigint = handle + 0x1000n,
+  decryptTransformerHandle: bigint = handle + 0x2000n
+): FrameCryptor {
   return {
     getNativeEncryptorHandle: () => handle,
     getNativeDecryptorHandle: () => handle,
+    getNativeEncryptorTransformerHandle: () => encryptTransformerHandle,
+    getNativeDecryptorTransformerHandle: () => decryptTransformerHandle,
   } as unknown as FrameCryptor
 }
 
@@ -224,5 +230,113 @@ describe('MediaFrameCryptor', () => {
 
     expect(senderTokens).toEqual([1n, 0n])
     expect(receiverTokens).toEqual([1n, 0n])
+  })
+
+  it('prefers Chromium M159 FrameTransformerInterface when supported and detaches with 0n', () => {
+    const legacySenderCalls: bigint[] = []
+    const legacyReceiverCalls: bigint[] = []
+    const transformerSenderCalls: bigint[] = []
+    const transformerReceiverCalls: bigint[] = []
+
+    const sender: RtpSenderLike = {
+      id: 'sender-m159-1',
+      supportsNativeFrameEncryption: true,
+      supportsNativeFrameTransform: true,
+      setNativeFrameEncryptor(ptr) {
+        legacySenderCalls.push(ptr)
+      },
+      setNativeFrameTransformer(handle) {
+        transformerSenderCalls.push(handle)
+      },
+    }
+    const receiver: RtpReceiverLike = {
+      id: 'receiver-m159-1',
+      supportsNativeFrameDecryption: false,
+      supportsNativeFrameTransform: true,
+      setNativeFrameDecryptor(ptr) {
+        legacyReceiverCalls.push(ptr)
+      },
+      setNativeFrameTransformer(handle) {
+        transformerReceiverCalls.push(handle)
+      },
+    }
+
+    expect(isNativeMediaEncryptionSupported(sender)).toBe(true)
+    expect(isNativeMediaEncryptionSupported(receiver)).toBe(true)
+
+    const before = _getRetainedMediaCryptorCount()
+    const cryptor = createFakeCryptor(10n, 101n, 202n)
+    const sAttachment = attachFrameCryptor(sender, cryptor)
+    const rAttachment = attachFrameDecryptor(receiver, cryptor)
+
+    expect(transformerSenderCalls).toEqual([101n])
+    expect(transformerReceiverCalls).toEqual([202n])
+    expect(legacySenderCalls).toEqual([])
+    expect(legacyReceiverCalls).toEqual([])
+    expect(_getRetainedMediaCryptorCount()).toEqual({
+      senders: before.senders + 1,
+      receivers: before.receivers + 1,
+    })
+
+    sAttachment.detach()
+    sAttachment.detach() // idempotent
+    rAttachment.detach()
+    rAttachment.detach() // idempotent
+
+    expect(transformerSenderCalls).toEqual([101n, 0n])
+    expect(transformerReceiverCalls).toEqual([202n, 0n])
+    expect(legacySenderCalls).toEqual([])
+    expect(legacyReceiverCalls).toEqual([])
+    expect(_getRetainedMediaCryptorCount()).toEqual(before)
+  })
+
+  it('falls back to legacy FrameEncryptor/FrameDecryptor when supportsNativeFrameTransform is false', () => {
+    const legacySenderCalls: bigint[] = []
+    const legacyReceiverCalls: bigint[] = []
+    const transformerSenderCalls: bigint[] = []
+    const transformerReceiverCalls: bigint[] = []
+
+    const sender: RtpSenderLike = {
+      id: 'sender-m150-fallback',
+      supportsNativeFrameEncryption: true,
+      supportsNativeFrameTransform: false,
+      setNativeFrameEncryptor(ptr) {
+        legacySenderCalls.push(ptr)
+      },
+      setNativeFrameTransformer(handle) {
+        transformerSenderCalls.push(handle)
+      },
+    }
+    const receiver: RtpReceiverLike = {
+      id: 'receiver-m150-fallback',
+      supportsNativeFrameDecryption: true,
+      supportsNativeFrameTransform: false,
+      setNativeFrameDecryptor(ptr) {
+        legacyReceiverCalls.push(ptr)
+      },
+      setNativeFrameTransformer(handle) {
+        transformerReceiverCalls.push(handle)
+      },
+    }
+
+    expect(isNativeMediaEncryptionSupported(sender)).toBe(true)
+    expect(isNativeMediaEncryptionSupported(receiver)).toBe(true)
+
+    const cryptor = createFakeCryptor(42n, 1042n, 2042n)
+    const sAttachment = attachFrameCryptor(sender, cryptor)
+    const rAttachment = attachFrameDecryptor(receiver, cryptor)
+
+    expect(legacySenderCalls).toEqual([42n])
+    expect(legacyReceiverCalls).toEqual([42n])
+    expect(transformerSenderCalls).toEqual([])
+    expect(transformerReceiverCalls).toEqual([])
+
+    sAttachment.detach()
+    rAttachment.detach()
+
+    expect(legacySenderCalls).toEqual([42n, 0n])
+    expect(legacyReceiverCalls).toEqual([42n, 0n])
+    expect(transformerSenderCalls).toEqual([])
+    expect(transformerReceiverCalls).toEqual([])
   })
 })

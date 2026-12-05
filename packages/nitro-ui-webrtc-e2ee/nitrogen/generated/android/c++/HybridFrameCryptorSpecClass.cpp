@@ -40,6 +40,8 @@ namespace margelo::nitro::webrtce2ee {
       clazz.registerHybridMethod("decryptFrameAsync", &HybridFrameCryptorSpec::decryptFrameAsync);
       clazz.registerHybridMethod("getNativeEncryptorHandle", &HybridFrameCryptorSpec::getNativeEncryptorHandle);
       clazz.registerHybridMethod("getNativeDecryptorHandle", &HybridFrameCryptorSpec::getNativeDecryptorHandle);
+      clazz.registerHybridMethod("getNativeEncryptorTransformerHandle", &HybridFrameCryptorSpec::getNativeEncryptorTransformerHandle);
+      clazz.registerHybridMethod("getNativeDecryptorTransformerHandle", &HybridFrameCryptorSpec::getNativeDecryptorTransformerHandle);
       clazz.registerHybridMethod("getStats", &HybridFrameCryptorSpec::getStats);
       clazz.registerHybridMethod("resetStats", &HybridFrameCryptorSpec::resetStats);
       clazz.registerHybridConstructor(&HybridFrameCryptorSpecBindings::constructor);

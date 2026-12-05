@@ -197,15 +197,15 @@ describe('nitro-ui-webrtc native loopback harness', () => {
     const encB = new FrameCryptor('peer-b', kpBtoA)
     const decB = new FrameCryptor('peer-a', kpAtoB)
 
-    // Verify native RTP bridge attachment & clean detach when supported
-    if (isNativeMediaEncryptionSupported(tx.sender)) {
-      const attachment = attachFrameCryptor(tx.sender, encA)
-      attachment.detach()
-    }
-    if (isNativeMediaEncryptionSupported(tx.receiver)) {
-      const rxAttachment = attachFrameDecryptor(tx.receiver, decA)
-      rxAttachment.detach()
-    }
+    // Verify Chromium M159 FrameTransformerInterface bridge attachment & clean detach
+    expect(tx.sender.supportsNativeFrameTransform).toBe(true)
+    expect(tx.receiver.supportsNativeFrameTransform).toBe(true)
+    expect(isNativeMediaEncryptionSupported(tx.sender)).toBe(true)
+    expect(isNativeMediaEncryptionSupported(tx.receiver)).toBe(true)
+    const attachment = attachFrameCryptor(tx.sender, encA)
+    attachment.detach()
+    const rxAttachment = attachFrameDecryptor(tx.receiver, decA)
+    rxAttachment.detach()
 
     const secureA = new EncryptedDataChannel(localChannel, { encryptor: encA, decryptor: decA })
     const secureB = new EncryptedDataChannel(remoteChannel!, { encryptor: encB, decryptor: decB })

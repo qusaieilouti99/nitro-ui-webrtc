@@ -34,9 +34,16 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
   private var pendingDataChannelsHead = 0
   private var pendingTrackTransceivers: [String: RTCRtpTransceiver] = [:]
   private var pendingAddTrackStreamIds: [String: [String]] = [:]
+  private struct WeakDataChannel {
+    weak var channel: HybridDataChannel?
+  }
+
   /// Strongly retains active `HybridRtpSender`s (each holding its canonical `HybridMediaStreamTrackSpec`)
   /// so attached camera tracks keep capturing even if JS drops its references to both track and sender.
   private var retainedSenders: [String: HybridRtpSender] = [:]
+  /// Weakly tracks DataChannels created or received by this PeerConnection so `close()` closes
+  /// any still-open channels immediately without waiting for JS GC.
+  private var trackedDataChannels: [WeakDataChannel] = []
 
   private var iceCandidateListeners: [UInt64: any Callback<(IceCandidate?), Void>] = [:]
   private var trackListeners: [UInt64: any Callback<(TrackEvent), Void>] = [:]
@@ -70,6 +77,7 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     let shouldDecrement: Bool
     let shouldCloseNative: Bool
     let sendersToRelease: [HybridRtpSender]
+    let dataChannelsToClose: [HybridDataChannel]
     lock.lock()
     shouldDecrement = !isClosed
     isClosed = true
@@ -77,12 +85,17 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     hasClosedNative = true
     sendersToRelease = Array(retainedSenders.values)
     retainedSenders.removeAll()
+    dataChannelsToClose = trackedDataChannels.compactMap { $0.channel }
+    trackedDataChannels.removeAll()
     pendingTrackTransceivers.removeAll()
     pendingAddTrackStreamIds.removeAll()
     lock.unlock()
 
     for sender in sendersToRelease {
       sender.setRetainedTrack(nil)
+    }
+    for channel in dataChannelsToClose {
+      try? channel.close()
     }
 
     nativePeerConnection.delegate = nil
@@ -475,7 +488,26 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     }
   }
 
+  private func trackDataChannel(_ channel: HybridDataChannel) {
+    let shouldCloseImmediately: Bool
+    lock.lock()
+    if isClosed {
+      shouldCloseImmediately = true
+    } else {
+      trackedDataChannels.removeAll { $0.channel == nil }
+      trackedDataChannels.append(WeakDataChannel(channel: channel))
+      shouldCloseImmediately = false
+    }
+    lock.unlock()
+    if shouldCloseImmediately {
+      try? channel.close()
+    }
+  }
+
   func createDataChannel(label: String, options channelInit: DataChannelInit?) throws -> any HybridDataChannelSpec {
+    if isClosedLocked() {
+      throw RuntimeError("PeerConnection is closed.")
+    }
     let config = RTCDataChannelConfiguration()
     if let ordered = channelInit?.ordered { config.isOrdered = ordered }
     if let maxLife = channelInit?.maxPacketLifeTime { config.maxPacketLifeTime = Int32(maxLife) }
@@ -487,7 +519,9 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     guard let channel = nativePeerConnection.dataChannel(forLabel: label, configuration: config) else {
       throw RuntimeError("Failed to create DataChannel '\(label)'.")
     }
-    return try HybridDataChannel(nativeChannel: channel)
+    let wrapped = try HybridDataChannel(nativeChannel: channel)
+    trackDataChannel(wrapped)
+    return wrapped
   }
 
   func addOnIceCandidateListener(listener: any Callback<(IceCandidate?), Void>) throws -> ListenerSubscription {
@@ -665,6 +699,7 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     let shouldDecrement: Bool
     let shouldCloseNative: Bool
     let sendersToRelease: [HybridRtpSender]
+    let dataChannelsToClose: [HybridDataChannel]
     lock.lock()
     shouldDecrement = !isClosed
     isClosed = true
@@ -675,6 +710,8 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     _signalingState = .closed
     sendersToRelease = Array(retainedSenders.values)
     retainedSenders.removeAll()
+    dataChannelsToClose = trackedDataChannels.compactMap { $0.channel }
+    trackedDataChannels.removeAll()
     pendingIceCandidates.removeAll()
     pendingIceCandidatesHead = 0
     pendingTrackEvents.removeAll()
@@ -695,6 +732,9 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
 
     for sender in sendersToRelease {
       sender.setRetainedTrack(nil)
+    }
+    for channel in dataChannelsToClose {
+      try? channel.close()
     }
 
     nativePeerConnection.delegate = nil
@@ -906,8 +946,11 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     lock.lock()
     if isClosed {
       lock.unlock()
+      try? wrapped.close()
       return
     }
+    trackedDataChannels.removeAll { $0.channel == nil }
+    trackedDataChannels.append(WeakDataChannel(channel: wrapped))
     if dataChannelListeners.isEmpty {
       if !hasDataChannelListener {
         let pendingCount = pendingDataChannels.count - pendingDataChannelsHead

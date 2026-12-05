@@ -37,6 +37,8 @@ namespace {
 std::mutex gRegistryMutex;
 int64_t gNextToken = 100;
 std::unordered_map<int64_t, int64_t> gRegistry;
+int64_t gNextTransformerToken = 500;
+std::unordered_map<int64_t, int64_t> gTransformerRegistry;
 
 const NitroFrameCryptorBridge* resolveToken(int64_t token) {
   std::lock_guard<std::mutex> lock(gRegistryMutex);
@@ -63,6 +65,37 @@ size_t activeRegistryCount() {
   std::lock_guard<std::mutex> lock(gRegistryMutex);
   return gRegistry.size();
 }
+
+const NitroEncodedFrameTransformerBridge* resolveTransformerToken(int64_t token) {
+  std::lock_guard<std::mutex> lock(gRegistryMutex);
+  auto it = gTransformerRegistry.find(token);
+  if (it == gTransformerRegistry.end()) return nullptr;
+  return reinterpret_cast<const NitroEncodedFrameTransformerBridge*>(it->second);
+}
+
+const NitroEncodedFrameTransformerBridge* resolveAndRetainTransformerToken(int64_t token) {
+  std::lock_guard<std::mutex> lock(gRegistryMutex);
+  auto it = gTransformerRegistry.find(token);
+  if (it == gTransformerRegistry.end()) return nullptr;
+  const auto* bridge = reinterpret_cast<const NitroEncodedFrameTransformerBridge*>(it->second);
+  if (!bridge || bridge->magic != NITRO_ENCODED_FRAME_TRANSFORMER_BRIDGE_MAGIC ||
+      bridge->version < NITRO_ENCODED_FRAME_TRANSFORMER_BRIDGE_VERSION) {
+    return nullptr;
+  }
+  if (bridge->try_retain != nullptr) {
+    if (bridge->try_retain(bridge->context) == 0) {
+      return nullptr;
+    }
+  } else if (bridge->retain != nullptr) {
+    bridge->retain(bridge->context);
+  }
+  return bridge;
+}
+
+size_t activeTransformerRegistryCount() {
+  std::lock_guard<std::mutex> lock(gRegistryMutex);
+  return gTransformerRegistry.size();
+}
 } // namespace
 
 extern "C" {
@@ -79,6 +112,21 @@ __attribute__((visibility("default")))
 void nitro_webrtc_unregister_frame_cryptor_bridge(int64_t token) {
   std::lock_guard<std::mutex> lock(gRegistryMutex);
   gRegistry.erase(token);
+}
+
+__attribute__((visibility("default")))
+int64_t nitro_webrtc_register_frame_transformer_bridge(int64_t rawPtr) {
+  if (rawPtr == 0) return 0;
+  std::lock_guard<std::mutex> lock(gRegistryMutex);
+  const int64_t token = gNextTransformerToken++;
+  gTransformerRegistry[token] = rawPtr;
+  return token;
+}
+
+__attribute__((visibility("default")))
+void nitro_webrtc_unregister_frame_transformer_bridge(int64_t token) {
+  std::lock_guard<std::mutex> lock(gRegistryMutex);
+  gTransformerRegistry.erase(token);
 }
 }
 
@@ -755,24 +803,45 @@ void testConcurrentRetainReleaseVsDestroyTsan() {
   keys->setSharedKey(makeKey(0xC3), 0);
 
   const size_t baseHandles = activeRegistryCount();
+  const size_t baseTxHandles = activeTransformerRegistryCount();
   std::atomic<int64_t> activeToken{0};
+  std::atomic<int64_t> activeTxToken{0};
   std::atomic<bool> done{false};
   std::atomic<uint64_t> successfulRetains{0};
+  std::atomic<uint64_t> successfulTxRetains{0};
 
   auto workerFn = [&]() {
     const std::vector<uint8_t> opus = {0xF8, 0x01, 0x02, 0x03, 0x04, 0x05};
     while (!done.load(std::memory_order_acquire)) {
       const int64_t tok = activeToken.load(std::memory_order_acquire);
-      if (tok == 0) {
-        std::this_thread::yield();
-        continue;
+      if (tok != 0) {
+        const auto* b = resolveAndRetainToken(tok);
+        if (b != nullptr) {
+          auto wire = encryptV2(b, /*AUDIO*/ 0, opus);
+          assert(wire.size() > opus.size());
+          b->release(b->context);
+          successfulRetains.fetch_add(1, std::memory_order_relaxed);
+        }
       }
-      const auto* b = resolveAndRetainToken(tok);
-      if (b != nullptr) {
-        auto wire = encryptV2(b, /*AUDIO*/ 0, opus);
-        assert(wire.size() > opus.size());
-        b->release(b->context);
-        successfulRetains.fetch_add(1, std::memory_order_relaxed);
+      const int64_t txTok = activeTxToken.load(std::memory_order_acquire);
+      if (txTok != 0) {
+        const auto* tx = resolveAndRetainTransformerToken(txTok);
+        if (tx != nullptr) {
+          NitroEncodedFrameMetadata meta{};
+          meta.media_type = NITRO_ENCODED_MEDIA_AUDIO;
+          meta.video_codec = NITRO_VIDEO_CODEC_OPUS;
+          meta.ssrc = 0x5555u;
+          std::vector<uint8_t> out(tx->max_output_byte_size(tx->context, opus.size()));
+          size_t written = 0;
+          const int rc = tx->transform(
+              tx->context, &meta, opus.data(), opus.size(), out.data(), out.size(), &written);
+          assert(rc == NITRO_ENCODED_TRANSFORM_MODIFIED && written > opus.size());
+          tx->release(tx->context);
+          successfulTxRetains.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+      if (tok == 0 && txTok == 0) {
+        std::this_thread::yield();
       }
     }
   };
@@ -784,7 +853,9 @@ void testConcurrentRetainReleaseVsDestroyTsan() {
   for (int iter = 0; iter < 200; ++iter) {
     auto cryptor = std::make_unique<HybridFrameCryptor>("race-peer", keys);
     const int64_t tok = cryptor->getNativeEncryptorHandle();
+    const int64_t txTok = cryptor->getNativeEncryptorTransformerHandle();
     activeToken.store(tok, std::memory_order_release);
+    activeTxToken.store(txTok, std::memory_order_release);
     // Let workers race resolveAndRetainToken() right into ~HybridFrameCryptor()!
     if ((iter & 3) == 0) {
       std::this_thread::yield();
@@ -793,6 +864,7 @@ void testConcurrentRetainReleaseVsDestroyTsan() {
     // token concurrently with ~HybridFrameCryptor() -> unregisterHandle()!
     cryptor.reset();
     activeToken.store(0, std::memory_order_release);
+    activeTxToken.store(0, std::memory_order_release);
   }
 
   done.store(true, std::memory_order_release);
@@ -801,9 +873,12 @@ void testConcurrentRetainReleaseVsDestroyTsan() {
   w3.join();
 
   assert(activeRegistryCount() == baseHandles);
+  assert(activeTransformerRegistryCount() == baseTxHandles);
   assert(successfulRetains.load() > 0);
+  assert(successfulTxRetains.load() > 0);
   std::cout << "PASS: Concurrent retain/release vs ~HybridFrameCryptor() destruction stress ("
-            << successfulRetains.load() << " retains, TSan/ASan clean)\n";
+            << successfulRetains.load() << " cryptor retains, "
+            << successfulTxRetains.load() << " transformer retains, TSan/ASan clean)\n";
 }
 
 void testSsrcKeyedReplayWindowsAndCounterModes() {
@@ -902,19 +977,30 @@ void testEncodedFrameTransformerBridgeCodecs() {
   senderKeys->setKey("alice", makeKey(0xD5), 0);
   receiverKeys->setKey("alice", makeKey(0xD5), 0);
 
+  const size_t baseTxHandles = activeTransformerRegistryCount();
   auto sender = std::make_unique<HybridFrameCryptor>("alice", senderKeys);
   auto receiver = std::make_unique<HybridFrameCryptor>("alice", receiverKeys);
 
-  const NitroEncodedFrameTransformerBridge* encTx = sender->getEncryptorTransformerBridge();
-  const NitroEncodedFrameTransformerBridge* decTx = receiver->getDecryptorTransformerBridge();
+  const int64_t encTxTok = sender->getNativeEncryptorTransformerHandle();
+  const int64_t decTxTok = receiver->getNativeDecryptorTransformerHandle();
+  assert(encTxTok != 0 && decTxTok != 0 && encTxTok != decTxTok);
+  // Each HybridFrameCryptor registers both its encrypt and decrypt transformer bridges (2 * 2 = 4).
+  assert(activeTransformerRegistryCount() == baseTxHandles + 4);
+
+  const NitroEncodedFrameTransformerBridge* encTx = resolveTransformerToken(encTxTok);
+  const NitroEncodedFrameTransformerBridge* decTx = resolveTransformerToken(decTxTok);
   assert(encTx != nullptr && decTx != nullptr);
+  assert(encTx == sender->getEncryptorTransformerBridge());
+  assert(decTx == receiver->getDecryptorTransformerBridge());
   assert(encTx->magic == NITRO_ENCODED_FRAME_TRANSFORMER_BRIDGE_MAGIC);
   assert(encTx->magic == 0x4E575431u);
   assert(encTx->struct_size == sizeof(NitroEncodedFrameTransformerBridge));
   assert(encTx->version == NITRO_ENCODED_FRAME_TRANSFORMER_BRIDGE_VERSION);
+  assert(encTx->try_retain != nullptr);
   assert(decTx->magic == 0x4E575431u);
   assert(decTx->struct_size == sizeof(NitroEncodedFrameTransformerBridge));
   assert(decTx->version == 1u);
+  assert(decTx->try_retain != nullptr);
 
   auto runTransform = [](const NitroEncodedFrameTransformerBridge* tx,
                          const NitroEncodedFrameMetadata& meta,
@@ -1038,13 +1124,16 @@ void testEncodedFrameTransformerBridgeCodecs() {
     assert(plain == opus);
   }
 
-  // 5. Disabled passthrough (zero-copy NITRO_ENCODED_TRANSFORM_PASSTHROUGH) + native retain/release survival
-  encTx->retain(encTx->context);
-  decTx->retain(decTx->context);
+  // 5. Disabled passthrough (zero-copy NITRO_ENCODED_TRANSFORM_PASSTHROUGH) + native try_retain/release survival
+  assert(encTx->try_retain(encTx->context) == 1);
+  assert(decTx->try_retain(decTx->context) == 1);
   sender->setEnabled(false);
   receiver->setEnabled(false);
   sender.reset();
   receiver.reset();
+  assert(activeTransformerRegistryCount() == baseTxHandles);
+  assert(resolveTransformerToken(encTxTok) == nullptr);
+  assert(resolveTransformerToken(decTxTok) == nullptr);
 
   {
     NitroEncodedFrameMetadata opusMeta{};
@@ -1059,6 +1148,7 @@ void testEncodedFrameTransformerBridgeCodecs() {
 
   encTx->release(encTx->context);
   decTx->release(decTx->context);
+  assert(activeTransformerRegistryCount() == baseTxHandles);
 
   std::cout << "PASS: M159 NitroEncodedFrameTransformerBridge (H264, VP8, VP9, AV1, H265, OPUS + passthrough + retain/release)\n";
 }

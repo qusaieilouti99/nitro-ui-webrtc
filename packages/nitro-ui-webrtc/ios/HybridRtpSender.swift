@@ -53,6 +53,10 @@ final class HybridRtpSender: HybridRtpSenderSpec {
     return nativeSender.responds(to: NSSelectorFromString("setNativeFrameEncryptorPointer:"))
   }
 
+  var supportsNativeFrameTransform: Bool {
+    return nativeSender.responds(to: NSSelectorFromString("setNativeFrameTransformerPointer:"))
+  }
+
   func replaceTrack(track: (any HybridMediaStreamTrackSpec)?) throws -> any Promise<Void> {
     return Promise_void.parallel(WebRTCEngine.shared.signalingQueue) { [weak self] in
       guard let self else { throw RuntimeError("RtpSender was deallocated.") }
@@ -126,6 +130,29 @@ final class HybridRtpSender: HybridRtpSenderSpec {
     if attached == nil {
       throw RuntimeError(
         "Invalid or unregistered FrameCryptor handle. Obtain a handle from FrameCryptor or register your custom native bridge via nitro_webrtc_register_frame_cryptor_bridge()."
+      )
+    }
+  }
+
+  func setNativeFrameTransformer(handle: Int64) throws {
+    let selector = NSSelectorFromString("setNativeFrameTransformerPointer:")
+    if handle == 0 {
+      if nativeSender.responds(to: selector) {
+        _ = nativeSender.perform(selector, with: NSNumber(value: 0))
+      }
+      return
+    }
+    guard nativeSender.responds(to: selector) else {
+      throw RuntimeError(
+        "Native FrameTransformer attachment requires a Chromium M159+ build with NitroEncodedFrameTransformerBridge hooks enabled."
+      )
+    }
+    let attached = try NitroWebRTCTrackRegistry.withRetainedTransformerBridge(token: handle) { verifiedPtr in
+      _ = nativeSender.perform(selector, with: NSNumber(value: verifiedPtr))
+    }
+    if attached == nil {
+      throw RuntimeError(
+        "Invalid or unregistered FrameTransformer handle. Obtain a handle from FrameCryptor or register your custom native bridge via nitro_webrtc_register_frame_transformer_bridge()."
       )
     }
   }

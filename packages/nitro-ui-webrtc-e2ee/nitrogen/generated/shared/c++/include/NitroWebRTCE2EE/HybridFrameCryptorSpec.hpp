@@ -64,6 +64,8 @@ namespace margelo::nitro::webrtce2ee {
       virtual Promise<ArrayBuffer> decryptFrameAsync(const ArrayBuffer& ciphertext) = 0;
       virtual int64_t getNativeEncryptorHandle() = 0;
       virtual int64_t getNativeDecryptorHandle() = 0;
+      virtual int64_t getNativeEncryptorTransformerHandle() = 0;
+      virtual int64_t getNativeDecryptorTransformerHandle() = 0;
       virtual FrameCryptorStats getStats() = 0;
       virtual void resetStats() = 0;
 

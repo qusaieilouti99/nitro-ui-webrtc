@@ -143,6 +143,11 @@ public final class HybridRtpSenderSpec_cxx {
     return value
   }
 
+  public final func getSupportsNativeFrameTransform() -> Bool {
+    let value = __implementation.supportsNativeFrameTransform
+    return value
+  }
+
   // Methods
 
   public final func replaceTrack(track: HybridMediaStreamTrackSpec_cxx?, __outResult: UnsafeMutableRawPointer) -> bridge.Result_void {
@@ -190,6 +195,15 @@ public final class HybridRtpSenderSpec_cxx {
   public final func setNativeFrameEncryptor(nativePointer: Int64) -> bridge.Result_void {
     do {
       try __implementation.setNativeFrameEncryptor(nativePointer: nativePointer)
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
+
+  public final func setNativeFrameTransformer(handle: Int64) -> bridge.Result_void {
+    do {
+      try __implementation.setNativeFrameTransformer(handle: handle)
       return bridge.Result_void.withValue()
     } catch {
       return bridge.Result_void.withError(error.toCpp())

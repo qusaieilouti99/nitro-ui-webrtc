@@ -3,16 +3,16 @@ import java.nio.channels.FileLock
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 
-// Pure upstream Chromium WebRTC M150 AAR with ABI-stable NitroFrameCryptorBridge E2EE hooks.
+// Pure upstream Chromium WebRTC M159 AAR with ABI-stable FrameCryptor v2 & FrameTransformer v1 bridge hooks.
 // Downloaded once into Gradle's user cache, verified by SHA-256, and unpacked into
 // classes.jar + jniLibs so Android Gradle Plugin builds both :app APKs and :runtime AARs
 // cleanly under FAIL_ON_PROJECT_REPOS without triggering AGP's `hasLocalAarDeps` error.
 //
 // Enterprises and air-gapped CI mirrors can override the GitHub Releases download by setting:
-//   -PnitroWebRtcMavenCoord=com.example:libwebrtc:M150-e2ee
-def nitroWebRtcVersion = "150.7871.2"
+//   -PnitroWebRtcMavenCoord=com.example:libwebrtc:M159-e2ee
+def nitroWebRtcVersion = "159.8154.0"
 def nitroWebRtcUrl = "https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework/releases/download/${nitroWebRtcVersion}/libwebrtc.aar"
-def nitroWebRtcSha256 = "d64945f3808d605be29c340cf2ab51826d127d39b7106b20cbf05c2ffdb019e2"
+def nitroWebRtcSha256 = "5cf87ec64d860e700d6c3eece410da045716c3fbec0d14b68735220556ff4207"
 def nitroShortSha = nitroWebRtcSha256.take(12)
 
 def nitroWebRtcAndroidDir = (buildscript.sourceFile ?: file(".")).parentFile
@@ -52,7 +52,7 @@ if (nitroWebRtcMavenCoord.isEmpty()) {
       nitroWebRtcAar.length() > 0L
   }
 
-  // Fast path: avoid re-hashing the 36.65 MB AAR or contending on file locks once ready.
+  // Fast path: avoid re-hashing the cached AAR or contending on file locks once ready.
   if (!isCacheReady()) {
     nitroCacheDir.mkdirs()
     def lockRaf = new RandomAccessFile(nitroLockFile, "rw")

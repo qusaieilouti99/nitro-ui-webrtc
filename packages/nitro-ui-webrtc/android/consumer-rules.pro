@@ -1,21 +1,31 @@
 # Consumer ProGuard / R8 rules for nitro-ui-webrtc
 # Automatically merged into host apps via :runtime consumerProguardFiles.
 
-# Keep upstream Chromium WebRTC Java/JNI classes and @CalledByNative entrypoints.
+# Keep upstream Chromium WebRTC Java/JNI classes, jni_zero stubs, J.N native dispatchers, and @CalledByNative entrypoints.
+-keep class J.N { *; }
 -keep class org.webrtc.** { *; }
 -keep interface org.webrtc.** { *; }
+-keep class org.jni_zero.** { *; }
+-keep interface org.jni_zero.** { *; }
 -keep @org.webrtc.CalledByNative class * { *; }
+-keep @org.jni_zero.CalledByNative class * { *; }
 -keepclassmembers class * {
   @org.webrtc.CalledByNative <methods>;
   @org.webrtc.CalledByNative <fields>;
+  @org.webrtc.CalledByNativeUnchecked <methods>;
+  @org.jni_zero.CalledByNative <methods>;
+  @org.jni_zero.CalledByNative <fields>;
+  @org.jni_zero.CalledByNativeUnchecked <methods>;
 }
 
-# Explicitly preserve ABI-stable NitroFrameCryptorBridge E2EE JNI hooks and reflection targets.
+# Explicitly preserve ABI-stable FrameCryptor & FrameTransformer JNI hooks and reflection targets.
 -keepclassmembers class org.webrtc.RtpSender {
   public void setNitroFrameEncryptorBridge(long);
+  public void setNativeFrameTransformerPointer(long);
 }
 -keepclassmembers class org.webrtc.RtpReceiver {
   public void setNitroFrameDecryptorBridge(long);
+  public void setNativeFrameTransformerPointer(long);
 }
 -keepclassmembers class org.webrtc.RtpParameters$Encoding {
   public java.lang.String scalabilityMode;
@@ -28,4 +38,7 @@
   private static native long nativeResolveCryptorBridge(long);
   private static native long nativeRetainCryptorBridge(long, boolean[]);
   private static native void nativeReleaseCryptorBridge(long, boolean);
+  private static native long nativeResolveTransformerBridge(long);
+  private static native long nativeRetainTransformerBridge(long, boolean[]);
+  private static native void nativeReleaseTransformerBridge(long, boolean);
 }

@@ -30,8 +30,10 @@ namespace margelo::nitro::webrtc {
       clazz.registerHybridProperty("id", &JHybridRtpReceiverSpec::getId);
       clazz.registerHybridProperty("track", &JHybridRtpReceiverSpec::getTrack);
       clazz.registerHybridProperty("supportsNativeFrameDecryption", &JHybridRtpReceiverSpec::getSupportsNativeFrameDecryption);
+      clazz.registerHybridProperty("supportsNativeFrameTransform", &JHybridRtpReceiverSpec::getSupportsNativeFrameTransform);
       clazz.registerHybridMethod("getStats", &JHybridRtpReceiverSpec::getStats);
       clazz.registerHybridMethod("setNativeFrameDecryptor", &JHybridRtpReceiverSpec::setNativeFrameDecryptor);
+      clazz.registerHybridMethod("setNativeFrameTransformer", &JHybridRtpReceiverSpec::setNativeFrameTransformer);
     });
     return hybridClass;
   }
@@ -85,6 +87,11 @@ namespace margelo::nitro::webrtc {
     auto __result = __method(_javaPart, CxxPart::getClass());
     return __result;
   }
+  jboolean JHybridRtpReceiverSpec::getSupportsNativeFrameTransform() {
+    static const auto __method = CxxPart::getClass()->getNonvirtualMethod<jboolean()>("getSupportsNativeFrameTransform");
+    auto __result = __method(_javaPart, CxxPart::getClass());
+    return __result;
+  }
 
   // Methods
   jni::local_ref<JTypedPromise<jni::local_ref<JRTCStatsReport>>> JHybridRtpReceiverSpec::getStats() {
@@ -95,6 +102,10 @@ namespace margelo::nitro::webrtc {
   void JHybridRtpReceiverSpec::setNativeFrameDecryptor(jlong nativePointer) {
     static const auto __method = CxxPart::getClass()->getNonvirtualMethod<void(jlong /* nativePointer */)>("setNativeFrameDecryptor");
     __method(_javaPart, CxxPart::getClass(), nativePointer);
+  }
+  void JHybridRtpReceiverSpec::setNativeFrameTransformer(jlong handle) {
+    static const auto __method = CxxPart::getClass()->getNonvirtualMethod<void(jlong /* handle */)>("setNativeFrameTransformer");
+    __method(_javaPart, CxxPart::getClass(), handle);
   }
 
 } // namespace margelo::nitro::webrtc
