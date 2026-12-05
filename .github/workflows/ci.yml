@@ -28,16 +28,41 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Compile and run SFrame AES-256-GCM / HKDF C++20 tests (ASan + UBSan)
+      - name: Compile and run SFrame & HybridFrameCryptor C++20 tests (HW + portable, ASan + UBSan)
         run: |
           set -euo pipefail
-          clang++ -std=c++20 -O2 -Wall -Wextra \
-            -fsanitize=address,undefined -fno-omit-frame-pointer \
-            -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
-            packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
-            packages/nitro-ui-webrtc-e2ee/cpp/test/sframe_crypto_test.cpp \
-            -o /tmp/sframe_crypto_test
-          /tmp/sframe_crypto_test
+          EXTRA_LD=""
+          if [ "$(uname -s)" = "Linux" ]; then
+            EXTRA_LD="-rdynamic -ldl"
+          fi
+          for MODE in "" "-DSFRAME_CRYPTO_FORCE_PORTABLE=1"; do
+            clang++ -std=c++20 -O2 -Wall -Wextra $MODE \
+              -fsanitize=address,undefined -fno-omit-frame-pointer \
+              -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
+              packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
+              packages/nitro-ui-webrtc-e2ee/cpp/test/sframe_crypto_test.cpp \
+              -o /tmp/sframe_crypto_test
+            /tmp/sframe_crypto_test
+
+            clang++ -std=c++20 -O2 -Wall -Wextra $MODE \
+              -fsanitize=address,undefined -fno-omit-frame-pointer \
+              -Ipackages/nitro-ui-webrtc-e2ee/cpp/test/stubs \
+              -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
+              -Ipackages/nitro-ui-webrtc-e2ee/nitrogen/generated/shared/c++/include \
+              packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
+              packages/nitro-ui-webrtc-e2ee/cpp/HybridKeyProvider.cpp \
+              packages/nitro-ui-webrtc-e2ee/cpp/HybridFrameCryptor.cpp \
+              packages/nitro-ui-webrtc-e2ee/cpp/test/frame_cryptor_integration_test.cpp \
+              $EXTRA_LD \
+              -o /tmp/frame_cryptor_integration_test
+            /tmp/frame_cryptor_integration_test
+          done
+      - name: Run Apple CoreImage & CMSampleBuffer (-12743) Release (-O) regression test
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          swiftc -O packages/nitro-ui-webrtc-processors/test/ios_gpu_pipeline_test.swift -o /tmp/ios_gpu_pipeline_test
+          /tmp/ios_gpu_pipeline_test
 
   android-native-build:
     runs-on: ubuntu-latest

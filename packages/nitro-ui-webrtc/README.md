@@ -2,11 +2,14 @@
 
 **Chromium M150 WebRTC core for [NitroUI](https://nitro-ui.com), built on Nitro v1.**
 
-`nitro-ui-webrtc` runs capture, encoding/decoding, signaling, ICE/DTLS/SCTP, and stats polling off NitroUI's synchronous main UI thread. All media and DataChannels are encrypted in transit by default using standard WebRTC **DTLS-SRTP** / **DTLS-SCTP**; optional application-level SFrame E2EE (for untrusted SFUs) lives in [`nitro-ui-webrtc-e2ee`](../nitro-ui-webrtc-e2ee/README.md).
-- **iOS:** Links our prebuilt upstream Chromium **M150** `WebRTC.xcframework` (`webrtc-M150-v2-e2ee`) via SwiftPM from [`qusaieilouti99/nitro-ui-webrtc-xcframework`](https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework) (`"150.7871.1"..<"150.7872.0"`), which includes optional `NitroFrameCryptorBridge` v2 hooks and an opaque handle registry.
-- **Android:** Downloads and SHA-256-verifies our prebuilt upstream Chromium **M150** `libwebrtc.aar` (`webrtc-M150-v2-e2ee`, with `NitroFrameCryptorBridge` v2 hooks) into Gradle's cache under a `FileLock` with `--offline` support, ships `consumer-rules.pro` for R8 release builds, and lets you override the download with any Maven coordinate via `-PnitroWebRtcMavenCoord=<group:artifact:version>`.
+`nitro-ui-webrtc` is the headless WebRTC core for NitroUI. Media capture, encoding/decoding, signaling, ICE/DTLS/SCTP, and stats polling run off NitroUI's main UI thread on prebuilt upstream Chromium M150 binaries (see [`engine/README.md`](../../engine/README.md) for binary URLs, checksums, and enterprise Maven mirror overrides).
 
-`nitro-ui-webrtc` is a **pure headless core**: it has no dependency on [`nitro-ui-webrtc-view`](../nitro-ui-webrtc-view/README.md) and declares `react` (`>=19.0.0`) as an **optional `peerDependency`**. Audio-only, voice-AI, and DataChannel apps can install only `nitro-ui-webrtc`; video apps install `nitro-ui-webrtc-view` alongside it for `<RTCVideoView />`, and React apps import hooks from `nitro-ui-webrtc/hooks`.
+All calls and DataChannels use standard WebRTC **DTLS-SRTP** / **DTLS-SCTP** transport encryption by default. Optional application-level SFrame E2EE (for untrusted SFUs) lives in [`nitro-ui-webrtc-e2ee`](../nitro-ui-webrtc-e2ee/README.md).
+
+`nitro-ui-webrtc` has no dependency on [`nitro-ui-webrtc-view`](../nitro-ui-webrtc-view/README.md) and declares `react` (`>=19.0.0`) as an optional `peerDependency`:
+- Audio-only, voice-AI, and DataChannel apps only need `nitro-ui-webrtc`.
+- Video apps install `nitro-ui-webrtc-view` alongside it for `<RTCVideoView />`.
+- React apps import hooks from `nitro-ui-webrtc/hooks`.
 
 ---
 

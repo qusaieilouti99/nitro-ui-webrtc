@@ -8,10 +8,10 @@ Captured screen tracks are registered on the shared native `RTCPeerConnectionFac
 
 ## Capabilities
 
-- **iOS in-app capture:** Calling `ScreenCapture.startCapture({ width, height, fps })` without `broadcastExtensionBundleId` uses `RPScreenRecorder` with zero extra Xcode targets, honors requested output dimensions/FPS and `RPVideoSampleOrientationKey` rotation, and routes frames through `VideoProcessor` before encoding.
-- **iOS system-wide Broadcast Upload Extension:** Passing `appGroupId` + `broadcastExtensionBundleId` starts a host-side App Group Unix domain socket receiver (`<appGroup>/nitro-webrtc-screen.sock`) with Darwin notification observers (`com.nitroui.webrtc.broadcast.started` / `.finished`), opens `RPSystemBroadcastPickerView`, and feeds incoming NV12/BGRA frames into a live shared-factory `RTCVideoTrack`. A drop-in extension template is included at [`templates/ios-broadcast-extension/SampleHandler.swift`](./templates/ios-broadcast-extension/SampleHandler.swift).
-- **Android 14+ zero-boilerplate `MediaProjection`:** A single `await ScreenCapture.startCapture(...)` call automatically launches the system consent dialog via `ActivityResultRegistry` (no `MainActivity.onActivityResult` hook required), enforces Android 14+ single-use consent tokens, awaits `ScreenCaptureForegroundService` foreground promotion (`FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION`) before starting capture, handles API 34+ `onCapturedContentResize`, and stops cleanly even when backgrounded.
-- **End-to-end `VideoTrack` lifecycle:** Calling `screenTrack.stop()` on a track adopted via `MediaDevices.getVideoTrack(status.activeTrackId)` automatically stops the underlying screen capture session on both iOS and Android.
+- **iOS in-app capture:** Calling `ScreenCapture.startCapture({ width, height, fps })` without `broadcastExtensionBundleId` captures your app using `RPScreenRecorder` with no extra Xcode targets.
+- **iOS system-wide Broadcast Upload Extension:** Passing `appGroupId` + `broadcastExtensionBundleId` opens the system broadcast picker and receives frames from your Broadcast Extension over an App Group socket. A drop-in template is at [`templates/ios-broadcast-extension/SampleHandler.swift`](./templates/ios-broadcast-extension/SampleHandler.swift).
+- **Android 14+ `MediaProjection`:** A single `await ScreenCapture.startCapture(...)` prompts for user consent, starts the required foreground service, handles orientation/resize changes, and publishes a live track (no `MainActivity.onActivityResult` boilerplate needed).
+- **Standard `VideoTrack` lifecycle:** Adopt the active track via `MediaDevices.getVideoTrack(status.activeTrackId)` to render in `<RTCVideoView />` or send via `pc.addTrack(track)` / `sender.replaceTrack(track)`. Calling `track.stop()` automatically ends screen capture.
 
 ---
 

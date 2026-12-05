@@ -23,7 +23,7 @@
   "scripts": {
     "specs": "bun run --filter './packages/*' --if-present specs",
     "typecheck": "bun run --filter './packages/*' --filter './apps/*' --if-present typecheck",
-    "test": "bun test packages/nitro-ui-webrtc/test packages/nitro-ui-webrtc-e2ee/test",
+    "test": "bun test packages/nitro-ui-webrtc/test packages/nitro-ui-webrtc-e2ee/test apps/example/test",
     "prepare:example": "bun run --cwd apps/example prepare",
     "example:start": "bun run --cwd apps/example start",
     "example:signaling": "bun apps/example/signaling-server.ts",
