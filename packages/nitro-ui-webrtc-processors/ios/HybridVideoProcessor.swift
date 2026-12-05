@@ -23,12 +23,9 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
     return CIContext(options: [.cacheIntermediates: false])
   }()
 
-  private static let maxPoolBufferCount = 6
+  private static let maxPoolBufferCount = 16
   private static let poolLock = NSLock()
   private static var pixelBufferPools: [String: CVPixelBufferPool] = [:]
-
-  private static let filterLock = NSLock()
-  private static var cachedFilters: [VideoFilterType: CIFilter] = [:]
 
   public static func setFilter(
     trackId: String,
@@ -78,35 +75,21 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
     poolLock.unlock()
   }
 
-  private static func cachedCIFilter(for filter: VideoFilterType) -> CIFilter? {
-    if let existing = cachedFilters[filter] {
-      return existing
-    }
-    let name: String
-    switch filter {
-    case .none: return nil
-    case .blur: name = "CIGaussianBlur"
-    case .noir: name = "CIPhotoEffectNoir"
-    case .sepia: name = "CISepiaTone"
-    case .pixelate: name = "CIPixellate"
-    case .vivid: name = "CIColorControls"
-    case .invert: name = "CIColorInvert"
-    }
-    guard let created = CIFilter(name: name) else { return nil }
-    cachedFilters[filter] = created
-    return created
-  }
-
   private static func registerProcessorBlock(
     trackId: String,
     block: (@convention(block) (RTCVideoFrame) -> RTCVideoFrame)?
   ) {
     guard let registryClass = NSClassFromString("NitroWebRTCTrackRegistry") as? NSObject.Type else {
+      NSLog("[NitroWebRTCProcessors] NitroWebRTCTrackRegistry class not found")
       return
     }
     let selector = NSSelectorFromString("setFrameProcessorForTrackId:block:")
-    guard registryClass.responds(to: selector) else { return }
-    let blockObj: AnyObject? = block.map { unsafeBitCast($0, to: AnyObject.self) }
+    guard registryClass.responds(to: selector) else {
+      NSLog("[NitroWebRTCProcessors] setFrameProcessorForTrackId:block: selector not found")
+      return
+    }
+    // Bridge via `as AnyObject` (not unsafeBitCast) so Swift copies capturing stack blocks to the heap under -O.
+    let blockObj: AnyObject? = block.map { $0 as AnyObject }
     _ = registryClass.perform(selector, with: trackId, with: blockObj)
   }
 
@@ -130,49 +113,46 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
     let extent = inputImage.extent
     let outputImage: CIImage
 
-    filterLock.lock()
-    if let f = cachedCIFilter(for: filter) {
-      switch filter {
-      case .none:
-        outputImage = inputImage
-
-      case .blur:
-        let radius = max(2.0, intensity * 18.0)
-        f.setValue(inputImage.clampedToExtent(), forKey: kCIInputImageKey)
-        f.setValue(radius, forKey: kCIInputRadiusKey)
-        outputImage = (f.outputImage ?? inputImage).cropped(to: extent)
-
-      case .noir:
-        f.setValue(inputImage, forKey: kCIInputImageKey)
-        outputImage = f.outputImage ?? inputImage
-
-      case .sepia:
-        f.setValue(inputImage, forKey: kCIInputImageKey)
-        f.setValue(intensity, forKey: kCIInputIntensityKey)
-        outputImage = f.outputImage ?? inputImage
-
-      case .pixelate:
-        let scale = max(4.0, intensity * 28.0)
-        f.setValue(inputImage.clampedToExtent(), forKey: kCIInputImageKey)
-        f.setValue(scale, forKey: kCIInputScaleKey)
-        outputImage = (f.outputImage ?? inputImage).cropped(to: extent)
-
-      case .vivid:
-        f.setValue(inputImage, forKey: kCIInputImageKey)
-        f.setValue(1.0 + intensity * 0.9, forKey: kCIInputSaturationKey)
-        f.setValue(1.0 + intensity * 0.25, forKey: kCIInputContrastKey)
-        outputImage = f.outputImage ?? inputImage
-
-      case .invert:
-        f.setValue(inputImage, forKey: kCIInputImageKey)
-        outputImage = f.outputImage ?? inputImage
-      }
-      // Release input CVPixelBuffer reference from the cached filter immediately.
-      f.setValue(nil, forKey: kCIInputImageKey)
-    } else {
+    // Use immutable, thread-safe functional CoreImage graphs (no shared mutable CIFilter state).
+    switch filter {
+    case .none:
       outputImage = inputImage
+
+    case .blur:
+      let radius = max(2.0, intensity * 18.0)
+      outputImage = inputImage
+        .clampedToExtent()
+        .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+        .cropped(to: extent)
+
+    case .noir:
+      outputImage = inputImage.applyingFilter("CIPhotoEffectNoir")
+
+    case .sepia:
+      outputImage = inputImage.applyingFilter(
+        "CISepiaTone",
+        parameters: [kCIInputIntensityKey: intensity]
+      )
+
+    case .pixelate:
+      let scale = max(4.0, intensity * 28.0)
+      outputImage = inputImage
+        .clampedToExtent()
+        .applyingFilter("CIPixellate", parameters: [kCIInputScaleKey: scale])
+        .cropped(to: extent)
+
+    case .vivid:
+      outputImage = inputImage.applyingFilter(
+        "CIColorControls",
+        parameters: [
+          kCIInputSaturationKey: 1.0 + intensity * 0.9,
+          kCIInputContrastKey: 1.0 + intensity * 0.25,
+        ]
+      )
+
+    case .invert:
+      outputImage = inputImage.applyingFilter("CIColorInvert")
     }
-    filterLock.unlock()
 
     guard let destBuffer = dequeueNV12PixelBuffer(width: width, height: height) else {
       return frame
@@ -193,7 +173,7 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
     var pool = pixelBufferPools[key]
     if pool == nil {
       let poolAttrs: [CFString: Any] = [
-        kCVPixelBufferPoolMinimumBufferCountKey: 3,
+        kCVPixelBufferPoolMinimumBufferCountKey: 4,
       ]
       let bufferAttrs: [CFString: Any] = [
         kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
@@ -221,12 +201,17 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
       kCVPixelBufferPoolAllocationThresholdKey: maxPoolBufferCount,
     ]
     var pixelBuffer: CVPixelBuffer?
-    let status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+    var status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
       kCFAllocatorDefault,
       pool,
       auxAttrs as CFDictionary,
       &pixelBuffer
     )
+    if status != kCVReturnSuccess {
+      // Under transient encoder+compositor backpressure, fall back to standard pool dequeue
+      // rather than silently dropping the active GPU filter.
+      status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer)
+    }
     guard status == kCVReturnSuccess else { return nil }
     return pixelBuffer
   }

@@ -169,7 +169,7 @@ public final class HybridAudioProcessor: HybridAudioProcessorSpec {
     }
     let selector = NSSelectorFromString("setAudioProcessorForTrackId:block:")
     guard registryClass.responds(to: selector) else { return }
-    let blockObj: AnyObject? = block.map { unsafeBitCast($0, to: AnyObject.self) }
+    let blockObj: AnyObject? = block.map { $0 as AnyObject }
     _ = registryClass.perform(selector, with: trackId, with: blockObj)
   }
 }

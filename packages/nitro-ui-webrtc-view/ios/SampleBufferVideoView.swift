@@ -29,7 +29,7 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
     return CIContext(options: [.useSoftwareRenderer: false])
   }()
 
-  private static let maxPoolBufferCount = 6
+  private static let maxPoolBufferCount = 12
 
   let displayLayer = AVSampleBufferDisplayLayer()
 

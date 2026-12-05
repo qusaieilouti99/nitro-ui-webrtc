@@ -451,7 +451,7 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
     guard let cls = NSClassFromString("NitroWebRTCTrackRegistry") as? NSObject.Type else { return }
     let sel = NSSelectorFromString("registerStopHandlerForTrackId:block:")
     guard cls.responds(to: sel) else { return }
-    let blockObj: AnyObject? = handler.map { unsafeBitCast($0, to: AnyObject.self) }
+    let blockObj: AnyObject? = handler.map { $0 as AnyObject }
     _ = cls.perform(sel, with: trackId, with: blockObj)
   }
 }

@@ -29,7 +29,9 @@ final class NitroWebRTCTrackRegistry: NSObject {
   private static var cryptorBridges: [Int64: Int64] = [:]
 
   static var hasProcessors: Bool {
-    return _hasProcessors
+    lock.lock()
+    defer { lock.unlock() }
+    return !processorChains.isEmpty
   }
 
   static func register(_ track: RTCVideoTrack) {
@@ -80,10 +82,10 @@ final class NitroWebRTCTrackRegistry: NSObject {
   }
 
   @objc(registerStopHandlerForTrackId:block:)
-  static func registerStopHandler(forTrackId trackId: String, block: AnyObject?) {
+  static func registerStopHandler(forTrackId trackId: String, block: StopHandlerBlock?) {
     lock.lock()
     if let block {
-      stopHandlers[trackId] = unsafeBitCast(block, to: StopHandlerBlock.self)
+      stopHandlers[trackId] = block
     } else {
       stopHandlers.removeValue(forKey: trackId)
     }
@@ -104,10 +106,9 @@ final class NitroWebRTCTrackRegistry: NSObject {
   }
 
   @objc(setFrameProcessorForTrackId:block:)
-  static func setFrameProcessor(forTrackId trackId: String, block: AnyObject?) {
+  static func setFrameProcessor(forTrackId trackId: String, block: FrameProcessorBlock?) {
     if let block {
-      let fn = unsafeBitCast(block, to: FrameProcessorBlock.self)
-      addFrameProcessor(trackId: trackId, processorId: defaultProcessorId, block: fn)
+      addFrameProcessor(trackId: trackId, processorId: defaultProcessorId, block: block)
     } else {
       removeFrameProcessor(trackId: trackId, processorId: defaultProcessorId)
     }
@@ -117,10 +118,9 @@ final class NitroWebRTCTrackRegistry: NSObject {
   static func addFrameProcessorObjC(
     forTrackId trackId: String,
     processorId: String,
-    block: AnyObject
+    block: @escaping FrameProcessorBlock
   ) {
-    let fn = unsafeBitCast(block, to: FrameProcessorBlock.self)
-    addFrameProcessor(trackId: trackId, processorId: processorId, block: fn)
+    addFrameProcessor(trackId: trackId, processorId: processorId, block: block)
   }
 
   @objc(removeFrameProcessorForTrackId:processorId:)
@@ -164,11 +164,11 @@ final class NitroWebRTCTrackRegistry: NSObject {
   }
 
   static func processFrame(_ frame: RTCVideoFrame, trackId: String) -> RTCVideoFrame {
-    // Lock-free fast path when no frame processors are installed.
-    if !_hasProcessors {
+    lock.lock()
+    if processorChains.isEmpty {
+      lock.unlock()
       return frame
     }
-    lock.lock()
     let specific = processorChains[trackId]
     let wildcard = (trackId != "*") ? processorChains["*"] : nil
     lock.unlock()
@@ -192,10 +192,10 @@ final class NitroWebRTCTrackRegistry: NSObject {
   }
 
   @objc(setAudioProcessorForTrackId:block:)
-  static func setAudioProcessor(forTrackId trackId: String, block: AnyObject?) {
+  static func setAudioProcessor(forTrackId trackId: String, block: AudioProcessorBlock?) {
     lock.lock()
     if let block {
-      audioProcessors[trackId] = unsafeBitCast(block, to: AudioProcessorBlock.self)
+      audioProcessors[trackId] = block
     } else {
       audioProcessors.removeValue(forKey: trackId)
     }
