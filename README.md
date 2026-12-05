@@ -67,7 +67,7 @@ No `stream.toURL()` string registries and no Base64 encoding on binary DataChann
 
 | Feature | iOS | Android |
 |---|---|---|
-| **Chromium Engine** | Prebuilt upstream M150 (`webrtc-M150-v2-e2ee` via [`nitro-ui-webrtc-xcframework`](https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework) SwiftPM repo) | Prebuilt upstream M150 (`webrtc-M150-e2ee` via SHA-256-verified Gradle cache, R8 `consumer-rules.pro`, optional `-PnitroWebRtcMavenCoord`) |
+| **Chromium Engine** | Prebuilt upstream M150 (`webrtc-M150-v2-e2ee` via [`nitro-ui-webrtc-xcframework`](https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework) SwiftPM repo) | Prebuilt upstream M150 (`webrtc-M150-v2-e2ee` via SHA-256-verified Gradle cache, R8 `consumer-rules.pro`, optional `-PnitroWebRtcMavenCoord`) |
 | **Calls, Simulcast & Codecs** | Ready (DTLS-SRTP by default; RTX/RED/ULPFEC + FMTP ranking) | Ready (DTLS-SRTP by default; RTX/RED/ULPFEC + FMTP ranking) |
 | **Native `<RTCVideoView />`** | Ready (off-main `AVSampleBufferDisplayLayer`, zero-copy `CALayer` rotation, PiP) | Ready (shared `EglBase`, non-blocking `TextureView` teardown, Activity PiP) |
 | **Binary DataChannels** | Ready (`ArrayBuffer`, no Base64; DTLS-SCTP by default) | Ready (`ArrayBuffer`, no Base64; DTLS-SCTP by default) |

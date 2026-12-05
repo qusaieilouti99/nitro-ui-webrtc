@@ -28,10 +28,10 @@ App developers and custom E2EE plugin authors **never** need to compile Chromium
       checksum: "376aa83fe7c52dbdc2fe388be2158953af42413b1c531b31b725c9d28e48a9dc"
     )
     ```
-- **Android M150 `libwebrtc.aar` (arm64-v8a, armeabi-v7a, x86_64):**
-  - Currently pinned release: <https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/tag/webrtc-M150-e2ee>
-  - URL: `https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/download/webrtc-M150-e2ee/libwebrtc.aar`
-  - SHA-256: `76dd55c99095f6f5e8a89ac0502a2a7903437fa02d4c35e188df7a57d08e1e22`
+- **Android M150 `libwebrtc.aar` with `NitroFrameCryptorBridge` v2 hooks (`webrtc-M150-v2-e2ee`, arm64-v8a / armeabi-v7a / x86_64):**
+  - Release: <https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/tag/webrtc-M150-v2-e2ee>
+  - URL: `https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/download/webrtc-M150-v2-e2ee/libwebrtc.aar`
+  - SHA-256: `d64945f3808d605be29c340cf2ab51826d127d39b7106b20cbf05c2ffdb019e2`
   - Optional Maven repository override: `-PnitroWebRtcMavenCoord=<group:artifact:version>`
 
 ## Publishing Android AARs to Maven Central (`engine/maven/`)
