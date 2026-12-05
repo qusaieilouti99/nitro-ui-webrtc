@@ -12,6 +12,7 @@
   "ignorePaths": [
     "**/node_modules",
     "**/.build",
-    "**/.swiftpm"
+    "**/.swiftpm",
+    "**/test"
   ]
 }

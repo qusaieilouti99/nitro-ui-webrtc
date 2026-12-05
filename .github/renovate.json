@@ -1,0 +1,21 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "schedule": ["before 6am on Monday"],
+  "labels": ["dependencies"],
+  "packageRules": [
+    {
+      "groupName": "NitroUI & Nitro Core",
+      "matchPackagePatterns": ["^nitro-", "^nitrogen$"],
+      "schedule": ["at any time"]
+    },
+    {
+      "groupName": "React & TypeScript",
+      "matchPackageNames": ["react", "@types/react", "typescript"]
+    },
+    {
+      "groupName": "GitHub Actions",
+      "matchManagers": ["github-actions"]
+    }
+  ]
+}

@@ -6,15 +6,15 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
-      version:
-        description: 'Semver version to publish across all 5 packages (e.g. 1.0.0)'
+      tag:
+        description: 'Release tag to publish (e.g. v0.1.0; package versions come from packages/*/package.json via Changesets)'
         required: true
       dist_tag:
         description: 'npm dist-tag (latest, beta, next)'
         required: true
         default: 'latest'
       dry_run:
-        description: 'Run verification and bun publish --dry-run without publishing or creating a GitHub Release'
+        description: 'Verify, pack, and preview release notes without publishing'
         type: boolean
         required: false
         default: true
@@ -24,25 +24,80 @@ permissions:
   id-token: write
 
 jobs:
-  release:
+  verify:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: bun install --frozen-lockfile
+      - name: Verify specs, types, and JS tests
+        run: |
+          bun run specs
+          git diff --exit-code packages/*/nitrogen
+          bun run typecheck
+          bun run test
+      - name: Run C++20 E2EE Tests (HW + portable, ASan + UBSan + TSan)
+        run: |
+          set -euo pipefail
+          for MODE in "" "-DSFRAME_CRYPTO_FORCE_PORTABLE=1"; do
+            clang++ -std=c++20 -O2 -Wall -Wextra $MODE \
+              -fsanitize=address,undefined -fno-omit-frame-pointer \
+              -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
+              packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
+              packages/nitro-ui-webrtc-e2ee/test/cpp/sframe_crypto_test.cpp \
+              -o /tmp/sframe_crypto_test
+            /tmp/sframe_crypto_test
+
+            clang++ -std=c++20 -O2 -Wall -Wextra $MODE \
+              -fsanitize=address,undefined -fno-omit-frame-pointer \
+              -Ipackages/nitro-ui-webrtc-e2ee/test/cpp/stubs \
+              -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
+              -Ipackages/nitro-ui-webrtc-e2ee/nitrogen/generated/shared/c++/include \
+              packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
+              packages/nitro-ui-webrtc-e2ee/cpp/HybridKeyProvider.cpp \
+              packages/nitro-ui-webrtc-e2ee/cpp/HybridFrameCryptor.cpp \
+              packages/nitro-ui-webrtc-e2ee/test/cpp/frame_cryptor_integration_test.cpp \
+              -rdynamic -ldl -pthread \
+              -o /tmp/frame_cryptor_integration_test
+            /tmp/frame_cryptor_integration_test
+          done
+      - name: Verify Android Debug & Release build
+        run: |
+          SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "ndk;29.0.14206865" "cmake;3.22.1" "platforms;android-36" "build-tools;36.0.0"
+          bun run prepare:example
+          (cd apps/example/android && ./gradlew assembleDebug assembleRelease --no-daemon)
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: [verify]
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: 'https://registry.npmjs.org'
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
 
       - name: Resolve release parameters
         id: meta
         run: |
           if [ "${{ github.event_name }}" = "push" ]; then
             TAG="${GITHUB_REF_NAME}"
-            VERSION="${TAG#v}"
             DRY_RUN="false"
-            if echo "$VERSION" | grep -q "-"; then
+            if echo "$TAG" | grep -q "-"; then
               DIST_TAG="next"
               PRERELEASE="true"
             else
@@ -50,90 +105,65 @@ jobs:
               PRERELEASE="false"
             fi
           else
-            VERSION="${{ inputs.version }}"
-            TAG="v${VERSION}"
+            TAG="${{ inputs.tag }}"
             DIST_TAG="${{ inputs.dist_tag }}"
             DRY_RUN="${{ inputs.dry_run }}"
-            if echo "$VERSION" | grep -q "-"; then
+            if echo "$TAG" | grep -q "-"; then
               PRERELEASE="true"
             else
               PRERELEASE="false"
             fi
           fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "dist_tag=$DIST_TAG" >> "$GITHUB_OUTPUT"
           echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
 
-      - run: bun install --frozen-lockfile
-      - run: bun run specs
-      - run: bun run typecheck
-      - run: bun run test
-
-      - name: Run C++20 E2EE Crypto Tests (ASan + UBSan)
+      - name: Pack with Bun and publish to npm in dependency order (with provenance)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
-          clang++ -std=c++20 -O2 -Wall -Wextra \
-            -fsanitize=address,undefined -fno-omit-frame-pointer \
-            -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
-            packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
-            packages/nitro-ui-webrtc-e2ee/cpp/test/sframe_crypto_test.cpp \
-            -o /tmp/sframe_crypto_test
-          /tmp/sframe_crypto_test
-
-      - name: Stamp version across all 5 packages
-        env:
-          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          bun -e '
-            const fs = require("fs");
-            const version = process.env.RELEASE_VERSION;
-            const pkgs = [
-              "packages/nitro-ui-webrtc-view/package.json",
-              "packages/nitro-ui-webrtc/package.json",
-              "packages/nitro-ui-webrtc-e2ee/package.json",
-              "packages/nitro-ui-webrtc-processors/package.json",
-              "packages/nitro-ui-webrtc-screen/package.json",
-            ];
-            for (const file of pkgs) {
-              const json = JSON.parse(fs.readFileSync(file, "utf8"));
-              json.version = version;
-              fs.writeFileSync(file, JSON.stringify(json, null, 2) + "\n");
-            }
-          '
-          bun install
-
-      - name: Publish packages to npm in dependency order
-        env:
-          NPM_CONFIG_TOKEN: ${{ secrets.NPM_TOKEN }}
-          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          set -euo pipefail
-          if [ "${{ steps.meta.outputs.dry_run }}" != "true" ] && [ -z "$NPM_CONFIG_TOKEN" ]; then
-            echo "::error::NPM_TOKEN secret is missing for a non-dry-run release. Aborting so an unpublished GitHub Release is never created."
-            exit 1
-          fi
-          FLAGS="--access public --tag ${{ steps.meta.outputs.dist_tag }}"
-          if [ "${{ steps.meta.outputs.dry_run }}" = "true" ]; then
-            FLAGS="$FLAGS --dry-run"
-          fi
+          PUBLISHED=""
           for dir in \
-            packages/nitro-ui-webrtc-view \
             packages/nitro-ui-webrtc \
-            packages/nitro-ui-webrtc-e2ee \
+            packages/nitro-ui-webrtc-view \
+            packages/nitro-ui-webrtc-web-compat \
             packages/nitro-ui-webrtc-processors \
-            packages/nitro-ui-webrtc-screen; do
-            PKG_NAME=$(basename "$dir")
-            if npm view "${PKG_NAME}@${RELEASE_VERSION}" version >/dev/null 2>&1; then
-              echo "Skipping ${PKG_NAME}@${RELEASE_VERSION} (already published on npm)."
+            packages/nitro-ui-webrtc-screen \
+            packages/nitro-ui-webrtc-e2ee; do
+            [ -f "$dir/package.json" ] || continue
+            PKG_NAME=$(node -p "require('./$dir/package.json').name")
+            PKG_VER=$(node -p "require('./$dir/package.json').version")
+
+            if npm view "${PKG_NAME}@${PKG_VER}" version >/dev/null 2>&1; then
+              echo "Skipping ${PKG_NAME}@${PKG_VER} (already published on npm)."
               continue
             fi
-            echo "Publishing $dir ($FLAGS)..."
-            (cd "$dir" && bun publish $FLAGS)
-          done
 
-      - name: Create GitHub Release with categorized changelog & contributor credits
+            echo "Packing ${PKG_NAME}@${PKG_VER}..."
+            TARBALL_DIR=$(mktemp -d)
+            (cd "$dir" && bun pm pack --destination "$TARBALL_DIR")
+            TARBALL=$(ls "$TARBALL_DIR"/*.tgz | head -n 1)
+
+            if [ "${{ steps.meta.outputs.dry_run }}" = "true" ]; then
+              echo "Dry-run: npm publish --access public --tag ${{ steps.meta.outputs.dist_tag }} --dry-run $TARBALL"
+              npm publish --access public --tag "${{ steps.meta.outputs.dist_tag }}" --dry-run "$TARBALL"
+            else
+              npm publish --provenance --access public --tag "${{ steps.meta.outputs.dist_tag }}" "$TARBALL"
+            fi
+            rm -rf "$TARBALL_DIR"
+            PUBLISHED="${PUBLISHED:+$PUBLISHED,}${PKG_NAME}"
+          done
+          echo "published=$PUBLISHED" >> "$GITHUB_OUTPUT"
+
+      - name: Build inline per-package release notes
+        run: |
+          set -euo pipefail
+          bun scripts/build-release-notes.ts --out /tmp/release-notes.md
+          cat /tmp/release-notes.md
+
+      - name: Create GitHub Release with inline per-package changelogs
         if: steps.meta.outputs.dry_run != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -145,10 +175,10 @@ jobs:
             EXTRA_FLAGS="--prerelease"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists."
+            gh release edit "$TAG" --notes-file /tmp/release-notes.md $EXTRA_FLAGS
           else
             gh release create "$TAG" \
               --title "nitro-ui-webrtc $TAG" \
-              --generate-notes \
+              --notes-file /tmp/release-notes.md \
               $EXTRA_FLAGS
           fi

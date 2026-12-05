@@ -14,7 +14,10 @@ jobs:
         with:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile
-      - run: bun run specs
+      - name: Verify Nitro specs are up to date
+        run: |
+          bun run specs
+          git diff --exit-code packages/*/nitrogen
       - run: bun run typecheck
       - run: bun run test
       - run: bun run prepare:example
@@ -33,36 +36,46 @@ jobs:
           set -euo pipefail
           EXTRA_LD=""
           if [ "$(uname -s)" = "Linux" ]; then
-            EXTRA_LD="-rdynamic -ldl"
+            EXTRA_LD="-rdynamic -ldl -pthread"
           fi
           for MODE in "" "-DSFRAME_CRYPTO_FORCE_PORTABLE=1"; do
             clang++ -std=c++20 -O2 -Wall -Wextra $MODE \
               -fsanitize=address,undefined -fno-omit-frame-pointer \
               -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
               packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
-              packages/nitro-ui-webrtc-e2ee/cpp/test/sframe_crypto_test.cpp \
+              packages/nitro-ui-webrtc-e2ee/test/cpp/sframe_crypto_test.cpp \
               -o /tmp/sframe_crypto_test
             /tmp/sframe_crypto_test
 
             clang++ -std=c++20 -O2 -Wall -Wextra $MODE \
               -fsanitize=address,undefined -fno-omit-frame-pointer \
-              -Ipackages/nitro-ui-webrtc-e2ee/cpp/test/stubs \
+              -Ipackages/nitro-ui-webrtc-e2ee/test/cpp/stubs \
               -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
               -Ipackages/nitro-ui-webrtc-e2ee/nitrogen/generated/shared/c++/include \
               packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
               packages/nitro-ui-webrtc-e2ee/cpp/HybridKeyProvider.cpp \
               packages/nitro-ui-webrtc-e2ee/cpp/HybridFrameCryptor.cpp \
-              packages/nitro-ui-webrtc-e2ee/cpp/test/frame_cryptor_integration_test.cpp \
+              packages/nitro-ui-webrtc-e2ee/test/cpp/frame_cryptor_integration_test.cpp \
               $EXTRA_LD \
               -o /tmp/frame_cryptor_integration_test
             /tmp/frame_cryptor_integration_test
           done
-      - name: Run Apple CoreImage & CMSampleBuffer (-12743) Release (-O) regression test
-        if: runner.os == 'macOS'
+      - name: Compile and run C++20 HybridFrameCryptor tests under ThreadSanitizer (TSan)
+        if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          swiftc -O packages/nitro-ui-webrtc-processors/test/ios_gpu_pipeline_test.swift -o /tmp/ios_gpu_pipeline_test
-          /tmp/ios_gpu_pipeline_test
+          clang++ -std=c++20 -O1 -g -Wall -Wextra \
+            -fsanitize=thread -fno-omit-frame-pointer \
+            -Ipackages/nitro-ui-webrtc-e2ee/test/cpp/stubs \
+            -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
+            -Ipackages/nitro-ui-webrtc-e2ee/nitrogen/generated/shared/c++/include \
+            packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
+            packages/nitro-ui-webrtc-e2ee/cpp/HybridKeyProvider.cpp \
+            packages/nitro-ui-webrtc-e2ee/cpp/HybridFrameCryptor.cpp \
+            packages/nitro-ui-webrtc-e2ee/test/cpp/frame_cryptor_integration_test.cpp \
+            -rdynamic -ldl -pthread \
+            -o /tmp/frame_cryptor_tsan_test
+          /tmp/frame_cryptor_tsan_test
 
   android-native-build:
     runs-on: ubuntu-latest
@@ -91,7 +104,7 @@ jobs:
         run: ./gradlew assembleRelease --no-daemon
 
   ios-native-build:
-    runs-on: macos-15
+    runs-on: macos-26
     needs: [typecheck-and-test, cpp-e2ee-tests]
     steps:
       - uses: actions/checkout@v4
@@ -100,7 +113,7 @@ jobs:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile
       - run: bun run prepare:example
-      - name: Build iOS Simulator target (requires Xcode with Swift 6.4+)
+      - name: Build iOS Simulator Debug and Release (requires Xcode with Swift 6.4+)
         working-directory: apps/example/ios
         run: |
           set -euo pipefail
@@ -109,14 +122,21 @@ jobs:
           xcodebuild -version
           SWIFT_VER=$(swift --version | head -n 1)
           echo "Detected: $SWIFT_VER"
-          if echo "$SWIFT_VER" | grep -qE "Swift version 6\.([4-9]|[1-9][0-9])|Swift version [7-9]\."; then
-            xcodebuild \
-              -project NitroUI.xcodeproj \
-              -scheme NitroUI \
-              -configuration Debug \
-              -destination 'generic/platform=iOS Simulator' \
-              CODE_SIGNING_ALLOWED=NO \
-              build
-          else
-            echo "::notice::Skipping iOS SwiftPM build on runner ($SWIFT_VER); NitroUI 0.3.0 requires Swift 6.4+."
+          if ! echo "$SWIFT_VER" | grep -qE "Swift version 6\.([4-9]|[1-9][0-9])|Swift version [7-9]\."; then
+            echo "::error::Runner lacks Swift 6.4+ required by NitroUI 0.3.0 ($SWIFT_VER). Failing loudly instead of silently skipping."
+            exit 1
           fi
+          xcodebuild \
+            -project NitroUI.xcodeproj \
+            -scheme NitroUI \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+          xcodebuild \
+            -project NitroUI.xcodeproj \
+            -scheme NitroUI \
+            -configuration Release \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build

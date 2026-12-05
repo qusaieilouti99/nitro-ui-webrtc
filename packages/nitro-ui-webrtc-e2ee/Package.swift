@@ -27,7 +27,7 @@ let package = Package(
         .product(name: "NitroModules", package: "nitro-core"),
       ],
       path: ".",
-      exclude: excludes(keeping: sources) + ["\(publicHeaders)/module.modulemap", "cpp/test"],
+      exclude: excludes(keeping: sources) + ["\(publicHeaders)/module.modulemap"],
       sources: sources,
       publicHeadersPath: publicHeaders,
       cxxSettings: [

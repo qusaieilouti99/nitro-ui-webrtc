@@ -26,7 +26,7 @@ let package = Package(
   dependencies: [
     .package(path: "../nitro-core"),
     // Pure upstream Chromium WebRTC M150 XCFramework with ABI-stable NitroFrameCryptorBridge E2EE hooks.
-    .package(url: "https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework.git", "150.7871.1"..<"150.7872.0"),
+    .package(url: "https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework.git", "150.7871.2"..<"150.7872.0"),
   ],
   targets: [
     .target(

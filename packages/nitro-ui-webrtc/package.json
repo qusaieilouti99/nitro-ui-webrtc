@@ -1,10 +1,12 @@
 {
   "name": "nitro-ui-webrtc",
-  "version": "1.0.0",
-  "description": "High-performance, upstream Chromium WebRTC core for NitroUI powered by Nitro v1",
+  "version": "0.1.0",
+  "description": "High-performance Chromium WebRTC core for NitroUI powered by Nitro v1",
   "author": "Qusai Eilouti",
   "license": "MIT",
   "type": "module",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
   "publishConfig": {
     "access": "public"
   },
@@ -29,7 +31,9 @@
     "nitrogen/generated",
     "Package.swift",
     "nitro.json",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "repository": {
     "type": "git",
@@ -41,10 +45,8 @@
       "activityInitializer": "com.margelo.nitro.webrtc.WebRTCInitializer"
     }
   },
-  "dependencies": {
-    "nitro-core": "catalog:"
-  },
   "peerDependencies": {
+    "nitro-core": ">=1.0.0-alpha.0",
     "react": ">=19.0.0"
   },
   "peerDependenciesMeta": {
@@ -54,6 +56,7 @@
   },
   "devDependencies": {
     "@types/react": "catalog:",
+    "nitro-core": "catalog:",
     "nitrogen": "catalog:",
     "react": "catalog:",
     "typescript": "catalog:"
@@ -63,10 +66,22 @@
     "typecheck": "tsc --noEmit"
   },
   "exports": {
-    ".": "./src/index.ts",
-    "./hooks": "./src/hooks/index.ts",
-    "./web-compat": "./src/web-compat/index.ts",
-    "./web-compat/globals": "./src/web-compat/globals.ts",
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./hooks": {
+      "types": "./src/hooks/index.ts",
+      "default": "./src/hooks/index.ts"
+    },
+    "./web-compat": {
+      "types": "./src/web-compat/index.ts",
+      "default": "./src/web-compat/index.ts"
+    },
+    "./web-compat/globals": {
+      "types": "./src/web-compat/globals.ts",
+      "default": "./src/web-compat/globals.ts"
+    },
     "./package.json": "./package.json"
   },
   "imports": {

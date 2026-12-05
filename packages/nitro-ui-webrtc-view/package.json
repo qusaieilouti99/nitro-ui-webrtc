@@ -1,10 +1,12 @@
 {
   "name": "nitro-ui-webrtc-view",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "Hardware-accelerated native NitroUI video renderer (<RTCVideoView />) for nitro-ui-webrtc",
   "author": "Qusai Eilouti",
   "license": "MIT",
   "type": "module",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
   "publishConfig": {
     "access": "public"
   },
@@ -27,24 +29,28 @@
     "nitrogen/generated",
     "Package.swift",
     "nitro.json",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/qusaieilouti99/nitro-ui-webrtc.git",
     "directory": "packages/nitro-ui-webrtc-view"
   },
-  "dependencies": {
-    "nitro-core": "catalog:",
-    "nitro-ui-renderer": "catalog:",
-    "react": "catalog:"
-  },
   "peerDependencies": {
-    "nitro-ui-webrtc": "^1.0.0"
+    "nitro-core": ">=1.0.0-alpha.0",
+    "nitro-ui-renderer": ">=0.3.0",
+    "nitro-ui-webrtc": "^0.1.0",
+    "react": ">=19.0.0"
   },
   "devDependencies": {
     "@types/react": "catalog:",
+    "nitro-core": "catalog:",
+    "nitro-ui-renderer": "catalog:",
+    "nitro-ui-webrtc": "workspace:*",
     "nitrogen": "catalog:",
+    "react": "catalog:",
     "typescript": "catalog:"
   },
   "scripts": {
@@ -52,7 +58,10 @@
     "typecheck": "tsc --noEmit"
   },
   "exports": {
-    ".": "./src/index.ts",
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
     "./package.json": "./package.json"
   },
   "imports": {

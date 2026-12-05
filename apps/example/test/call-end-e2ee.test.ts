@@ -224,27 +224,18 @@ class MockFrameCryptor {
   }
 }
 
+const { prioritizeCodecs } = await import('../../../packages/nitro-ui-webrtc/src/simulcast')
+
 mock.module('nitro-ui-webrtc', () => ({
   PeerConnection: MockPeerConnection,
   RtpTransceiver: {
-    getCapabilities: (_kind: string) => ({
-      codecs: [
-        { mimeType: 'video/VP8', clockRate: 90000 },
-        { mimeType: 'video/H264', clockRate: 90000 },
-        { mimeType: 'video/rtx', clockRate: 90000 },
-      ],
-    }),
+    getCapabilities: (_kind: string) => [
+      { mimeType: 'video/VP8', clockRate: 90000 },
+      { mimeType: 'video/H264', clockRate: 90000 },
+      { mimeType: 'video/rtx', clockRate: 90000 },
+    ],
   },
-  prioritizeCodecs: (
-    caps: { codecs: Array<{ mimeType: string }> },
-    preferred: string[]
-  ) => {
-    const lower = preferred.map((m) => m.toLowerCase())
-    return [
-      ...caps.codecs.filter((c) => lower.includes(c.mimeType.toLowerCase())),
-      ...caps.codecs.filter((c) => !lower.includes(c.mimeType.toLowerCase())),
-    ]
-  },
+  prioritizeCodecs,
 }))
 
 const { EncryptedDataChannel } = await import('../../../packages/nitro-ui-webrtc-e2ee/src/EncryptedDataChannel')

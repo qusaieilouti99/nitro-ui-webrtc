@@ -7,6 +7,8 @@
     "start": "nitro-ui start",
     "ios": "nitro-ui ios",
     "android": "nitro-ui android",
+    "test:ios": "nitro-ui test --platform ios",
+    "test:android": "nitro-ui test --platform android",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -25,6 +27,7 @@
   },
   "devDependencies": {
     "@types/react": "catalog:",
+    "nitro-ui-harness": "catalog:",
     "typescript": "catalog:"
   }
 }

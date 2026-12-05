@@ -403,7 +403,7 @@ describe('nitro-ui-webrtc web-compat primitives', () => {
     const removed: string[] = []
     stream.onaddtrack = (ev) => added.push(ev.track.id)
     stream.addEventListener('removetrack', (ev) =>
-      removed.push((ev as { track: InstanceType<typeof MediaStreamTrack> }).track.id)
+      removed.push((ev as unknown as { track: InstanceType<typeof MediaStreamTrack> }).track.id)
     )
 
     stream.addTrack(audio)
@@ -425,7 +425,7 @@ describe('nitro-ui-webrtc web-compat primitives', () => {
   })
 
   test('MediaStreamTrack delegates getSettings()/applyConstraints(), exposes defaults, and supports clone()', async () => {
-    let applied: VideoConstraints | undefined = undefined
+    let applied: VideoConstraints | undefined
     const nativeVideo = createMockNativeTrack('vid-1', 'video', {
       settings: {
         width: 1920,
@@ -460,7 +460,7 @@ describe('nitro-ui-webrtc web-compat primitives', () => {
       frameRate: { max: 30 },
       facingMode: { exact: 'environment' },
     })
-    expect(applied).toEqual({
+    expect(applied as VideoConstraints | undefined).toEqual({
       width: 1280,
       height: 720,
       fps: 30,

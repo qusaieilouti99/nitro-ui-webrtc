@@ -13,6 +13,7 @@
       "nitro-ui-cli": "0.3.0",
       "nitro-ui-core": "0.3.0",
       "nitro-ui-glass": "0.3.0",
+      "nitro-ui-harness": "0.3.0",
       "nitro-ui-navigation": "0.3.0",
       "nitro-ui-renderer": "0.3.0",
       "react": "19.3.0",
@@ -22,15 +23,22 @@
   },
   "scripts": {
     "specs": "bun run --filter './packages/*' --if-present specs",
-    "typecheck": "bun run --filter './packages/*' --filter './apps/*' --if-present typecheck",
+    "typecheck": "bun run --filter './packages/*' --filter './apps/*' --if-present typecheck && bun run typecheck:tests",
+    "typecheck:tests": "tsc -p tsconfig.test.json --noEmit",
     "test": "bun test packages/nitro-ui-webrtc/test packages/nitro-ui-webrtc-e2ee/test apps/example/test",
     "prepare:example": "bun run --cwd apps/example prepare",
     "example:start": "bun run --cwd apps/example start",
     "example:signaling": "bun apps/example/signaling-server.ts",
     "example:ios": "bun run --cwd apps/example ios",
-    "example:android": "bun run --cwd apps/example android"
+    "example:android": "bun run --cwd apps/example android",
+    "harness:ios": "bun run --cwd apps/example test:ios",
+    "harness:android": "bun run --cwd apps/example test:android",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
+    "release:notes": "bun scripts/build-release-notes.ts"
   },
   "devDependencies": {
+    "@changesets/cli": "^2.29.4",
     "@types/bun": "^1.4.2",
     "nitro-core": "catalog:",
     "nitrogen": "catalog:",
