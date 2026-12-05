@@ -606,6 +606,27 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
     return dst
   }
 
+  private func createFormatDescription(for pixelBuffer: CVPixelBuffer) -> CMVideoFormatDescription? {
+    var formatDescription: CMVideoFormatDescription?
+    let formatStatus = CMVideoFormatDescriptionCreateForImageBuffer(
+      allocator: kCFAllocatorDefault,
+      imageBuffer: pixelBuffer,
+      formatDescriptionOut: &formatDescription
+    )
+    guard formatStatus == noErr, let formatDescription else { return nil }
+
+    let width = CVPixelBufferGetWidth(pixelBuffer)
+    let height = CVPixelBufferGetHeight(pixelBuffer)
+    let pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
+    lock.lock()
+    cachedFormatDescription = formatDescription
+    cachedFormatWidth = width
+    cachedFormatHeight = height
+    cachedFormatPixelType = pixelFormat
+    lock.unlock()
+    return formatDescription
+  }
+
   private func getOrCreateFormatDescription(for pixelBuffer: CVPixelBuffer) -> CMVideoFormatDescription? {
     let width = CVPixelBufferGetWidth(pixelBuffer)
     let height = CVPixelBufferGetHeight(pixelBuffer)
@@ -621,21 +642,7 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
     }
     lock.unlock()
 
-    var formatDescription: CMVideoFormatDescription?
-    let formatStatus = CMVideoFormatDescriptionCreateForImageBuffer(
-      allocator: kCFAllocatorDefault,
-      imageBuffer: pixelBuffer,
-      formatDescriptionOut: &formatDescription
-    )
-    guard formatStatus == noErr, let formatDescription else { return nil }
-
-    lock.lock()
-    cachedFormatDescription = formatDescription
-    cachedFormatWidth = width
-    cachedFormatHeight = height
-    cachedFormatPixelType = pixelFormat
-    lock.unlock()
-    return formatDescription
+    return createFormatDescription(for: pixelBuffer)
   }
 
   private func createSampleBuffer(from pixelBuffer: CVPixelBuffer) -> CMSampleBuffer? {
@@ -647,13 +654,26 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
       decodeTimeStamp: .invalid
     )
     var sampleBuffer: CMSampleBuffer?
-    let sampleStatus = CMSampleBufferCreateReadyWithImageBuffer(
+    var sampleStatus = CMSampleBufferCreateReadyWithImageBuffer(
       allocator: kCFAllocatorDefault,
       imageBuffer: pixelBuffer,
       formatDescription: formatDescription,
       sampleTiming: &timingInfo,
       sampleBufferOut: &sampleBuffer
     )
+    // Different pixel buffer sources (e.g. AVCaptureSession vs CoreImage GPU filter) can share
+    // width/height/pixelFormat while differing in color-space attachments, causing -12743
+    // (kCMSampleBufferError_InvalidMediaFormat). Rebuild and refresh the cached description.
+    if sampleStatus != noErr, let freshFormat = createFormatDescription(for: pixelBuffer) {
+      sampleBuffer = nil
+      sampleStatus = CMSampleBufferCreateReadyWithImageBuffer(
+        allocator: kCFAllocatorDefault,
+        imageBuffer: pixelBuffer,
+        formatDescription: freshFormat,
+        sampleTiming: &timingInfo,
+        sampleBufferOut: &sampleBuffer
+      )
+    }
     guard sampleStatus == noErr, let sampleBuffer else { return nil }
 
     if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true) {

@@ -158,6 +158,7 @@ public final class HybridVideoProcessor: HybridVideoProcessorSpec {
       return frame
     }
 
+    CVBufferPropagateAttachments(sourcePixelBuffer, destBuffer)
     ciContext.render(outputImage, to: destBuffer)
     let rtcDest = RTCCVPixelBuffer(pixelBuffer: destBuffer)
     return RTCVideoFrame(
