@@ -17,10 +17,12 @@ internal import WebRTC
 ///   (no GPU BGRA copy/rotation pass) when Picture-in-Picture is disabled.
 /// - Metal-accelerated orientation normalization (capped IOSurface BGRA pool) only when iOS
 ///   Picture-in-Picture is enabled, plus lazy snapshot rotation in `capturePNGData()`.
-/// - Accelerate (`vImageConvert_Planar8toCbCr8`) + pooled NV12 conversion for software-decoded
+/// - Accelerate (`vImageConvert_PlanarToChunky8`) + pooled NV12 conversion for software-decoded
 ///   I420 frames (VP8/VP9/AV1).
-/// - Dedicated per-view serial enqueue queue with `isReadyForMoreMediaData` backpressure dropping
-///   and `requiresFlushToResumeDecoding` recovery so the main thread is never flooded per frame.
+/// - All heavy buffer conversion/rotation/CMSampleBuffer creation runs off the main thread,
+///   while `AVSampleBufferDisplayLayer` enqueue/geometry updates run serialized on the main
+///   thread (with `window != nil && !bounds.isEmpty`, `isReadyForMoreMediaData`, and
+///   `requiresFlushToResumeDecoding` recovery) to prevent cross-thread CoreAnimation races.
 final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureSampleBufferPlaybackDelegate {
   private static let sharedCIContext: CIContext = {
     if let device = MTLCreateSystemDefaultDevice() {
@@ -34,10 +36,7 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
   let displayLayer = AVSampleBufferDisplayLayer()
 
   private let lock = NSLock()
-  private let enqueueQueue = DispatchQueue(
-    label: "com.nitroui.webrtcview.enqueue",
-    qos: .userInteractive
-  )
+  private var isViewVisibleForDisplay = false
 
   private var hasRenderedFirstFrame = false
   private var lastWidth: Int32 = 0
@@ -128,9 +127,46 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
     pipPossibleObservation = nil
   }
 
+  override var bounds: CGRect {
+    didSet {
+      if bounds.size != oldValue.size {
+        updateDisplayReadinessAndGeometry()
+      }
+    }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    updateDisplayReadinessAndGeometry()
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
+    updateDisplayReadinessAndGeometry()
+  }
+
+  private func updateDisplayReadinessAndGeometry() {
     updateLayerGeometryAndTransform()
+    let nowReady = (window != nil) && !bounds.isEmpty
+    var bufferToReplay: CVPixelBuffer?
+    lock.lock()
+    let becameReady = nowReady && !isViewVisibleForDisplay
+    isViewVisibleForDisplay = nowReady
+    if becameReady {
+      bufferToReplay = latestPixelBuffer
+    }
+    lock.unlock()
+
+    if becameReady {
+      if displayLayer.status == .failed || displayLayer.requiresFlushToResumeDecoding {
+        displayLayer.flush()
+      }
+      if let bufferToReplay, let sampleBuffer = createSampleBuffer(from: bufferToReplay) {
+        if displayLayer.isReadyForMoreMediaData {
+          displayLayer.enqueue(sampleBuffer)
+        }
+      }
+    }
   }
 
   @objc private func handleDidEnterBackground() {
@@ -173,11 +209,10 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
     nv12PoolHeight = 0
     lock.unlock()
 
-    enqueueQueue.async { [weak self] in
-      self?.displayLayer.flushAndRemoveImage()
-    }
     DispatchQueue.main.async { [weak self] in
-      self?.updateLayerGeometryAndTransform()
+      guard let self else { return }
+      self.displayLayer.flushAndRemoveImage()
+      self.updateLayerGeometryAndTransform()
     }
   }
 
@@ -387,27 +422,24 @@ final class SampleBufferVideoView: UIView, RTCVideoRenderer, AVPictureInPictureS
 
     guard let sampleBuffer = createSampleBuffer(from: pixelBuffer) else { return }
 
-    enqueueQueue.async { [weak self] in
+    DispatchQueue.main.async { [weak self] in
       guard let self else { return }
-      if self.displayLayer.status == .failed || self.displayLayer.requiresFlushToResumeDecoding {
-        self.displayLayer.flush()
+      if rotationChanged {
+        self.updateLayerGeometryAndTransform()
       }
-      guard self.displayLayer.isReadyForMoreMediaData else { return }
-      self.displayLayer.enqueue(sampleBuffer)
-    }
-
-    if shouldEmitFirst || shouldEmitSize || rotationChanged {
-      DispatchQueue.main.async { [weak self] in
-        guard let self else { return }
-        if rotationChanged {
-          self.updateLayerGeometryAndTransform()
+      if self.window != nil && !self.bounds.isEmpty {
+        if self.displayLayer.status == .failed || self.displayLayer.requiresFlushToResumeDecoding {
+          self.displayLayer.flush()
         }
-        if shouldEmitSize {
-          self.onVideoSizeCallback?(displayWidth, displayHeight, rotationDeg)
+        if self.displayLayer.isReadyForMoreMediaData {
+          self.displayLayer.enqueue(sampleBuffer)
         }
-        if shouldEmitFirst {
-          self.onFirstFrameCallback?()
-        }
+      }
+      if shouldEmitSize {
+        self.onVideoSizeCallback?(displayWidth, displayHeight, rotationDeg)
+      }
+      if shouldEmitFirst {
+        self.onFirstFrameCallback?()
       }
     }
   }

@@ -4,7 +4,7 @@
 
 `<RTCVideoView />` subclasses `nitro-ui-renderer`'s native `View`, so live WebRTC video works with rounded corners, overlays, gestures, scroll containers, and animations.
 
-- **iOS:** `AVSampleBufferDisplayLayer` hardware scanout on a dedicated serial enqueue queue (with `isReadyForMoreMediaData` backpressure dropping and automatic flush recovery), zero-copy `CATransform3D` rotation when PiP is off (with Metal BGRA rotation enabled only during PiP and lazy snapshot rotation), Accelerate (`vImage`) + pooled NV12 I420 conversion, native `AVPictureInPictureController` (`startPiP` / `stopPiP`), and PNG frame snapshots (`captureFrameToFile`).
+- **iOS:** `AVSampleBufferDisplayLayer` hardware scanout with off-main buffer conversion/sample creation and main-thread serialized layer enqueue (with `window != nil` / non-zero bounds guards, `isReadyForMoreMediaData` backpressure dropping, and automatic flush recovery), zero-copy `CATransform3D` rotation when PiP is off (with Metal BGRA rotation enabled only during PiP and lazy snapshot rotation), Accelerate (`vImage`) + pooled NV12 I420 conversion, native `AVPictureInPictureController` (`startPiP` / `stopPiP`), and PNG frame snapshots (`captureFrameToFile`).
 - **Android:** Single process-wide shared `EglBase` (avoids per-view EGL OOM crashes in call grids), selectable `TextureView` (with exact `Matrix` letterboxing in `'contain'` mode and non-blocking `SurfaceTexture` teardown) or `SurfaceView`, deterministic `dispose()` cleanup, Activity Picture-in-Picture (`startPiP` on API 26+ matching live video aspect ratio), and off-render-thread PNG frame snapshots (`captureFrameToFile`).
 
 ---

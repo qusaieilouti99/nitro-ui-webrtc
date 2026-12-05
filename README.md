@@ -69,7 +69,7 @@ No `stream.toURL()` string registries and no Base64 encoding on binary DataChann
 |---|---|---|
 | **Chromium Engine** | Prebuilt upstream M150 (`webrtc-M150-v2-e2ee` via [`nitro-ui-webrtc-xcframework`](https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework) SwiftPM repo) | Prebuilt upstream M150 (`webrtc-M150-v2-e2ee` via SHA-256-verified Gradle cache, R8 `consumer-rules.pro`, optional `-PnitroWebRtcMavenCoord`) |
 | **Calls, Simulcast & Codecs** | Ready (DTLS-SRTP by default; RTX/RED/ULPFEC + FMTP ranking) | Ready (DTLS-SRTP by default; RTX/RED/ULPFEC + FMTP ranking) |
-| **Native `<RTCVideoView />`** | Ready (off-main `AVSampleBufferDisplayLayer`, zero-copy `CALayer` rotation, PiP) | Ready (shared `EglBase`, non-blocking `TextureView` teardown, Activity PiP) |
+| **Native `<RTCVideoView />`** | Ready (`AVSampleBufferDisplayLayer` hardware scanout, zero-copy `CALayer` rotation, PiP) | Ready (shared `EglBase`, non-blocking `TextureView` teardown, Activity PiP) |
 | **Binary DataChannels** | Ready (`ArrayBuffer`, no Base64; DTLS-SCTP by default) | Ready (`ArrayBuffer`, no Base64; DTLS-SCTP by default) |
 | **Optional DataChannel E2EE** (`nitro-ui-webrtc-e2ee`) | Opt-in (RFC 9605 `SFrame 1.0`, ARMv8 Crypto / constant-time C++20, replay protection, sync & async APIs) | Opt-in (RFC 9605 `SFrame 1.0`, ARMv8 Crypto / constant-time C++20, replay protection, sync & async APIs) |
 | **Optional Native RTP Media E2EE** (`nitro-ui-webrtc-e2ee`) | Opt-in (prebuilt engine includes `NitroFrameCryptorBridge` v2 hooks; attach `FrameCryptor` to senders/receivers) | Opt-in (prebuilt engine includes `NitroFrameCryptorBridge` hooks; attach `FrameCryptor` to senders/receivers) |
