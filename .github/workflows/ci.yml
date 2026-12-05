@@ -80,19 +80,22 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
-          swiftc -c -parse-as-library -O -swift-version 5 \
+          sw_vers
+          swiftc --version
+          swiftc -c -parse-as-library -O -g -swift-version 5 \
             -module-name NitroWebRTCE2EECrypto \
             packages/nitro-ui-webrtc-e2ee/apple/SFrameAppleCrypto.swift \
             -o /tmp/SFrameAppleCrypto.o
           SDK_PATH="$(xcrun --show-sdk-path)"
-          clang++ -std=c++20 -O2 -Wall -Wextra -Werror \
+          clang++ -std=c++20 -O2 -g -Wall -Wextra -Werror \
             -fsanitize=address,undefined -fno-omit-frame-pointer \
             -Ipackages/nitro-ui-webrtc-e2ee/cpp/include \
             -Ipackages/nitro-ui-webrtc/spi/c/include \
             packages/nitro-ui-webrtc-e2ee/cpp/SFrameCrypto.cpp \
             packages/nitro-ui-webrtc-e2ee/test/cpp/sframe_crypto_test.cpp \
             /tmp/SFrameAppleCrypto.o \
-            -L"${SDK_PATH}/usr/lib/swift" -lswiftCore -framework CryptoKit -framework Foundation \
+            -L"${SDK_PATH}/usr/lib/swift" -Wl,-rpath,/usr/lib/swift \
+            -lswiftCore -framework CryptoKit -framework Foundation \
             -o /tmp/sframe_apple_crypto_test
           /tmp/sframe_apple_crypto_test
       - name: Compile and run C++20 HybridFrameCryptor tests under ThreadSanitizer (TSan)
