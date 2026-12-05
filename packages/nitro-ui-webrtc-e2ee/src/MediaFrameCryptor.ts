@@ -87,7 +87,7 @@ export function attachFrameCryptor(
   if (!sender.supportsNativeFrameEncryption) {
     throw new Error(
       'Native RTP media frame encryption is not available in this Chromium WebRTC build. ' +
-        'Link the custom Chromium binary built with engine/patches/ (NitroFrameCryptorBridge hooks), ' +
+        'Link the nitro-ui-webrtc-xcframework Chromium engine binary (NitroFrameCryptorBridge hooks), ' +
         'or use EncryptedDataChannel for E2EE messaging on stock Chromium builds.'
     )
   }
@@ -143,7 +143,7 @@ export function attachFrameDecryptor(
   if (!receiver.supportsNativeFrameDecryption) {
     throw new Error(
       'Native RTP media frame decryption is not available in this Chromium WebRTC build. ' +
-        'Link the custom Chromium binary built with engine/patches/ (NitroFrameCryptorBridge hooks), ' +
+        'Link the nitro-ui-webrtc-xcframework Chromium engine binary (NitroFrameCryptorBridge hooks), ' +
         'or use EncryptedDataChannel for E2EE messaging on stock Chromium builds.'
     )
   }

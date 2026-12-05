@@ -4,9 +4,11 @@ import { mock } from 'bun:test'
 // Lightweight in-memory WebRTC + E2EE mocks to verify CallEnd's coordination protocol:
 // - 'seal' -> 'opening' handshake (opener enabled before sealer)
 // - immediate unseal on setSealMedia(false) (no 400ms mid-GOP drop timer)
-// - 'seal-messages' / 'unseal-messages' sync so plaintext toggles work with downgrade protection
+// - one bidirectional EncryptedDataChannel per end ({ encryptor, decryptor }), switched on both ends
+//   together by 'seal-messages' / 'unseal-messages' so plaintext toggles keep downgrade protection
+// - the message sealing state is said again when `control` opens, so an early toggle is not lost
 // - H.264 codec preference ordering on video transceivers
-// - key rotation + KEY_STEP marker
+// - key rotation: a sealed KEY_STEP marker, or a 'key-step' word on `control` while in plain text
 
 class MockDataChannel {
   readonly label: string
@@ -27,6 +29,11 @@ class MockDataChannel {
 
   notifyOpen() {
     for (const cb of this.stateListeners) cb('open')
+  }
+
+  /** How many binary (sealed) listeners this channel has: one per EncryptedDataChannel wrapper. */
+  get wrapperCount() {
+    return this.binListeners.size
   }
 
   sendText(text: string): boolean {
@@ -265,6 +272,84 @@ function wireChannels(a: MockDataChannel, b: MockDataChannel) {
   b.notifyOpen()
 }
 
+type Arrival = { accepted: boolean; text: string; sealed: boolean }
+
+/** What the tests read from inside a CallEnd. */
+type Internals = {
+  messageOpening: MockFrameCryptor
+  messageOutKeys: MockKeyProvider
+  messageInKeys: MockKeyProvider
+}
+
+function inside(end: unknown): Internals {
+  return end as Internals
+}
+
+/** A caller that sends camera and microphone, and a callee that only receives, as in the loopback call. */
+function makePair() {
+  createdConnections.length = 0
+  const callerInbox: Arrival[] = []
+  const calleeInbox: Arrival[] = []
+  const changes = { caller: 0, callee: 0 }
+
+  const caller = new CallEnd({
+    role: 'caller',
+    secret: 'room-1',
+    configuration: {},
+    video: { id: 'cam-1', kind: 'video' } as never,
+    audio: { id: 'mic-1', kind: 'audio' } as never,
+    events: {
+      onIceCandidate: () => {},
+      onTrack: () => {},
+      onMessage: (m) => callerInbox.push(m),
+      onChange: () => {
+        changes.caller += 1
+      },
+    },
+  })
+  const callee = new CallEnd({
+    role: 'callee',
+    secret: 'room-1',
+    configuration: {},
+    events: {
+      onIceCandidate: () => {},
+      onTrack: () => {},
+      onMessage: (m) => calleeInbox.push(m),
+      onChange: () => {
+        changes.callee += 1
+      },
+    },
+  })
+
+  const callerPc = createdConnections[0]
+  const calleePc = createdConnections[1]
+  const calleeMessages = new MockDataChannel('messages')
+  const calleeControl = new MockDataChannel('control')
+
+  return {
+    caller,
+    callee,
+    callerPc,
+    calleePc,
+    callerInbox,
+    calleeInbox,
+    changes,
+    callerMessages: callerPc.channels.get('messages')!,
+    calleeMessages,
+    /** The far end's tracks and channels arrive, then `messages` opens. `control` is opened separately. */
+    openMessages() {
+      calleePc.deliverRemoteTrack('video', 'remote-v1')
+      calleePc.deliverRemoteTrack('audio', 'remote-a1')
+      calleePc.deliverRemoteDataChannel(calleeMessages)
+      calleePc.deliverRemoteDataChannel(calleeControl)
+      wireChannels(callerPc.channels.get('messages')!, calleeMessages)
+    },
+    openControl() {
+      wireChannels(callerPc.channels.get('control')!, calleeControl)
+    },
+  }
+}
+
 describe('CallEnd E2EE coordination & toggle regression suite', () => {
   test('prefers H.264 on video transceiver, seals media via handshake, and unseals immediately without drop timer', () => {
     createdConnections.length = 0
@@ -333,8 +418,9 @@ describe('CallEnd E2EE coordination & toggle regression suite', () => {
     expect(s1?.sealed).toBe(true)
     expect(received.at(-1)).toEqual({ accepted: true, text: 'hello sealed', sealed: true })
 
-    // Toggling message E2EE OFF syncs peer inbox over control so plaintext is accepted
+    // Toggling message E2EE OFF switches the far end over control so plaintext is accepted
     caller.setSealMessages(false)
+    expect(callee.sealMessages).toBe(false)
     const s2 = caller.send('hello plain')
     expect(s2?.sealed).toBe(false)
     expect(received.at(-1)).toEqual({ accepted: true, text: 'hello plain', sealed: false })
@@ -350,5 +436,106 @@ describe('CallEnd E2EE coordination & toggle regression suite', () => {
 
     caller.close()
     callee.close()
+  })
+
+  test('wraps the messages channel once per end and carries sealed messages in both directions', () => {
+    const pair = makePair()
+    pair.openMessages()
+    pair.openControl()
+
+    // One EncryptedDataChannel per end: a single sealed listener on each side of the channel.
+    expect(pair.callerMessages.wrapperCount).toBe(1)
+    expect(pair.calleeMessages.wrapperCount).toBe(1)
+
+    expect(pair.caller.send('to callee')?.sealed).toBe(true)
+    expect(pair.callee.send('to caller')?.sealed).toBe(true)
+    expect(pair.calleeInbox).toEqual([{ accepted: true, text: 'to callee', sealed: true }])
+    expect(pair.callerInbox).toEqual([{ accepted: true, text: 'to caller', sealed: true }])
+
+    // Either end can switch sealing off. Both follow, and both are told so their screens can show it.
+    const before = { ...pair.changes }
+    pair.callee.setSealMessages(false)
+    expect(pair.caller.sealMessages).toBe(false)
+    expect(pair.callee.sealMessages).toBe(false)
+    expect(pair.changes.caller).toBe(before.caller + 1)
+    expect(pair.changes.callee).toBe(before.callee + 1)
+
+    expect(pair.caller.send('plain to callee')?.sealed).toBe(false)
+    expect(pair.callee.send('plain to caller')?.sealed).toBe(false)
+    expect(pair.calleeInbox.at(-1)).toEqual({ accepted: true, text: 'plain to callee', sealed: false })
+    expect(pair.callerInbox.at(-1)).toEqual({ accepted: true, text: 'plain to caller', sealed: false })
+
+    // Back on: plaintext is refused again, so a downgrade cannot slip through.
+    pair.caller.setSealMessages(true)
+    expect(pair.callee.sealMessages).toBe(true)
+    pair.callerMessages.sendText('forged plaintext')
+    expect(pair.calleeInbox.at(-1)).toEqual({ accepted: false, text: '', sealed: false })
+
+    pair.caller.close()
+    pair.callee.close()
+  })
+
+  test('rotates the key while messages are in plain text without a refused message, and stays in step', () => {
+    const pair = makePair()
+    pair.openMessages()
+    pair.openControl()
+
+    expect(pair.caller.send('sealed first')?.sealed).toBe(true)
+    pair.caller.setSealMessages(false)
+    const arrivals = pair.calleeInbox.length
+
+    // Nothing sealed may cross in plain text: no marker is sent, so nothing can be refused.
+    expect(pair.caller.rotateKey()).toBe(true)
+    expect(pair.caller.rotateKey()).toBe(true)
+    expect(pair.calleeInbox.length).toBe(arrivals)
+    expect(pair.calleeInbox.every((m) => m.accepted)).toBe(true)
+
+    // The far end's copy of the caller's key walked forward with it, over `control`.
+    expect(inside(pair.callee).messageInKeys.keyVersion).toBe(inside(pair.caller).messageOutKeys.keyVersion)
+
+    expect(pair.caller.send('still plain')?.sealed).toBe(false)
+    expect(pair.calleeInbox.at(-1)).toEqual({ accepted: true, text: 'still plain', sealed: false })
+
+    // Sealing again uses the rotated key, and the far end opens it at once.
+    pair.caller.setSealMessages(true)
+    expect(pair.caller.send('sealed after rotating in plain text')?.sealed).toBe(true)
+    expect(pair.calleeInbox.at(-1)).toEqual({
+      accepted: true,
+      text: 'sealed after rotating in plain text',
+      sealed: true,
+    })
+    expect(inside(pair.callee).messageOpening.getStats().decryptionFailures).toBe(0)
+
+    pair.caller.close()
+    pair.callee.close()
+  })
+
+  test('says the message sealing state again when control opens, so an early toggle is not lost', () => {
+    const pair = makePair()
+    pair.openMessages()
+
+    // `messages` is open but `control` is not: the word cannot leave yet.
+    pair.caller.setSealMessages(false)
+    expect(pair.caller.sealMessages).toBe(false)
+    expect(pair.callee.sealMessages).toBe(true)
+
+    // A rotation in plain text needs `control` too. It reports that it did not happen.
+    const version = inside(pair.caller).messageOutKeys.keyVersion
+    expect(pair.caller.rotateKey()).toBe(false)
+    expect(inside(pair.caller).messageOutKeys.keyVersion).toBe(version)
+
+    pair.openControl()
+    expect(pair.callee.sealMessages).toBe(false)
+
+    expect(pair.caller.send('plain from the start')?.sealed).toBe(false)
+    expect(pair.calleeInbox).toEqual([{ accepted: true, text: 'plain from the start', sealed: false }])
+    expect(pair.callee.send('plain reply')?.sealed).toBe(false)
+    expect(pair.callerInbox).toEqual([{ accepted: true, text: 'plain reply', sealed: false }])
+
+    // The media handshake that also waits for `control` still completes.
+    expect(pair.caller.media).toBe('sealed')
+
+    pair.caller.close()
+    pair.callee.close()
   })
 })

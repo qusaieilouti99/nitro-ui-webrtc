@@ -321,6 +321,26 @@ export function StageTag({ children, onPress }: { children: string; onPress?: ()
   )
 }
 
+/**
+ * A short confirmation over video that something just happened. The square is
+ * orange when it worked and red when it did not.
+ */
+export function StagePill({ children, problem = false }: { children: string; problem?: boolean }) {
+  return (
+    <View
+      style={{ background: color.scrim, cornerRadius: 15 }}
+      layout={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 7, flexShrink: 1 }}
+    >
+      <View style={{ background: problem ? color.hangUp : color.accent }} layout={{ width: 5, height: 5 }} />
+      <View layout={{ flexShrink: 1 }}>
+        <Label tone={color.onStage} lines={2}>
+          {children}
+        </Label>
+      </View>
+    </View>
+  )
+}
+
 /** A round control over video: Liquid Glass where the system has it, a scrim elsewhere. */
 export function DockButton({
   icon,

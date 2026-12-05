@@ -27,8 +27,9 @@ function useFrameStats(session: CallSession, active: boolean): FrameStats {
 
 /**
  * What this call encrypts, and with which key. Messages are sealed on every
- * build. Audio and video are sealed only when the linked Chromium has frame
- * encryption hooks, and the panel says so plainly when it does not.
+ * build, and switching that off or on moves both ends together. Audio and
+ * video are sealed only when the linked Chromium has frame encryption hooks,
+ * and the panel says so plainly when it does not.
  */
 export function EncryptionPanel({ call, session }: { call: CallState; session: CallSession }) {
   const media = call.phase === 'calling' ? call.media : undefined
@@ -83,8 +84,8 @@ export function EncryptionPanel({ call, session }: { call: CallState; session: C
           !call.channelOpen
             ? 'Opening the channel…'
             : call.sealMessages
-              ? 'Sealed with AES-256-GCM before they leave.'
-              : 'Sent as plain text.'
+              ? 'Sealed with AES-256-GCM, in both directions.'
+              : 'Plain text, in both directions.'
         }
       >
         <Toggle value={call.sealMessages} onChange={(next) => session.setSealMessages(next)} />

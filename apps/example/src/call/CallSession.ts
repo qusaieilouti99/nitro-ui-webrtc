@@ -181,6 +181,9 @@ export class CallSession {
           this.closeEnds()
           this.update({ ...IDLE, phase: 'waiting' })
         },
+        onRoomFull: () => {
+          this.fail(generation, 'That room already has two phones in a call. Hang up on one of them, then join again.')
+        },
         onLost: (reason) => this.fail(generation, `The signaling server is unreachable. ${reason}`),
       })
     } catch (error) {

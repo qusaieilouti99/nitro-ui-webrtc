@@ -14,6 +14,8 @@ export interface RoomEvents {
   onPaired: (role: 'caller' | 'callee', peerName: string) => void
   onSignal: (signal: PeerSignal) => void
   onPeerLeft: () => void
+  /** The room already holds a call between two other peers. The socket is closed. */
+  onRoomFull: () => void
   /** The socket failed or closed without being asked to. */
   onLost: (reason: string) => void
 }
@@ -26,8 +28,8 @@ export function signalingUrl(address: string): string {
 }
 
 /**
- * Client for `apps/example/signaling-server.ts`: joins a room, learns its role
- * when a second peer arrives, and relays offers, answers and ICE candidates.
+ * Client for `apps/example/signaling-server.ts`: joins a room of two, learns its
+ * role when the second peer arrives, and relays offers, answers and ICE candidates.
  */
 export class RoomSignaling {
   private socket: WebSocket | undefined
@@ -67,6 +69,12 @@ export class RoomSignaling {
           break
         case 'peer-left':
           events.onPeerLeft()
+          break
+        case 'room-full':
+          // Let go of the socket first, so its closing is not reported as a lost connection.
+          this.socket = undefined
+          socket.close()
+          events.onRoomFull()
           break
       }
     })

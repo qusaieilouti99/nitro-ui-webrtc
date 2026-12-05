@@ -4,18 +4,22 @@ import { applyVideoFilter, clearVideoFilter, type VideoFilterType } from 'nitro-
 /** The camera look picked in the Call screen. It is kept while the app runs. */
 export interface Look {
   filter: VideoFilterType
-  /** 0 to 1. */
+  /** 0 to 1. Only looks marked `adjustable` use it. */
   strength: number
 }
 
-export const LOOKS: readonly { filter: VideoFilterType; name: string }[] = [
-  { filter: 'none', name: 'Original' },
-  { filter: 'noir', name: 'Noir' },
-  { filter: 'sepia', name: 'Sepia' },
-  { filter: 'vivid', name: 'Vivid' },
-  { filter: 'blur', name: 'Blur' },
-  { filter: 'pixelate', name: 'Pixelate' },
-  { filter: 'invert', name: 'Invert' },
+/**
+ * `adjustable` looks take a strength. Noir and Invert are a single treatment:
+ * Core Image draws them with no strength at all, so they are fixed everywhere.
+ */
+export const LOOKS: readonly { filter: VideoFilterType; name: string; adjustable: boolean }[] = [
+  { filter: 'none', name: 'Original', adjustable: false },
+  { filter: 'noir', name: 'Noir', adjustable: false },
+  { filter: 'sepia', name: 'Sepia', adjustable: true },
+  { filter: 'vivid', name: 'Vivid', adjustable: true },
+  { filter: 'blur', name: 'Blur', adjustable: true },
+  { filter: 'pixelate', name: 'Pixelate', adjustable: true },
+  { filter: 'invert', name: 'Invert', adjustable: false },
 ]
 
 let current: Look = { filter: 'none', strength: 0.8 }
@@ -40,8 +44,14 @@ export function lookName(look: Look): string {
   return LOOKS.find((entry) => entry.filter === look.filter)?.name ?? 'Original'
 }
 
+/** Whether the strength scale does anything for this look. */
+export function isAdjustable(look: Look): boolean {
+  return LOOKS.find((entry) => entry.filter === look.filter)?.adjustable ?? false
+}
+
 /** Puts a look on a local camera track. Runs before the encoder, so it needs no renegotiation. */
 export function applyLook(track: { readonly id: string }, look: Look) {
   if (look.filter === 'none') clearVideoFilter(track)
-  else applyVideoFilter(track, look.filter, look.strength)
+  // A fixed look is drawn in full, so it comes out the same on iOS and Android.
+  else applyVideoFilter(track, look.filter, isAdjustable(look) ? look.strength : 1)
 }

@@ -66,7 +66,7 @@ export interface EndEvents {
   onIceCandidate: (candidate: IceCandidate) => void
   onTrack: (event: TrackEvent) => void
   onMessage: (message: Omit<ReceivedMessage, 'id'>) => void
-  /** The channel opened or closed, or media sealing changed. */
+  /** The messages channel opened or closed, or what this call seals changed. */
   onChange: () => void
 }
 
@@ -84,6 +84,9 @@ const KEY_OPTIONS = { sharedKeyMode: true, ratchetWindowSize: 16, ratchetSalt: '
 
 /** A sealed message with this text only walks the far end's key forward. It is never shown. */
 const KEY_STEP = '\u0000key'
+
+/** What the two ends say to each other on the `control` channel. */
+type Word = 'seal' | 'unseal' | 'opening' | 'cannot-open' | 'seal-messages' | 'unseal-messages' | 'key-step'
 
 /**
  * 32 bytes spread from a label. This is not a key exchange: the demo's secrets
@@ -132,9 +135,14 @@ function canOpen(receiver: RtpReceiver): boolean {
  * One end of a call: a peer connection, the tracks it sends, a messages
  * channel, and the cryptors that seal what leaves and open what arrives.
  *
- * Messages are sealed on every build. Audio and video are sealed only when both
- * ends link a Chromium with frame encryption hooks, which the two ends settle
- * over a `control` channel before a single frame is sealed:
+ * Messages are sealed on every build. One `EncryptedDataChannel` seals with
+ * this end's key and opens with the far end's. Sealing them is a property of
+ * the call rather than of one end, so switching it here says so on a `control`
+ * channel and the far end switches with it.
+ *
+ * Audio and video are sealed only when both ends link a Chromium with frame
+ * encryption hooks, which the two ends also settle over `control` before a
+ * single frame is sealed:
  *
  *   sender              receiver
  *   seal        ->      turns its opener on
@@ -150,6 +158,7 @@ export class CallEnd {
   media: MediaSeal
   /** The messages channel is open. */
   messagesOpen = false
+  /** Messages cross as ciphertext. Both ends hold the same value once `control` is open. */
   sealMessages = true
 
   private readonly events: EndEvents
@@ -157,6 +166,7 @@ export class CallEnd {
   private readonly receivers: RtpReceiver[] = []
   private readonly mediaOutKeys: KeyProvider
   private readonly messageOutKeys: KeyProvider
+  private readonly messageInKeys: KeyProvider
   private readonly sealing: FrameCryptor
   private readonly opening: FrameCryptor
   private readonly messageSealing: FrameCryptor
@@ -168,9 +178,10 @@ export class CallEnd {
   private sealAsked = false
   private openerOn = false
   private control: DataChannel | undefined
-  private outbox: EncryptedDataChannel | undefined
-  private inbox: EncryptedDataChannel | undefined
-  private peerSealMessages = true
+  private messages: EncryptedDataChannel | undefined
+  /** The channel under `messages`, and the far end's tracks, kept so `close()` can release them. */
+  private messageChannel: DataChannel | undefined
+  private readonly remoteTracks: TrackEvent['track'][] = []
   private nextId = 1
   private closed = false
 
@@ -181,10 +192,11 @@ export class CallEnd {
 
     this.mediaOutKeys = keyRing(secret, role, 'media')
     this.messageOutKeys = keyRing(secret, role, 'messages')
+    this.messageInKeys = keyRing(secret, far, 'messages')
     this.sealing = new FrameCryptor(role, this.mediaOutKeys)
     this.opening = new FrameCryptor(far, keyRing(secret, far, 'media'))
     this.messageSealing = new FrameCryptor(role, this.messageOutKeys)
-    this.messageOpening = new FrameCryptor(far, keyRing(secret, far, 'messages'))
+    this.messageOpening = new FrameCryptor(far, this.messageInKeys)
     // Both pass frames through untouched until the two ends have agreed.
     this.sealing.enabled = false
     this.opening.enabled = false
@@ -198,6 +210,7 @@ export class CallEnd {
     connection.addOnTrackListener((event) => {
       if (this.closed) return
       this.receivers.push(event.receiver)
+      this.remoteTracks.push(event.track)
       if (options.configuration.requireFrameEncryption) {
         this.openReceivers()
       }
@@ -247,9 +260,9 @@ export class CallEnd {
 
   /** Sends a message, sealed unless `sealMessages` is off. */
   send(text: string): SentMessage | undefined {
-    if (this.outbox === undefined || !this.messagesOpen) return undefined
+    if (this.messages === undefined || !this.messagesOpen) return undefined
     try {
-      const result = this.outbox.sendText(text)
+      const result = this.messages.sendText(text)
       if (!result.sent) return undefined
       return {
         id: this.nextId++,
@@ -263,12 +276,11 @@ export class CallEnd {
     }
   }
 
-  /** Off sends plain text. Tells the far end over `control` so its receiver accepts plaintext. */
+  /** Off sends plain text. The far end is told over `control` and switches with this one. */
   setSealMessages(seal: boolean) {
-    this.sealMessages = seal
-    if (this.outbox !== undefined) this.outbox.enabled = seal
+    if (this.sealMessages === seal) return
+    this.applySealMessages(seal)
     this.say(seal ? 'seal-messages' : 'unseal-messages')
-    this.events.onChange()
   }
 
   /** Turns frame encryption for this end's audio and video on or off. */
@@ -290,14 +302,18 @@ export class CallEnd {
    * window when authentication fails, so it follows on the next thing it opens.
    */
   rotateKey(): boolean {
-    if (this.outbox === undefined || !this.messagesOpen) return false
+    if (this.messages === undefined || !this.messagesOpen) return false
     try {
-      this.messageOutKeys.ratchetSharedKey(0)
-      // One sealed marker walks the far end's message key along, even if nothing else is said.
-      const sealMessages = this.outbox.enabled
-      this.outbox.enabled = true
-      this.outbox.sendText(KEY_STEP)
-      this.outbox.enabled = sealMessages
+      if (this.sealMessages) {
+        this.messageOutKeys.ratchetSharedKey(0)
+        // One sealed marker walks the far end's message key along, even if nothing else is said.
+        this.messages.sendText(KEY_STEP)
+      } else {
+        // In plain text nothing sealed may cross, so `control` carries the step instead
+        // and the far end ratchets its copy of the key by hand.
+        if (!this.say('key-step')) return false
+        this.messageOutKeys.ratchetSharedKey(0)
+      }
       // Sealed frames carry the media key across. Without them it stays where the far end expects it.
       if (this.media === 'sealed') this.mediaOutKeys.ratchetSharedKey(0)
       return true
@@ -325,14 +341,38 @@ export class CallEnd {
     // Detached first, so the media thread never calls into a cryptor that is going away.
     this.detach(this.sealingAttachments)
     this.detach(this.openingAttachments)
+    // Every receiver has a track, including the ones that never received anything.
+    try {
+      for (const receiver of this.connection.getReceivers()) {
+        const track = receiver.track
+        if (track !== undefined && !this.remoteTracks.includes(track)) this.remoteTracks.push(track)
+      }
+    } catch {}
     this.connection.close()
+    // A closed connection ends its channels and tracks, but each one stays a live native
+    // handle until it is released or garbage collected. Released here, the counts on the
+    // Diagnostics screen are back to zero the moment a call ends.
+    for (const channel of [this.messageChannel, this.control]) {
+      try {
+        channel?.close()
+      } catch {}
+    }
+    for (const track of this.remoteTracks) {
+      try {
+        track.stop()
+      } catch {}
+    }
   }
 
   private adoptMessages(channel: DataChannel) {
-    this.outbox = new EncryptedDataChannel(channel, this.messageSealing, this.sealMessages)
-    // A second wrapper, because each direction has its own key.
-    this.inbox = new EncryptedDataChannel(channel, this.messageOpening, this.peerSealMessages)
-    this.inbox.addOnMessageListener((event) => {
+    this.messageChannel = channel
+    // Each direction has its own key: this end seals with one and opens with the other.
+    this.messages = new EncryptedDataChannel(
+      channel,
+      { encryptor: this.messageSealing, decryptor: this.messageOpening },
+      { enabled: this.sealMessages }
+    )
+    this.messages.addOnMessageListener((event) => {
       if (this.closed) return
       if (event.wireEncrypted && event.verified && event.text === KEY_STEP) return
       this.events.onMessage({ accepted: event.verified, text: event.text ?? '', sealed: event.wireEncrypted })
@@ -349,8 +389,11 @@ export class CallEnd {
   private adoptControl(channel: DataChannel) {
     this.control = channel
     channel.addOnTextMessageListener((word) => this.hear(word))
+    // Nothing said before the channel opened was heard, so what still stands is said again now.
     const begin = () => {
-      if (!this.closed && this.media === 'asking') this.say('seal')
+      if (this.closed) return
+      if (this.media === 'asking') this.say('seal')
+      if (!this.sealMessages) this.say('unseal-messages')
     }
     if (channel.readyState === 'open') begin()
     channel.addOnStateChangeListener((state) => {
@@ -358,13 +401,20 @@ export class CallEnd {
     })
   }
 
-  private say(word: 'seal' | 'unseal' | 'opening' | 'cannot-open' | 'seal-messages' | 'unseal-messages') {
+  /** False when the word did not leave: `control` is not open yet, or the call is ending. */
+  private say(word: Word): boolean {
     try {
-      // Returns false until the channel opens. `adoptControl` asks again when it does.
-      this.control?.sendText(word)
+      return this.control?.sendText(word) === true
     } catch {
-      // The channel closed under us. The call is ending.
+      return false
     }
+  }
+
+  private applySealMessages(seal: boolean) {
+    if (this.sealMessages === seal) return
+    this.sealMessages = seal
+    if (this.messages !== undefined) this.messages.enabled = seal
+    this.events.onChange()
   }
 
   private hear(word: string) {
@@ -393,12 +443,18 @@ export class CallEnd {
         if (this.media === 'asking') this.setMedia('peer-unsupported')
         break
       case 'seal-messages':
-        this.peerSealMessages = true
-        if (this.inbox !== undefined) this.inbox.enabled = true
+        this.applySealMessages(true)
         break
       case 'unseal-messages':
-        this.peerSealMessages = false
-        if (this.inbox !== undefined) this.inbox.enabled = false
+        this.applySealMessages(false)
+        break
+      case 'key-step':
+        // The far end rotated while messages were in plain text. Keep this copy of its key in step.
+        try {
+          this.messageInKeys.ratchetSharedKey(0)
+        } catch {
+          // The key ring is gone. The call is ending.
+        }
         break
     }
   }

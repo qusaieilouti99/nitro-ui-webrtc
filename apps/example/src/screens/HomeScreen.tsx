@@ -7,7 +7,10 @@ import { color, radius } from '../ui/theme'
 import { usePagePadding } from '../ui/usePagePadding'
 import { useTap } from '../ui/useTap'
 
-/** The two studies under the call. Each isolates one thing the call also does. */
+/**
+ * What sits under the call. The two studies each isolate one thing the call
+ * also does. The last row is the test bench, for checking the stack itself.
+ */
 const STUDIES: readonly { route: Exclude<keyof DemoRoutes, 'Home' | 'Call'>; pkg: string; title: string; summary: string }[] = [
   {
     route: 'Messages',
@@ -19,7 +22,13 @@ const STUDIES: readonly { route: Exclude<keyof DemoRoutes, 'Home' | 'Call'>; pkg
     route: 'ScreenShare',
     pkg: 'nitro-ui-webrtc-screen',
     title: 'Screen share',
-    summary: 'The screen captured as a live video track.',
+    summary: 'The screen captured as a live video track, then sent like a camera.',
+  },
+  {
+    route: 'Diagnostics',
+    pkg: 'nitro-ui-webrtc + web-compat',
+    title: 'Diagnostics',
+    summary: 'Live native handle counts, a one-tap loopback check, and what this device supports.',
   },
 ]
 

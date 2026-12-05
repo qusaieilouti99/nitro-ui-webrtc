@@ -104,7 +104,7 @@ final class HybridRtpSender: HybridRtpSenderSpec {
 
   func setNativeFrameEncryptor(nativePointer: Int64) throws {
     // Extension point: when compiled against our custom upstream Chromium build
-    // (engine/patches/apply-ios-frame-cryptor-hooks.py), RTCRtpSender exposes
+    // (qusaieilouti99/nitro-ui-webrtc-xcframework), RTCRtpSender exposes
     // `setNativeFrameEncryptorPointer:` via Objective-C runtime selector.
     // `nativePointer` is an opaque handle token issued by `NitroWebRTCTrackRegistry`
     // (never an arbitrary raw pointer from JS).

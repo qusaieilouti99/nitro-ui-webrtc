@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { PeerConnection } from 'nitro-ui-webrtc'
+import { PeerConnection, type DataChannel } from 'nitro-ui-webrtc'
 import { EncryptedDataChannel, FrameCryptor, KeyProvider } from 'nitro-ui-webrtc-e2ee'
 
 /** One message, followed from the sender to the peer. */
@@ -37,8 +37,6 @@ const INITIAL: LoopState = {
 }
 
 const KEY_OPTIONS = { sharedKeyMode: true, ratchetWindowSize: 16, ratchetSalt: 'nitro-ui-webrtc-example' }
-/** The key ring name `sharedKeyMode` files the room key under. */
-const SHARED = '__shared__'
 const HISTORY = 12
 
 function demoKey(): ArrayBuffer {
@@ -63,6 +61,8 @@ export class SecureLoop {
   private readonly peer = new PeerConnection({})
   private outbound: EncryptedDataChannel | undefined
   private inbound: EncryptedDataChannel | undefined
+  /** Both ends of the one DataChannel, kept so `close()` can release their native handles. */
+  private readonly channels: DataChannel[] = []
   private nextId = 1
   private closed = false
 
@@ -80,6 +80,7 @@ export class SecureLoop {
     })
 
     this.peer.addOnDataChannelListener((channel) => {
+      this.channels.push(channel)
       this.inbound = new EncryptedDataChannel(channel, opening, this.state.encrypt)
       this.inbound.addOnMessageListener((event) => {
         this.arrive(event.verified ? { accepted: true, text: event.text ?? '' } : { accepted: false })
@@ -87,6 +88,7 @@ export class SecureLoop {
     })
 
     const channel = this.sender.createDataChannel('messages', { ordered: true })
+    this.channels.push(channel)
     this.outbound = new EncryptedDataChannel(channel, sealing, this.state.encrypt)
     if (channel.readyState === 'open') this.update({ ready: true })
     channel.addOnStateChangeListener((next) => this.update({ ready: next === 'open' }))
@@ -140,7 +142,8 @@ export class SecureLoop {
       this.update({ peerHasKey })
       return
     }
-    const current = this.senderKeys.exportKey(SHARED, 0)
+    // The sender's key as it stands now, however many times it has been rotated.
+    const current = this.senderKeys.exportSharedKey(0)
     if (current !== undefined) {
       this.peerKeys.setSharedKey(current, 0)
       this.update({ peerHasKey })
@@ -162,6 +165,12 @@ export class SecureLoop {
     this.closed = true
     this.sender.close()
     this.peer.close()
+    // A channel stays a live native handle until it is closed itself or garbage collected.
+    for (const channel of this.channels) {
+      try {
+        channel.close()
+      } catch {}
+    }
   }
 
   /** The channel is ordered, so an arrival always belongs to the oldest message still in flight. */

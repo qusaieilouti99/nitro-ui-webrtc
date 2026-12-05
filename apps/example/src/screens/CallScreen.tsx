@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Platform } from 'nitro-ui-core'
 import { Keyboard, View, useKeyboardInset } from 'nitro-ui-renderer'
-import { AudioSession, type AudioTrack } from 'nitro-ui-webrtc'
+import { AudioSession, type AudioRoute, type AudioTrack } from 'nitro-ui-webrtc'
 import {
   useAudioLevel,
   useAudioRoute,
@@ -10,7 +10,7 @@ import {
   useUserMedia,
 } from 'nitro-ui-webrtc/hooks'
 import { clearVideoFilter } from 'nitro-ui-webrtc-processors'
-import { RTCVideoView, type VideoDimensions } from 'nitro-ui-webrtc-view'
+import { RTCVideoView, type NativeRTCVideoView, type VideoDimensions } from 'nitro-ui-webrtc-view'
 import callEndIcon from '../assets/icons/call-end.svg'
 import flipCameraIcon from '../assets/icons/flip-camera.svg'
 import micOffIcon from '../assets/icons/mic-off.svg'
@@ -22,14 +22,29 @@ import { useCallSession } from '../call/CallSession'
 import { EncryptionPanel } from '../call/EncryptionPanel'
 import { LookPanel } from '../call/LookPanel'
 import { MessagesPanel } from '../call/MessagesPanel'
+import { OutputPanel } from '../call/OutputPanel'
 import { applyLook, useLook } from '../look'
-import { BackRow, Body, Button, Display, DockButton, Field, Label, Rule, Segmented, Stage, StageTag, Tabs } from '../ui/kit'
+import {
+  BackRow,
+  Body,
+  Button,
+  Display,
+  DockButton,
+  Field,
+  Label,
+  Rule,
+  Segmented,
+  Stage,
+  StagePill,
+  StageTag,
+  Tabs,
+} from '../ui/kit'
 import { color, radius } from '../ui/theme'
 import { usePagePadding } from '../ui/usePagePadding'
 import { useTap } from '../ui/useTap'
 
 type Mode = 'loopback' | 'room'
-type Panel = 'look' | 'messages' | 'encryption'
+type Panel = 'look' | 'messages' | 'encryption' | 'output'
 
 const MODES = [
   { value: 'loopback', label: 'This phone' },
@@ -40,6 +55,7 @@ const PANELS = [
   { value: 'look', label: 'Look' },
   { value: 'messages', label: 'Messages' },
   { value: 'encryption', label: 'Encryption' },
+  { value: 'output', label: 'Output' },
 ] as const
 
 /** Every panel gets this much room, so the video keeps its exact size from tab to tab. */
@@ -51,6 +67,9 @@ const TRAY_REST_HEIGHT = 34 + 12 + PANEL_HEIGHT
 /** How long an arriving message stays over the video. */
 const CAPTION_MS = 5000
 
+/** How long a confirmation stays over the video. */
+const PILL_MS = 3200
+
 const CAMERA = {
   enableVideo: true,
   enableAudio: true,
@@ -59,7 +78,23 @@ const CAMERA = {
 } as const
 
 /** Remembered while the app runs, so the address is typed once. */
-let lastServerAddress = '192.168.100.38:9090'
+let lastServerAddress = ''
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** A short confirmation that clears itself. Showing another one restarts the clock. */
+function usePill(): [{ text: string; problem: boolean } | undefined, (text: string, problem?: boolean) => void] {
+  const [pill, setPill] = useState<{ text: string; problem: boolean } | undefined>(undefined)
+  useEffect(() => {
+    if (pill === undefined) return
+    const timer = setTimeout(() => setPill(undefined), PILL_MS)
+    return () => clearTimeout(timer)
+  }, [pill])
+  const show = useCallback((text: string, problem: boolean = false) => setPill({ text, problem }), [])
+  return [pill, show]
+}
 
 export function CallScreen() {
   const keyboardInset = useKeyboardInset()
@@ -77,7 +112,14 @@ export function CallScreen() {
   const look = useLook()
   const peer = usePeerConnectionState(call.connection)
   const stats = useConnectionStats(call.connection, 1000)
-  const { activeRoute, selectRoute } = useAudioRoute()
+  const { routes, activeRoute, refresh: refreshRoutes } = useAudioRoute()
+
+  // The view on the stage, for the two things only the native view can do: float and save a frame.
+  const stageView = useRef<NativeRTCVideoView | null>(null)
+  const [pictureInPicture, setPictureInPicture] = useState(false)
+  const [snapshot, setSnapshot] = useState<string | undefined>(undefined)
+  const [saving, setSaving] = useState(false)
+  const [pill, showPill] = usePill()
 
   const startMedia = media.start
   useEffect(() => {
@@ -179,9 +221,44 @@ export function CallScreen() {
       .catch(() => {})
   }
 
-  const onSpeaker = activeRoute?.kind === 'speaker'
-  const toggleSpeaker = () => {
-    selectRoute(onSpeaker ? 'earpiece' : 'speaker').catch(() => {})
+  const pickRoute = (route: AudioRoute) => {
+    AudioSession.selectRouteById(route.id)
+      // Not every switch fires a route change, so read the routes back as well.
+      .then(refreshRoutes)
+      .catch((error) => showPill(describe(error), true))
+  }
+
+  const togglePictureInPicture = () => {
+    const view = stageView.current
+    if (view === null) return
+    if (pictureInPicture) {
+      setPictureInPicture(false)
+      view.stopPiP().catch(() => {})
+      return
+    }
+    view
+      .startPiP()
+      .then(() => {
+        // Android shrinks the whole app into the window, and the system closes it again.
+        setPictureInPicture(Platform.OS === 'ios')
+        showPill('Picture in picture')
+      })
+      .catch((error) => showPill(describe(error), true))
+  }
+
+  const saveSnapshot = () => {
+    const view = stageView.current
+    if (view === null || saving) return
+    // The view waits for the next frame, which takes a moment when the picture is still.
+    setSaving(true)
+    view
+      .captureFrameToFile()
+      .then((path) => {
+        setSnapshot(path)
+        showPill('Saved as PNG')
+      })
+      .catch((error) => showPill(describe(error), true))
+      .finally(() => setSaving(false))
   }
 
   const dismissKeyboard = useTap(() => {
@@ -207,17 +284,23 @@ export function CallScreen() {
         {mode === 'room' && call.phase === 'idle' ? (
           <View layout={{ gap: 6 }}>
             <Label>Signaling server</Label>
-            <Field defaultValue={serverAddress} placeholder="192.168.1.20:9090" onChange={setServerAddress} />
-            <Body size={13}>Run bun run example:signaling on your computer, then join from both phones.</Body>
+            <Field defaultValue={serverAddress} placeholder="192.168.1.x:9090" onChange={setServerAddress} />
+            <Body size={13}>
+              Run bun run example:signaling on your computer and enter its address on both phones. A simulator can use
+              localhost:9090.
+            </Body>
           </View>
         ) : null}
 
         <Stage>
         <View layout={{ flex: 1 }} gestureRecognizers={dismissKeyboard}>
+          {/* With `enablePiP`, iOS also floats the video by itself when the app is left mid-call. */}
           <RTCVideoView
+            ref={stageView}
             track={showRemote ? remoteVideo : videoTrack}
             mirror={!showRemote && frontCamera}
             objectFit="cover"
+            enablePiP={call.phase === 'calling'}
             onVideoSizeChanged={showRemote ? setRemoteSize : undefined}
             layout={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
           />
@@ -254,7 +337,12 @@ export function CallScreen() {
               ) : null}
               {live && call.media === 'sealed' ? <StageTag>Sealed</StageTag> : null}
             </View>
-            {inCall ? <StageTag onPress={toggleSpeaker}>{onSpeaker ? 'Speaker' : 'Earpiece'}</StageTag> : null}
+            {/* Where the sound is going. Tapping it opens every route the system offers. */}
+            {activeRoute !== undefined ? (
+              <View layout={{ maxWidth: 148 }}>
+                <StageTag onPress={() => setPanel('output')}>{activeRoute.name}</StageTag>
+              </View>
+            ) : null}
           </View>
 
           {caption !== undefined ? (
@@ -296,6 +384,13 @@ export function CallScreen() {
             </View>
           ) : null}
 
+          {/* After the inset, so on a short stage the confirmation is drawn over it and not under. */}
+          {pill !== undefined ? (
+            <View layout={{ position: 'absolute', top: 76, left: 24, right: 24, flexDirection: 'row', justifyContent: 'center' }}>
+              <StagePill problem={pill.problem}>{pill.text}</StagePill>
+            </View>
+          ) : null}
+
           <View
             layout={{
               position: 'absolute',
@@ -329,7 +424,10 @@ export function CallScreen() {
                 <Button
                   kind="onStage"
                   label={mode === 'loopback' ? 'Start call' : 'Join room'}
-                  disabled={videoTrack === undefined && audioTrack === undefined}
+                  disabled={
+                    (videoTrack === undefined && audioTrack === undefined) ||
+                    (mode === 'room' && serverAddress.trim().length === 0)
+                  }
                   onPress={start}
                 />
               </View>
@@ -355,7 +453,8 @@ export function CallScreen() {
           left: 0,
           right: 0,
           bottom: composing ? keyboardInset : 0,
-          paddingHorizontal: page.paddingLeft,
+          paddingLeft: page.paddingLeft,
+          paddingRight: page.paddingRight,
           paddingTop: composing ? 10 : 0,
           paddingBottom: composing ? 10 : page.paddingBottom,
           gap: 12,
@@ -368,8 +467,18 @@ export function CallScreen() {
             <LookPanel />
           ) : panel === 'messages' ? (
             <MessagesPanel call={call} session={session} compact={composing} />
-          ) : (
+          ) : panel === 'encryption' ? (
             <EncryptionPanel call={call} session={session} />
+          ) : (
+            <OutputPanel
+              routes={routes}
+              onRoute={pickRoute}
+              pictureInPicture={pictureInPicture}
+              onPictureInPicture={togglePictureInPicture}
+              snapshot={snapshot}
+              saving={saving}
+              onSnapshot={saveSnapshot}
+            />
           )}
         </View>
       </View>
