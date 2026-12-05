@@ -1,45 +1,285 @@
-# Architecture (`nitro-ui-webrtc`)
+# Architecture
 
-`nitro-ui-webrtc` is a WebRTC library built for **NitroUI** (`nitro-core` v1 + `nitro-ui-renderer`) and **Chromium WebRTC**.
+This document explains how `nitro-ui-webrtc` is put together: which package does what, which thread runs what, how long native objects live, and how the library talks to Chromium.
 
----
+If you only want to use the library, start with [Getting started](./docs/GETTING_STARTED.md). If you want to write a native plugin, read the [plugin guide](./docs/PLUGINS.md) after this.
 
-## Core Design Principles
+## The idea in one paragraph
 
-1. **Real HybridObject Ownership**
-   - `PeerConnection`, `VideoTrack`, `AudioTrack`, `DataChannel`, `RtpSender`, `RtpReceiver`, `RtpTransceiver`, and `NativeRTCVideoView` are Nitro v1 `HybridObject`s with deterministic reference counting and explicit `memorySize` reporting.
-   - `<RTCVideoView track={videoTrack} />` takes your `VideoTrack` directly (no `stream.toURL()` indirection). Internally across the core/view package boundary, `RTCVideoView` passes `track.id` to look up the native Chromium track in `NitroWebRTCTrackRegistry` (iOS) or `WebRTCEngine` (Android) so custom renderers stay decoupled from core's Swift/Kotlin wrapper classes.
-   - `MediaDevices.getVideoTrack(trackId)` adopts natively registered tracks (such as live screen-capture tracks from `nitro-ui-webrtc-screen`) into first-class `VideoTrack` HybridObjects ready for `PeerConnection.addTrack()`, `RtpSender.replaceTrack()`, and `<RTCVideoView />`.
+NitroUI runs your JavaScript synchronously on the main thread, the same thread that draws your UI. A call produces thousands of events and frames per second, and none of that work may land on that thread. So the library keeps JavaScript as the place where you make decisions (create a connection, add a track, set a key) and keeps the media itself on native threads from capture to screen. JavaScript holds handles to native objects. It never holds a frame.
 
-2. **NitroUI Main-Thread Safety & Static Hermes Compatibility**
-   - NitroUI runs React 19 and JavaScript synchronously on the Main (UI) thread and compiles release builds with **Static Hermes**.
-   - O(1) state getters (`connectionState`, `iceConnectionState`, `track.enabled`, `dataChannel.readyState`) read cached values synchronously (via atomics on Android and a lightweight `NSLock` on iOS).
-   - Signaling, stats, camera capture, audio-session configuration, async E2EE (`encryptFrameAsync`/`decryptFrameAsync`), and frame snapshots run on dedicated off-main-thread queues/executors (`signaling`, `capture`, `audio`, `render`) and return Nitro `Promise<T>`s.
-   - TypeScript layers (`hooks`, `web-compat`, `simulcast`) are strictly typed for Static Hermes AOT compilation.
+## Packages
 
-3. **Pure Upstream Chromium WebRTC Engine (Layer 0)**
-   - **iOS:** Built from upstream Chromium **M150** (`https://webrtc.googlesource.com/src`) via [`engine/`](./engine/README.md) with our `NitroFrameCryptorBridge` v2 adapter (`engine/patches/apply-ios-frame-cryptor-hooks.py`), linked as `WebRTC.xcframework` via SwiftPM from the dedicated zero-media [`qusaieilouti99/nitro-ui-webrtc-xcframework`](https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework) repository (`"150.7871.1"..<"150.7872.0"` — eliminating monorepo clone overhead and `exact:` diamond-dependency lockstep).
-   - **Android:** Built from upstream Chromium **M150** (`branch-heads/7871`, `webrtc-M150-v2-e2ee`) via [`engine/`](./engine/README.md) with our `NitroFrameCryptorBridge` v2 JNI adapter (`engine/patches/apply-android-frame-cryptor-hooks.py`). `packages/nitro-ui-webrtc/android/build.gradle` downloads and SHA-256-verifies the AAR once into Gradle's cache under a cross-process `FileLock`, honors `--offline` builds, ships `consumer-rules.pro` for R8 release minification, and supports overriding with Maven Central or a private Maven mirror via `-PnitroWebRtcMavenCoord=<group:artifact:version>` (publishing tooling in [`engine/maven/publish-maven-central.sh`](./engine/maven/publish-maven-central.sh)).
+Six packages, one engine, and one small interface between them.
 
-4. **True Core / View Decoupling (`nitro-ui-webrtc` + `nitro-ui-webrtc-view`)**
-   - **`nitro-ui-webrtc`** is a strictly headless WebRTC core with **zero dependency on `nitro-ui-webrtc-view` or `nitro-ui-renderer`** and an **optional `react` peerDependency** (`react >= 19.0.0`). Headless audio, voice-AI, and DataChannel apps install only `nitro-ui-webrtc` without pulling in view targets or React at root import; React 19 hooks live at the dedicated subpath `nitro-ui-webrtc/hooks`. Keeping core isolated from `NitroUIRenderer` at both the JS and native Swift/Kotlin target levels also protects `ArrayBuffer` DataChannels from Swift 6.4's `NitroUIRenderer-Swift.h` C++ header.
-   - **`nitro-ui-webrtc-view`** is installed independently (`bun add nitro-ui-webrtc-view`), subclasses `nitro-ui-renderer`'s native `View` (`NativeRTCVideoView`), and registers via `registerView('RTCVideoView', ...)`. It participates in NitroUI layout, corner radius, clipping, overlays, gestures, and animations.
-   - **iOS (`SampleBufferVideoView`):** Converts/rotates frames and creates `CMSampleBuffer`s off the main thread, then enqueues them on `AVSampleBufferDisplayLayer` serialized with CoreAnimation layout on the main thread for hardware compositor scanout of VideoToolbox NV12 `CVPixelBuffer`s, applies zero-copy `CALayer` rotation transforms instead of rotating pixels on CPU/GPU, shares a single reusable `CIContext`, and supports native `AVPictureInPictureController` PiP and PNG snapshots.
-   - **Android (`RTCVideoHostView`):** Uses a **single process-wide shared `EglBase`** (created lazily on first use by `WebRTCEngine`) with selectable `TextureView` (`androidRenderMode="texture"`, default for rounded corners/overlays/scroll views with zero-stall teardown) or `SurfaceView` (`androidRenderMode="surface"`, lowest latency), API 26+ Activity PiP, and PNG frame snapshots.
+```mermaid
+graph TD
+  APP["Your NitroUI app"]
 
-5. **Binary `ArrayBuffer` DataChannels & Pre-Listener Event Buffering**
-   - Binary SCTP payloads pass directly as `ArrayBuffer` (no Base64 encoding; platform buffers are copied across the native boundary).
-   - Early ICE candidates, remote tracks, and incoming DataChannel messages are buffered natively until the first listener subscribes, preventing React `useEffect` timing races.
+  COMPAT["nitro-ui-webrtc-web-compat<br/>TypeScript only"]
+  CORE["nitro-ui-webrtc<br/>core"]
+  VIEW["nitro-ui-webrtc-view"]
+  PROC["nitro-ui-webrtc-processors"]
+  SCREEN["nitro-ui-webrtc-screen"]
+  E2EE["nitro-ui-webrtc-e2ee"]
 
-6. **Two-Tier TypeScript DX (`nitro-ui-webrtc`, `nitro-ui-webrtc/hooks`, `nitro-ui-webrtc/web-compat`)**
-   - **Headless Core (`nitro-ui-webrtc`):** Mobile-native TypeScript API plus simulcast/codec helpers (`createSimulcastEncodings`, `prioritizeCodecs` keeping `RTX`/`RED`/`ULPFEC` paired after preferred codecs + FMTP ranking), with zero top-level React or UI imports.
-   - **React 19 Hooks (`nitro-ui-webrtc/hooks`):** Optional subpath (`react` is an optional peerDependency) providing `useUserMedia` (monotonic request-ID race protection), `usePeerConnectionState` (receiver seeding and ended-track cleanup), `useConnectionStats` (in-flight guard, nominated-pair RTT, bitrate deltas), `useAudioRoute`, and `useAudioLevel`.
-   - **W3C Compatibility Shim (`nitro-ui-webrtc/web-compat`):** Pure-TS W3C layer exposing `RTCPeerConnection` (shared `MediaStream` per `streamId`, end-of-candidates handling, current/pending SDP descriptions, `canTrickleIceCandidates`), wrapped `RTCRtpSender` / `RTCRtpReceiver` / `RTCRtpTransceiver` (`maxBitrate` <-> `maxBitrateBps`, `getCapabilities`, `streams` <-> `streamIds`), `MediaStream` (`EventTarget` + `clone()`), `MediaStreamTrack` (`getSettings`, `applyConstraints`, `getCapabilities`, `clone`, `contentHint`), `RTCDataChannel`, W3C constraint normalization in `navigator.mediaDevices`, and `registerWebRTCGlobals()`.
+  SPI["NitroWebRTCSPI<br/>C ABI, Swift, Kotlin"]
+  ENGINE["Chromium WebRTC M159<br/>WebRTC.xcframework / libwebrtc.aar"]
 
-7. **Pluggable Native Extension Points & Opaque Cryptor Handle Registry**
-   - **Native RTP E2EE (`NitroFrameCryptorBridge` v2 + Opaque Handle Registry):** Native cryptor plugins register their `NitroFrameCryptorBridge*` pointer via the C ABI symbols `nitro_webrtc_register_frame_cryptor_bridge(int64_t rawPtr)` / `nitro_webrtc_unregister_frame_cryptor_bridge(int64_t token)` (backed by `NitroWebRTCTrackRegistry` on iOS and `NitroCryptorHandleRegistry.cpp` + `WebRTCEngine.resolveCryptorBridge` on Android). `RtpSender.setNativeFrameEncryptor(token)` and `RtpReceiver.setNativeFrameDecryptor(token)` validate and resolve only registered opaque tokens (`0n` detaches), eliminating arbitrary JS raw-pointer dereferencing while keeping the pure-C `NitroFrameCryptorBridge` v2 ABI (`magic: 'NWC1'`, `retain`/`release` refcounting, `encryptV2`/`decryptV2` with `additional_data` and `csrcs`), gated by `supportsNativeFrameEncryption` / `supportsNativeFrameDecryption`.
-   - **Pre-Encode Video Filters:** `NitroWebRTCTrackRegistry.setFrameProcessorForTrackId:block:` (iOS) and `WebRTCEngine.setFrameProcessor(trackId, ...)` (Android) transform camera frames off the UI thread before encoding so both local preview and remote peers see the result.
-   - **Companion Packages:**
-     - `nitro-ui-webrtc-e2ee`: IETF RFC 9605 (`SFrame 1.0`) `AES_256_GCM_SHA512_128` / `AES_128_GCM_SHA256_128`, hardware-accelerated (ARMv8 AES/PMULL) / constant-time C++20 implementation (`KeyProvider`, `FrameCryptor` with sync & async off-UI-thread methods, replay protection, AAD binding, `EncryptedDataChannel`, H.264 Annex-B RTP framing).
-     - `nitro-ui-webrtc-processors`: Pre-encode Metal CoreImage with shared `CIContext` (iOS) and OpenGL ES 2.0 with `glFenceSync` + I420 fallback (Android) video filters, plus `AudioProcessor` registry exposing `AudioProcessor.isInPlaceAudioProcessingSupported`.
-     - `nitro-ui-webrtc-screen`: End-to-end screen capture (`ScreenCapture` → `MediaDevices.getVideoTrack(status.activeTrackId)` → `pc.addTrack(track)`): iOS ReplayKit in-app capture + Broadcast Extension App Group receiver, and Android zero-boilerplate `activityResultRegistry` + Android 14+ single-use token + synchronized Foreground Service.
+  APP --> COMPAT
+  APP --> CORE
+  APP --> VIEW
+  APP --> PROC
+  APP --> SCREEN
+  APP --> E2EE
+
+  COMPAT -->|"wraps the JS API"| CORE
+  VIEW -->|"video sinks"| SPI
+  PROC -->|"frame processors"| SPI
+  SCREEN -->|"external video source"| SPI
+  E2EE -->|"cryptor and transformer bridges"| SPI
+
+  CORE -->|"implements"| SPI
+  CORE -->|"links"| ENGINE
+```
+
+| Package | Native code | Role |
+| --- | --- | --- |
+| `nitro-ui-webrtc` | Swift, Kotlin | Owns the engine. Peer connections, tracks, DataChannels, audio session, and the SPI implementation. |
+| `nitro-ui-webrtc-view` | Swift, Kotlin | Draws a track. Attaches a video sink through the SPI. |
+| `nitro-ui-webrtc-processors` | Swift, Kotlin | Filters frames before encoding. Registers a frame processor through the SPI. |
+| `nitro-ui-webrtc-screen` | Swift, Kotlin | Captures the screen. Pushes frames into an external video source created through the SPI. |
+| `nitro-ui-webrtc-e2ee` | C++20, plus a Swift CryptoKit shim | Encrypts frames. Registers cryptor and transformer bridges through the SPI. |
+| `nitro-ui-webrtc-web-compat` | None | Browser-shaped classes that wrap the core's JavaScript API. |
+
+Two rules keep this graph simple:
+
+1. **Only the core links Chromium.** On iOS, every other package depends on the `NitroWebRTCSPI` SwiftPM product, which contains no Chromium headers or types. A plugin compiles without the engine and cannot collide with its symbols.
+2. **Plugins never depend on each other.** The view does not know about filters, and filters do not know about encryption. They meet only at a track id.
+
+On Android the Kotlin SPI passes Chromium's own `org.webrtc.VideoFrame` and `EglBase` types through, because Android plugins need the engine's GL context and frame buffers. The core re-exports the engine's Java classes, so plugins still declare no engine dependency of their own.
+
+### Inside one package
+
+Every native package has the same three layers:
+
+```
+src/specs/*.nitro.ts      TypeScript declarations of each HybridObject
+nitrogen/generated/       Bindings generated by Nitrogen (checked in)
+ios/  android/  cpp/      The Swift, Kotlin or C++ implementation
+```
+
+The TypeScript spec is the source of truth. `bun run specs` regenerates the bindings, and CI fails if the checked-in output is stale.
+
+## Threads
+
+```mermaid
+flowchart LR
+  subgraph UI["Main thread (UI and JavaScript)"]
+    JS["Your code"]
+    HO["Native object handles<br/>cached state"]
+  end
+
+  subgraph LIB["Library threads"]
+    SIG["Signaling"]
+    CAP["Capture"]
+    AUD["Audio"]
+    REN["Render"]
+  end
+
+  subgraph CR["Chromium threads"]
+    CSIG["Signaling thread<br/>SDP, state machine"]
+    CWRK["Worker threads<br/>encode, decode, pacing"]
+    CNET["Network thread<br/>ICE, DTLS, SRTP, SCTP"]
+  end
+
+  SCREENOUT["Display"]
+
+  JS -->|"sync call"| HO
+  HO -->|"createOffer, setLocalDescription, ..."| SIG
+  SIG --> CSIG
+  CSIG -->|"promise result, events"| HO
+
+  CAP -->|"camera frames, frame processors"| CWRK
+  AUD -->|"session, routes"| CWRK
+  CWRK <--> CNET
+  CWRK -->|"decoded frames"| REN
+  REN --> SCREENOUT
+```
+
+**Main thread.** Your JavaScript and the JavaScript-facing side of every native object. Calls made here either read cached state or hand work to another thread and return.
+
+**Library threads.** The core owns four serial queues:
+
+| Purpose | iOS queue | Android thread |
+| --- | --- | --- |
+| Signaling | `com.nitroui.webrtc.signaling` | `NitroWebRTC-Signaling` |
+| Capture | `com.nitroui.webrtc.capture` | `NitroWebRTC-Capture` |
+| Audio | `com.nitroui.webrtc.audio` | `NitroWebRTC-Audio` |
+| Render | `com.nitroui.webrtc.render` | `NitroWebRTC-Render` |
+
+Android adds two small helpers, `NitroWebRTC-AudioLevel` and `NitroWebRTC-Snapshot`.
+
+**Chromium threads.** The engine's own signaling, worker and network threads. The library never runs application work on them, with one deliberate exception: frame encryption callbacks, which must run where the encoded frame is.
+
+### What this means for an API call
+
+| You call | What happens |
+| --- | --- |
+| `pc.connectionState`, `pc.signalingState`, `channel.readyState` | A cached value is returned immediately. Native observers keep the cache current. The call never waits on the signaling thread. |
+| `pc.createOffer()`, `setLocalDescription()`, `setRemoteDescription()`, `addIceCandidate()` | The work is queued to the signaling thread and a promise is returned. In the benchmark suite the call holds the main thread for well under a millisecond. |
+| `channel.sendBinary(buffer)` | The bytes are handed to the engine and the call returns whether they were queued. |
+| `MediaDevices.getUserMedia()` | Capture starts on the capture thread. The promise resolves with track handles. |
+| `<RTCVideoView track={track} />` | The view receives a track id. Native code attaches a sink, and frames flow decoder to render thread to display. |
+| A listener you registered | Called on the main thread, with plain values or handles. |
+
+Engine start-up, which includes creating the peer connection factory and initializing SSL, also runs off the main thread when the app launches. On Android it is triggered by an activity initializer declared in the core's `package.json`.
+
+### The path of a video frame
+
+```mermaid
+flowchart LR
+  CAM["Camera or screen"] --> P["Frame processors<br/>ordered by stage"]
+  P --> ENC["Encoder"]
+  ENC --> X["Frame encryption<br/>optional"]
+  X --> NET["Packetize, SRTP, network"]
+  NET --> D["Frame decryption<br/>optional"]
+  D --> DEC["Decoder"]
+  DEC --> SINK["Video sinks"]
+  SINK --> VIEW["RTCVideoView"]
+```
+
+Frame processors run in a fixed order: track-specific processors first, then processors registered for all local tracks, each group sorted by stage (pre-process, segmentation, effects, overlay, post-process) and then by registration order. A processor can pass a frame through, replace it, or drop it.
+
+Because filters sit before the encoder, the local preview and the remote peer see the same picture. Because encryption sits after the encoder and before packetization, a server in the middle can route packets but cannot read frames.
+
+## Native objects: identity and lifetime
+
+Every class you import from `nitro-ui-webrtc` is a Nitro `HybridObject`: a JavaScript object backed by a native one.
+
+### Identity
+
+There is one JavaScript wrapper per live native object. Ask for the same sender twice and you get the same object:
+
+```ts
+const sender = pc.addTrack(track)
+pc.getSenders()[0] === sender // true
+sender.track === track // true
+```
+
+The core keeps a weak cache from native object to wrapper on both platforms. The cache does not keep anything alive. It only guarantees that while a wrapper exists, it is the one you get.
+
+### Who keeps what alive
+
+| Object | Kept alive by | Ends when |
+| --- | --- | --- |
+| `PeerConnection` | Your reference | `close()`, or garbage collection. Both close its DataChannels, remove listeners, and close the native connection on the signaling thread. |
+| `RtpSender` and its track | The `PeerConnection`, while the sender is active | `removeTrack()` or `close()`. Capture keeps running even if your code drops its own reference to the track. |
+| Local `VideoTrack` / `AudioTrack` | Your reference and any sender | `stop()`. |
+| Remote track | Your reference | `stop()`, or garbage collection. |
+| `DataChannel` | Your reference | `close()` on the channel, or `close()` on its connection, which closes every channel it created or received. |
+| Video view | The UI tree | Unmount. On iOS the view also detaches its sink when it leaves the window, unless Picture-in-Picture is active. |
+| Screen capture | The `ScreenCapture` session | `stopCapture()`. |
+| Frame cryptor attachment | The attachment returned by `attachFrameCryptor()` | `detach()`. |
+
+Garbage collection is a safety net. It runs when the JavaScript engine decides to, not when your call ends. Close and stop things yourself.
+
+### Seeing leaks as numbers
+
+Native objects report their approximate size to the JavaScript engine, so the collector knows a small wrapper may hold a large native resource. And `WebRTCDebug.getStats()` counts what is alive right now:
+
+```ts
+WebRTCDebug.getStats()
+// {
+//   chromiumMilestone: 'M159',
+//   platformEngine: 'Chromium WebRTC (iOS)',
+//   supportsNativeFrameEncryption: true,
+//   activePeerConnections: 0,
+//   activeVideoTracks: 0,
+//   activeAudioTracks: 0,
+//   activeDataChannels: 0,
+//   activeVideoViews: 0,
+// }
+```
+
+After a call ends, every count should return to where it started. The example app's Diagnostics screen and the on-device test suite both check this.
+
+### Events that arrive before you listen
+
+A remote peer can send ICE candidates, tracks, data channels and messages before your code has attached a listener. The native side holds these and delivers them, in order, to the first listener you attach. You do not need to register listeners in a particular order to avoid losing events.
+
+## The plugin interface: `NitroWebRTCSPI`
+
+The SPI is what lets five packages extend the core without linking the engine. It has three faces over the same registries:
+
+| Face | Where | For |
+| --- | --- | --- |
+| C ABI | `packages/nitro-ui-webrtc/spi/c` | Frame cryptor and encoded frame transformer registries. Usable from C, C++, Swift and Kotlin/JNI. |
+| Swift | `packages/nitro-ui-webrtc/spi/swift` | `NitroWebRTCSPI.shared`: video sinks, frame processors, external video sources, bridge registration. |
+| Kotlin | `com.margelo.nitro.webrtc.spi.NitroWebRTCSPI` | The same hooks, plus the shared `EglBase`, executors, app context and current Activity. |
+
+It offers four extension points:
+
+1. **Video sinks** receive every frame of a track. The video view is a sink.
+2. **Frame processors** see and may change each local frame before encoding. The filters package is a processor.
+3. **External video sources** create a track and accept frames you push. Screen capture is an external source.
+4. **Encoded frame bridges** encrypt or transform frames after encoding and before decoding. The E2EE package is a bridge.
+
+On iOS, the core registers itself as the SPI provider when the engine starts. If a plugin calls the SPI first, the SPI looks the core's bootstrap class up by name once and asks it to register. If the core is not linked at all, sinks and processors become no-ops and creating an external source throws, so a plugin fails cleanly.
+
+## The engine bridge
+
+The engine is upstream Chromium WebRTC, built from the M159 release branch. Its media, ICE, DTLS and codec pipelines are untouched. The build adds a few small entry points to the platform SDK wrappers so that native code outside the engine can supply frame encryption:
+
+| Platform | Entry points added to the SDK wrapper |
+| --- | --- |
+| iOS | `setNativeFrameEncryptorPointer:`, `setNativeFrameDecryptorPointer:`, `setNativeFrameTransformerPointer:` |
+| Android | `RtpSender.setNitroFrameEncryptorBridge(long)`, `RtpReceiver.setNitroFrameDecryptorBridge(long)`, `setNativeFrameTransformerPointer(long)` |
+
+The core does not assume these exist. It checks at runtime, with `responds(to:)` on iOS and reflection on Android, and reports the result as `supportsNativeFrameEncryption` and `supportsNativeFrameTransform` on each sender and receiver. A build against an engine without the hooks still makes calls. It just cannot encrypt frames.
+
+### How a cryptor reaches the engine
+
+```mermaid
+sequenceDiagram
+  participant JS as JavaScript
+  participant P as Plugin (native)
+  participant R as SPI registry (C)
+  participant C as Core
+  participant E as Chromium
+
+  P->>R: register bridge struct
+  R-->>P: opaque token
+  P-->>JS: token
+  JS->>C: sender.setNativeFrameTransformer(token)
+  C->>R: resolve and retain token
+  R-->>C: validated pointer
+  C->>E: install on the sender
+  E->>P: transform(frame) on an engine thread
+```
+
+Three design choices matter here:
+
+- **JavaScript never holds a pointer.** It holds a token that only the registry can turn into a pointer. Passing an arbitrary number fails with an error instead of dereferencing it.
+- **The bridge is a plain C struct.** It starts with a magic number, a version and (for transformers) its size, followed by a context pointer and function pointers. There are no C++ classes or vtables across the boundary, so the plugin and the engine can be built with different compilers and standard libraries.
+- **Lifetime is reference counted.** The struct carries `retain` and `release` callbacks. The engine holds a reference for as long as a sender or receiver uses the bridge, so detaching from JavaScript while a frame is mid-flight is safe.
+
+There are two bridge shapes:
+
+| Bridge | Magic | Engine interface | Sees |
+| --- | --- | --- | --- |
+| `NitroEncodedFrameTransformerBridge` | `NWT1` | `FrameTransformerInterface` | The whole encoded frame with codec, keyframe flag, SSRC and timestamp. May modify, pass through or drop. |
+| `NitroFrameCryptorBridge` | `NWC1` | `FrameEncryptorInterface` / `FrameDecryptorInterface` | The frame payload with media type, SSRC and additional authenticated data. |
+
+The E2EE package prefers the transformer bridge, because exact codec metadata lets it handle each codec correctly, and falls back to the cryptor bridge on an engine that only has that one.
+
+Details of how the engine is built, pinned and verified are in [`engine/README.md`](./engine/README.md).
+
+## Design principles
+
+- **The main thread makes decisions. Native threads move media.** No frame, sample or packet crosses into JavaScript on the hot path.
+- **State reads are free.** Anything you might read during a render is cached and returned synchronously.
+- **Native objects, typed.** Tracks, senders and channels are objects with methods, not ids you look up.
+- **Fail closed.** A filter or cryptor that cannot do its job drops the frame. It never sends the unprocessed one.
+- **Small core, optional everything else.** Each plugin can be left out without touching the others.
+- **Say what is not there.** Each capability has a runtime flag or a documented limit.

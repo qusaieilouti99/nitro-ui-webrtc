@@ -2,7 +2,17 @@
 
 ## 0.1.0
 
-### Minor Changes
+First public release. A native `<RTCVideoView />` for NitroUI that draws `nitro-ui-webrtc` video tracks.
 
-- Initial `0.x` native `<RTCVideoView />` renderer for NitroUI (`AVSampleBufferDisplayLayer` on iOS, shared `EglBase` `TextureView`/`SurfaceView` on Android, Picture-in-Picture, and PNG frame snapshots).
-- Move `nitro-core`, `nitro-ui-renderer`, and `react` to `peerDependencies`.
+### Highlights
+
+- **One component.** `<RTCVideoView track={videoTrack} />` with `mirror`, `objectFit` (`cover` or `contain`), `onFirstFrameRendered` and `onVideoSizeChanged`.
+- **Picture-in-Picture.** `startPiP()` and `stopPiP()` on the view ref. On iOS, `enablePiP` also floats the video by itself when the app is left mid-call.
+- **Snapshots.** `captureFrameToFile()` writes the frame on screen to a PNG and resolves with its path.
+- **iOS renderer.** `AVSampleBufferDisplayLayer` fed from a serial render queue that always shows the latest frame, with a zero-copy path for hardware-decoded frames.
+- **Android renderer.** `TextureView` (default) or `SurfaceView`, chosen with `androidRenderMode`, drawing on the EGL context shared with the core engine.
+
+### Platform notes
+
+- On Android, `startPiP()` puts the whole Activity into Picture-in-Picture (API 26+), `stopPiP()` resolves without doing anything, and `enablePiP` has no effect. The Activity must declare `android:supportsPictureInPicture="true"`.
+- `captureFrameToFile()` rejects until the view has drawn its first frame.

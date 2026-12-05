@@ -1,29 +1,14 @@
-# `nitro-ui-webrtc-processors`
+# nitro-ui-webrtc-processors
 
-**Pre-encode GPU video filters for [`nitro-ui-webrtc`](../nitro-ui-webrtc/README.md).**
+Real-time camera filters for [`nitro-ui-webrtc`](https://www.npmjs.com/package/nitro-ui-webrtc), applied on the GPU before the encoder, so your preview and the other side of the call see the same picture.
 
----
+[![npm](https://img.shields.io/npm/v/nitro-ui-webrtc-processors.svg)](https://www.npmjs.com/package/nitro-ui-webrtc-processors)
+![stability: experimental](https://img.shields.io/badge/stability-experimental-f59e0b.svg)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/LICENSE)
 
-## How Video Processing Works
+> **Stability: Experimental.** The filter set and API may change in any release.
 
-`VideoProcessor` attaches into `nitro-ui-webrtc`'s **local camera and screen capture pipeline** before frames enter Chromium's `RTCVideoSource`:
-
-```text
-Camera / Screen -> VideoProcessor (Metal / OpenGL ES 3.0) -> RTCVideoSource -> Local <RTCVideoView>
-                                                                             -> Hardware Encoder -> Remote Peer
-```
-
-Because processing runs **pre-encode** and **off NitroUI's UI thread**:
-- Both your local `<RTCVideoView />` and remote peers see the filtered video.
-- It only affects **local** video tracks (remote decoded tracks are not modified).
-- You can apply, change, or clear filters before or after `pc.addTrack(videoTrack)` with no SDP renegotiation.
-
-### Native Video Engines
-- **iOS:** Metal-backed CoreImage filters with pooled NV12 output buffers and color-space attachment preservation (resources flushed on `clearFilter`).
-- **Android:** OpenGL ES 3.0/2.0 GPU shader pipeline with pooled FBOs and CPU I420 fallback (resources released on `clearFilter`).
-- **Built-in filters:** `'none' | 'blur' | 'noir' | 'sepia' | 'pixelate' | 'vivid' | 'invert'` (intensity `0.0` to `1.0`).
-
----
+One call turns a filter on. The work happens on the capture thread, per frame, without touching JavaScript.
 
 ## Installation
 
@@ -32,67 +17,82 @@ bun add nitro-ui-webrtc nitro-ui-webrtc-processors
 bun run nitro-ui prepare
 ```
 
----
+| Peer dependency | Version |
+| --- | --- |
+| `nitro-ui-webrtc` | `>=0.1.0 <1.0.0` |
+| `nitro-core` | `>=1.0.0-alpha.0` |
 
-## Usage
+iOS 16.0 or newer. No extra permissions beyond the camera.
 
-Apply a filter to any live local `VideoTrack` (or pass `'*'` to apply to all local tracks):
+## Example
 
-```tsx
-import { useEffect } from 'react'
-import type { VideoTrack } from 'nitro-ui-webrtc'
-import { RTCVideoView } from 'nitro-ui-webrtc-view'
+```ts
+import { MediaDevices } from 'nitro-ui-webrtc'
 import {
   applyVideoFilter,
   clearVideoFilter,
-  type VideoFilterType,
+  getActiveVideoFilter,
 } from 'nitro-ui-webrtc-processors'
 
-export function FilteredPreview({
-  localVideo,
-  filter,
-  intensity = 0.85,
-}: {
-  localVideo?: VideoTrack
-  filter: VideoFilterType
-  intensity?: number
-}) {
-  useEffect(() => {
-    if (!localVideo) return
-    if (filter === 'none') {
-      clearVideoFilter(localVideo)
-    } else {
-      applyVideoFilter(localVideo, filter, intensity)
-    }
-    return () => {
-      clearVideoFilter(localVideo)
-    }
-  }, [localVideo, filter, intensity])
+const { videoTrack } = await MediaDevices.getUserMedia({ enableVideo: true })
+if (!videoTrack) throw new Error('No camera')
 
-  return <RTCVideoView track={localVideo} mirror objectFit="cover" layout={{ flex: 1 }} />
-}
+applyVideoFilter(videoTrack, 'blur', 0.6)
+
+getActiveVideoFilter(videoTrack) // 'blur'
+
+applyVideoFilter(videoTrack, 'sepia') // replaces blur, intensity defaults to 0.85
+
+clearVideoFilter(videoTrack)
 ```
 
-Or globally for every local video track:
+The filter follows the track. Anything that shows or sends that track, including `<RTCVideoView />` and every peer connection it is added to, gets the filtered frames.
 
-```ts
-applyVideoFilter('*', 'noir', 0.85)
-clearVideoFilter('*')
-```
+## API summary
 
----
+| Function | What it does |
+| --- | --- |
+| `applyVideoFilter(trackOrId, filter, intensity?)` | Turns a filter on for a track, replacing any filter already there. `intensity` is clamped to `0`–`1` and defaults to `0.85`. |
+| `clearVideoFilter(trackOrId)` | Turns the filter off. |
+| `getActiveVideoFilter(trackOrId)` | Returns the active filter name, or `'none'`. |
+| `VideoProcessor` | The underlying native object, with static `setFilter(trackId, filter, intensity?)`, `clearFilter(trackId)` and `getActiveFilter(trackId)`. |
 
-## API Reference
+`trackOrId` is a `VideoTrack`, any object with an `id`, or a track id string. Pass `'*'` to apply a filter to every local video track.
 
-| Export | Summary |
-|---|---|
-| `applyVideoFilter(trackOrId, filter, intensity?)` | Applies a pre-encode GPU filter to a local `VideoTrack`, a track ID string, or `'*'`. |
-| `clearVideoFilter(trackOrId)` | Removes any active video filter from that track (or `'*'`) and releases its GPU resources. |
-| `getActiveVideoFilter(trackOrId)` | Returns the active `VideoFilterType` for that track. |
-| `VideoProcessor` | Underlying Nitro v1 singleton (`setFilter`, `clearFilter`, `getActiveFilter`). |
+### Filters
 
-Want to plug in CoreML background segmentation or MediaPipe? See [`docs/PLUGINS.md`](../../docs/PLUGINS.md).
+| `VideoFilterType` | Look |
+| --- | --- |
+| `'none'` | No filter |
+| `'blur'` | Soft blur over the whole frame |
+| `'noir'` | High-contrast black and white |
+| `'sepia'` | Warm brown tone |
+| `'pixelate'` | Large square pixels |
+| `'vivid'` | Boosted color |
+| `'invert'` | Inverted colors |
+
+## Platform notes and limits
+
+- **iOS** uses CoreImage on the Metal device shared with the core engine. `noir` and `invert` are fixed looks there and ignore `intensity`.
+- **Android** uses a GLSL shader on the shared EGL context for texture frames, with a CPU path for I420 frames. Every filter honors `intensity`.
+- **It fails closed.** If a filter cannot produce a frame, for example when the buffer pool is exhausted, that frame is dropped. The unfiltered frame is never sent in its place.
+- **One built-in filter per track.** Applying a second filter replaces the first.
+- **Local tracks only.** Filters run before encoding, so they apply to what you capture and not to remote video.
+- **Whole-frame effects.** There is no person segmentation or background replacement. `blur` blurs everything.
+- The iOS Simulator has no camera, so there are no frames to filter there.
+
+## Writing your own processor
+
+These filters are built on the public frame processor hook in `nitro-ui-webrtc`. You can add your own native processor at any stage of the chain (pre-process, segmentation, effects, overlay, post-process). See the [plugin guide](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/docs/PLUGINS.md).
+
+## Learn more
+
+- [Getting started](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/docs/GETTING_STARTED.md)
+- [Plugin guide](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/docs/PLUGINS.md)
+- [Troubleshooting](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/docs/TROUBLESHOOTING.md)
+- [Example app](https://github.com/qusaieilouti99/nitro-ui-webrtc/tree/main/apps/example)
+- [Changelog](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/packages/nitro-ui-webrtc-processors/CHANGELOG.md)
 
 ## License
 
-MIT © [Qusai Eilouti](https://github.com/qusaieilouti99)
+MIT

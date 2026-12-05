@@ -2,7 +2,17 @@
 
 ## 0.1.0
 
-### Minor Changes
+First public release. Real-time camera filters for `nitro-ui-webrtc`, applied on the GPU before the encoder, so the local preview and the remote peer see the same picture.
 
-- Initial experimental `0.x` pre-encode GPU video filter plugin for `nitro-ui-webrtc` (Metal/CoreImage on iOS, OpenGL ES on Android).
-- Move `nitro-core` and `nitro-ui-webrtc` to `peerDependencies`.
+### Highlights
+
+- **Six looks.** `blur`, `noir`, `sepia`, `pixelate`, `vivid` and `invert`, each with an `intensity` from `0` to `1`.
+- **Three calls.** `applyVideoFilter(track, filter, intensity)`, `clearVideoFilter(track)` and `getActiveVideoFilter(track)`. Pass `'*'` to target every local track.
+- **iOS.** CoreImage on the Metal device shared with the core engine, with a bounded pixel buffer pool.
+- **Android.** A GLSL shader on the shared EGL context for texture frames, with a CPU path for I420 frames.
+- **Fails closed.** If a filter cannot produce a frame, the frame is dropped. An unfiltered frame is never sent in its place.
+
+### Platform notes
+
+- On iOS, `noir` and `invert` are fixed looks and ignore `intensity`. On Android every filter honors it.
+- One built-in filter is active per track at a time.

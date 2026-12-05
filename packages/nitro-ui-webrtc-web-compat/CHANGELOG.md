@@ -2,9 +2,18 @@
 
 ## 0.1.0
 
-### Minor Changes
+First public release. A browser-shaped WebRTC API on top of `nitro-ui-webrtc`, written in TypeScript with no native code of its own.
 
-- Extracted W3C WebRTC compatibility layer (`RTCPeerConnection`, `RTCDataChannel`, `RTCRtpSender`, `RTCRtpReceiver`, `RTCRtpTransceiver`, `RTCSessionDescription`, `RTCIceCandidate`, `MediaStream`, `MediaStreamTrack`, `mediaDevices`, and `registerWebRTCGlobals`) into a standalone plugin package.
-- Preserved native pre-listener buffering by attaching message, ICE candidate, track, and DataChannel native listeners lazily on first user handler registration.
-- Fixed `RTCDataChannel.close()` to guarantee exact-once `onclose` / `'close'` event delivery on iOS and Android.
-- Avoided unnecessary buffer copies in `RTCDataChannel.send()` for full-buffer `ArrayBufferView` inputs, delegated sender/receiver RTP capabilities when available, and forwarded `RTCPeerConnection.setConfiguration()` to native when supported.
+### Highlights
+
+- **The classes web SDKs expect.** `RTCPeerConnection`, `RTCSessionDescription`, `RTCIceCandidate`, `RTCDataChannel`, `RTCRtpSender`, `RTCRtpReceiver`, `RTCRtpTransceiver`, `MediaStream` and `MediaStreamTrack`, with `on…` handlers and `addEventListener`.
+- **`mediaDevices`.** `getUserMedia()` with W3C constraints (`facingMode`, `ideal` / `exact` / `min` / `max`) and `enumerateDevices()`.
+- **Opt-in globals.** `registerWebRTCGlobals()` installs the classes on `globalThis` and `navigator.mediaDevices` for SDKs that reach for them. Nothing is registered until you call it.
+- **Escape hatches.** Every wrapper exposes its native object (`nativePeerConnection`, `nativeChannel`, `nativeTrack`, `nativeSender`, `nativeReceiver`, `nativeTransceiver`), so you can drop down to the core API or render with `<RTCVideoView />`.
+- **No lost events.** Native listeners attach on first use, so candidates, tracks, channels and messages that arrive early are still delivered in order.
+
+### Platform notes
+
+- Video is drawn with `<RTCVideoView track={track.nativeTrack} />`. There is no `<video srcObject>`.
+- `RTCDataChannel.binaryType` is always `'arraybuffer'`, and `getUserMedia()` does not show the permission prompt. Call `MediaDevices.requestPermissions()` from `nitro-ui-webrtc` first.
+- `getDisplayMedia`, DTMF, `RTCRtpScriptTransform` and `generateCertificate` are not provided.

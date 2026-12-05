@@ -1,274 +1,215 @@
-# `nitro-ui-webrtc`
+# nitro-ui-webrtc
 
-**Chromium M150 WebRTC core for [NitroUI](https://nitro-ui.com), built on Nitro v1.**
+Chromium's WebRTC for [NitroUI](https://nitro-ui.com): peer connections, camera and microphone capture, DataChannels and audio routing as native modules, with the media kept off the UI thread.
 
-`nitro-ui-webrtc` is the headless WebRTC core for NitroUI. Media capture, encoding/decoding, signaling, ICE/DTLS/SCTP, and stats polling run off NitroUI's main UI thread on prebuilt upstream Chromium M150 binaries (see [`engine/README.md`](../../engine/README.md) for binary URLs, checksums, and enterprise Maven mirror overrides).
+[![npm](https://img.shields.io/npm/v/nitro-ui-webrtc.svg)](https://www.npmjs.com/package/nitro-ui-webrtc)
+![stability: beta](https://img.shields.io/badge/stability-beta-2563eb.svg)
+![engine: Chromium M159](https://img.shields.io/badge/engine-Chromium%20M159-2563eb.svg)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/LICENSE)
 
-All calls and DataChannels use standard WebRTC **DTLS-SRTP** / **DTLS-SCTP** transport encryption by default. Optional application-level SFrame E2EE (for untrusted SFUs) lives in [`nitro-ui-webrtc-e2ee`](../nitro-ui-webrtc-e2ee/README.md).
+> **Stability: Beta.** The API is settled for the `0.x` line. Breaking changes are still possible in a minor release and will be called out in the changelog.
 
-`nitro-ui-webrtc` has no dependency on [`nitro-ui-webrtc-view`](../nitro-ui-webrtc-view/README.md) and declares `react` (`>=19.0.0`) as an optional `peerDependency`:
-- Audio-only, voice-AI, and DataChannel apps only need `nitro-ui-webrtc`.
-- Video apps install `nitro-ui-webrtc-view` alongside it for `<RTCVideoView />`.
-- React apps import hooks from `nitro-ui-webrtc/hooks`.
+This is the headless core. It has no UI and does not need React. Add [`nitro-ui-webrtc-view`](https://www.npmjs.com/package/nitro-ui-webrtc-view) when you want to draw video.
 
----
+## Why
+
+- **Your UI thread stays free.** NitroUI runs JavaScript on the main thread. Signaling, capture, audio and rendering each run on their own native thread, and state such as `pc.connectionState` is a cached read that never waits on them.
+- **Native objects, not strings.** A camera is a `VideoTrack` you pass to a view. Binary DataChannel messages are `ArrayBuffer`s. There are no stream URLs and no Base64.
+- **A current engine.** It ships Chromium WebRTC M159 (`159.8154.0`) as a prebuilt binary, so there is nothing to compile.
 
 ## Installation
 
 ```bash
-# Headless core (audio, DataChannels, signaling, web-compat)
 bun add nitro-ui-webrtc
-
-# Add native <RTCVideoView /> for video rendering
-bun add nitro-ui-webrtc-view
-
 bun run nitro-ui prepare
 ```
 
----
+`nitro-ui prepare` links the native module into your iOS and Android projects. The engine binary is fetched and verified on the first native build.
 
-## Complete Two-Peer Call Example
+| Requirement | Version |
+| --- | --- |
+| NitroUI | `0.3.0` or newer |
+| `nitro-core` (peer dependency) | `>=1.0.0-alpha.0`, already present in a NitroUI app |
+| `react` (optional peer dependency) | `>=19.0.0`, only for `nitro-ui-webrtc/hooks` |
+| iOS | 16.0 or newer, built with a Swift 6.4 toolchain |
+| Android | Tested with `minSdk 26` and `compileSdk 36` |
 
-This component avoids SDP glare (`isCaller` decides who sends the offer), queues signals and ICE candidates that arrive before `setRemoteDescription`, checks permission status, and cleans up both audio and video tracks:
+### Permissions
 
-```tsx
-import { useEffect, useState } from 'react'
-import {
-  AudioSession,
-  MediaDevices,
-  PeerConnection,
-  RtpTransceiver,
-  createSimulcastEncodings,
-  prioritizeCodecs,
-  type AudioTrack,
-  type DataChannel,
-  type IceCandidate,
-  type SessionDescription,
-  type VideoTrack,
-} from 'nitro-ui-webrtc'
-import { RTCVideoView } from 'nitro-ui-webrtc-view'
+iOS, in `Info.plist`:
 
-type SignalMessage =
-  | { type: 'sdp'; sdp: SessionDescription }
-  | { type: 'ice'; candidate: IceCandidate }
-
-export function CallScreen({
-  isCaller,
-  sendSignal,
-  onSignal,
-}: {
-  isCaller: boolean
-  sendSignal: (msg: SignalMessage) => void
-  onSignal: (cb: (msg: SignalMessage) => void) => () => void
-}) {
-  const [localVideo, setLocalVideo] = useState<VideoTrack | undefined>(undefined)
-  const [remoteVideo, setRemoteVideo] = useState<VideoTrack | undefined>(undefined)
-
-  useEffect(() => {
-    let closed = false
-    let pc: PeerConnection | undefined
-    let channel: DataChannel | undefined
-    let capturedVideo: VideoTrack | undefined
-    let capturedAudio: AudioTrack | undefined
-    let remoteDescriptionReady = false
-    const pendingSignals: SignalMessage[] = []
-    const pendingIce: IceCandidate[] = []
-
-    function wireDataChannel(dc: DataChannel) {
-      channel = dc
-      dc.addOnTextMessageListener((text) => console.log('Text:', text))
-      dc.addOnBinaryMessageListener((buf) => console.log('Binary bytes:', buf.byteLength))
-    }
-
-    async function handleSignal(msg: SignalMessage) {
-      if (!pc) {
-        pendingSignals.push(msg)
-        return
-      }
-      if (msg.type === 'sdp') {
-        await pc.setRemoteDescription(msg.sdp)
-        remoteDescriptionReady = true
-        for (const c of pendingIce.splice(0)) {
-          await pc.addIceCandidate(c)
-        }
-        if (msg.sdp.type === 'offer') {
-          const answer = await pc.createAnswer()
-          await pc.setLocalDescription(answer)
-          sendSignal({ type: 'sdp', sdp: answer })
-        }
-      } else if (msg.type === 'ice') {
-        if (!remoteDescriptionReady) {
-          pendingIce.push(msg.candidate)
-        } else {
-          await pc.addIceCandidate(msg.candidate)
-        }
-      }
-    }
-
-    const unsubSignal = onSignal((msg) => {
-      handleSignal(msg).catch(console.error)
-    })
-
-    async function start() {
-      await AudioSession.configure({ mode: 'video-chat', defaultToSpeaker: true })
-      await AudioSession.setActive(true)
-
-      const perms = await MediaDevices.requestPermissions(true, true)
-      if (perms.camera !== 'granted' || perms.microphone !== 'granted') {
-        return
-      }
-
-      const media = await MediaDevices.getUserMedia({
-        enableVideo: true,
-        enableAudio: true,
-        video: { facing: 'front', width: 1280, height: 720, fps: 30 },
-      })
-      if (closed) {
-        media.videoTrack?.stop()
-        media.audioTrack?.stop()
-        return
-      }
-      capturedVideo = media.videoTrack
-      capturedAudio = media.audioTrack
-      setLocalVideo(media.videoTrack)
-
-      pc = new PeerConnection({
-        iceServers: [{ urls: ['stun:stun.l.google.com:19302'] }],
-      })
-
-      if (media.videoTrack) {
-        const tx = pc.addTransceiver(media.videoTrack, {
-          direction: 'sendrecv',
-          sendEncodings: createSimulcastEncodings('hd'),
-        })
-        const caps = RtpTransceiver.getCapabilities('video')
-        // Keeps video/rtx, video/red, video/ulpfec paired right after preferred video codecs.
-        // Note: if you also use native RTP media E2EE without requireFrameEncryption, prefer video/H264.
-        tx.setCodecPreferences(
-          prioritizeCodecs(caps, ['video/H264', 'video/AV1'], {
-            preferredFmtpSubstrings: ['profile-level-id=42e01f'],
-          })
-        )
-      }
-      if (media.audioTrack) {
-        pc.addTrack(media.audioTrack, ['local-stream'])
-      }
-
-      pc.addOnTrackListener((ev) => {
-        if (ev.track.kind === 'video') setRemoteVideo(ev.track as VideoTrack)
-      })
-      pc.addOnIceCandidateListener((candidate) => {
-        if (candidate) sendSignal({ type: 'ice', candidate })
-      })
-
-      if (isCaller) {
-        wireDataChannel(pc.createDataChannel('chat', { ordered: true }))
-        const offer = await pc.createOffer()
-        await pc.setLocalDescription(offer)
-        sendSignal({ type: 'sdp', sdp: offer })
-      } else {
-        pc.addOnDataChannelListener(wireDataChannel)
-      }
-
-      // Replay any signals that arrived while camera/PeerConnection were initializing
-      for (const msg of pendingSignals.splice(0)) {
-        await handleSignal(msg)
-      }
-    }
-
-    start().catch(console.error)
-
-    return () => {
-      closed = true
-      unsubSignal()
-      capturedVideo?.stop()
-      capturedAudio?.stop()
-      channel?.close()
-      pc?.close()
-      AudioSession.setActive(false).catch(() => {})
-    }
-  }, [isCaller, onSignal, sendSignal])
-
-  return (
-    <RTCVideoView
-      track={remoteVideo ?? localVideo}
-      mirror={remoteVideo === undefined}
-      objectFit="cover"
-      layout={{ flex: 1 }}
-    />
-  )
-}
+```xml
+<key>NSCameraUsageDescription</key>
+<string>The camera is used for video calls.</string>
+<key>NSMicrophoneUsageDescription</key>
+<string>The microphone is used for calls.</string>
 ```
 
----
+Android, in `AndroidManifest.xml`:
 
-## W3C Compatibility Layer (`nitro-ui-webrtc/web-compat`)
-
-For browser/Node WebRTC SDKs (OpenAI Realtime, Gemini Live, `mediasoup-client`, LiveKit JS, Cloudflare Calls), call `registerWebRTCGlobals()` once at startup:
-
-```ts
-import { registerWebRTCGlobals } from 'nitro-ui-webrtc/web-compat'
-
-registerWebRTCGlobals()
-// Registers RTCPeerConnection, RTCSessionDescription, RTCIceCandidate, RTCDataChannel,
-// RTCRtpSender, RTCRtpReceiver, RTCRtpTransceiver, MediaStream, MediaStreamTrack,
-// and navigator.mediaDevices on globalThis.
+```xml
+<uses-permission android:name="android.permission.INTERNET" />
+<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+<uses-permission android:name="android.permission.CAMERA" />
+<uses-permission android:name="android.permission.RECORD_AUDIO" />
+<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 ```
 
-Highlights:
-- **Shared `MediaStream` per `streamId`:** Remote audio and video tracks sharing the same SDP `a=msid` automatically populate a single `MediaStream` instance (`onaddtrack`/`onremovetrack` + `clone()`).
-- **Wrapped `RTCRtpSender` / `RTCRtpReceiver` / `RTCRtpTransceiver`:** Wraps `track` as W3C `MediaStreamTrack`, maps `maxBitrate` <-> `maxBitrateBps`, populates `transactionId`/`codecs`/`headerExtensions`/`rtcp`, accepts `streams` in `addTransceiver`, and exposes static `getCapabilities(kind)`.
-- **`MediaStreamTrack` & `navigator.mediaDevices`:** Supports `getSettings()`, `getConstraints()`, `getCapabilities()`, `applyConstraints()`, `clone()`, `contentHint`, `getSupportedConstraints()`, and full `{ ideal, exact, min, max }` constraint normalization.
-- **W3C signaling details:** Handles `addIceCandidate(undefined)`, `addIceCandidate(null)`, and `{ candidate: '' }` end-of-candidates cleanly, exposes `currentLocalDescription`/`pendingLocalDescription`/`currentRemoteDescription`/`pendingRemoteDescription`/`canTrickleIceCandidates`/`setConfiguration()`, and ensures `RTCDataChannel.close()` emits `onclose`/`'close'`.
+## Example
 
----
-
-## API Reference
-
-| Export | Summary |
-|---|---|
-| `PeerConnection` | Unified Plan connection: tracks, transceivers, DataChannels, offer/answer, ICE, stats, and listeners. |
-| `MediaDevices` | `checkPermissions`, `requestPermissions`, `enumerateDevices`, `getUserMedia`, `getVideoTrack(trackId)`. |
-| `VideoTrack` | `id`, `enabled`, `readyState`, `isLocal`, `getSettings`, `switchCamera`, `setZoom`, `setTorch`, `applyConstraints`, `stop`. |
-| `AudioTrack` | `id`, `enabled`, `readyState`, `volume`, `stop`, `addOnAudioLevelListener` *(real PCM16 RMS on Android; stub on iOS)*. |
-| `DataChannel` | Binary `ArrayBuffer` (no Base64) and text SCTP transport with pre-listener buffering. |
-| `RtpSender` | `id`, `track`, `supportsNativeFrameEncryption`, `replaceTrack`, `getParameters`, `setParameters`, `getStats`, `setNativeFrameEncryptor` *(accepts opaque handle tokens registered via `nitro_webrtc_register_frame_cryptor_bridge` or `0n` to detach)*. |
-| `RtpReceiver` | `id`, `track`, `supportsNativeFrameDecryption`, `getStats`, `setNativeFrameDecryptor` *(accepts opaque handle tokens registered via `nitro_webrtc_register_frame_cryptor_bridge` or `0n` to detach)*. |
-| `RtpTransceiver` | `direction`, `sender`, `receiver`, `setCodecPreferences`, `RtpTransceiver.getCapabilities(kind)`, `stop`. |
-| `AudioSession` | `configure`, `setActive`, `getAvailableRoutes`, `selectRoute`, `addOnRouteChangeListener` *(CallKit/Telecom `manualAudioSession`, Android `AudioFocusRequest` + Bluetooth/BLE Audio)*. |
-| `createSimulcastEncodings`, `prioritizeCodecs` | Presets: `'low-bandwidth'`, `'hd'`, `'fhd'`, `'svc-l3t3'`; codec ordering keeping `RTX`/`RED`/`ULPFEC` paired after preferred video codecs + optional `preferredFmtpSubstrings`. |
-| `WebRTCDebug` | `WebRTCDebug.getStats()` returns active native instance counts. |
-| React 19 hooks (`nitro-ui-webrtc/hooks`) | Optional subpath (`react >= 19.0.0` optional peerDependency): `useUserMedia` (race-safe request IDs + permission check), `usePeerConnectionState` (receiver seeding + ended-track cleanup), `useConnectionStats` (in-flight guard, nominated-pair RTT, bitrate deltas), `useAudioRoute`, `useAudioLevel` *(real RMS on Android)*. |
-| W3C shim (`nitro-ui-webrtc/web-compat`) | `registerWebRTCGlobals()`, `RTCPeerConnection`, `RTCRtpSender`/`Receiver`/`Transceiver`, `MediaStream`, `MediaStreamTrack`, `RTCDataChannel`, `mediaDevices`. Does not auto-request permissions. |
-
----
-
-## CallKit & Android Telecom Handoff
-
-OS call screens and VoIP push managers stay in standalone CallKit/Telecom libraries. Set `manualAudioSession: true` so `nitro-ui-webrtc` yields OS audio activation to your CallKit or Telecom controller:
+`signaling` below stands for your own transport, such as a WebSocket. WebRTC does not define one.
 
 ```ts
-await AudioSession.configure({ mode: 'voice-chat', manualAudioSession: true })
+import { AudioSession, MediaDevices, PeerConnection, type VideoTrack } from 'nitro-ui-webrtc'
 
-// Inside your CallKit didActivate / Telecom active callback:
+// Ask first. getUserMedia() never shows the permission prompt by itself.
+await MediaDevices.requestPermissions(true, true)
+
+const { audioTrack, videoTrack } = await MediaDevices.getUserMedia({
+  enableAudio: true,
+  enableVideo: true,
+  video: { facing: 'front', width: 1280, height: 720, fps: 30 },
+})
+
+await AudioSession.configure({ mode: 'video-chat', defaultToSpeaker: true, allowBluetooth: true })
 await AudioSession.setActive(true)
 
-// Inside your CallKit didDeactivate / Telecom ended callback:
+const pc = new PeerConnection({
+  iceServers: [{ urls: ['stun:stun.l.google.com:19302'] }],
+})
+
+if (audioTrack) pc.addTrack(audioTrack, ['call'])
+if (videoTrack) pc.addTrack(videoTrack, ['call'])
+
+pc.addOnIceCandidateListener((candidate) => {
+  // `undefined` means gathering has finished.
+  if (candidate) signaling.send({ type: 'candidate', candidate })
+})
+
+pc.addOnTrackListener((event) => {
+  if (event.track.kind === 'video') showRemoteVideo(event.track as VideoTrack)
+})
+
+const offer = await pc.createOffer()
+await pc.setLocalDescription(offer)
+signaling.send({ type: 'offer', description: offer })
+
+// When the answer and the remote candidates arrive:
+//   await pc.setRemoteDescription(answer)
+//   await pc.addIceCandidate(candidate)
+```
+
+Clean up when the call ends. Native capture and connections live until you close them:
+
+```ts
+pc.close()
+audioTrack?.stop()
+videoTrack?.stop()
 await AudioSession.setActive(false)
 ```
 
-On iOS, `manualAudioSession: true` sets `RTCAudioSession.useManualAudio = true` and forwards `setActive(true/false)` to `audioSessionDidActivate` / `audioSessionDidDeactivate`. On Android, it prevents `AudioSession` from overriding `AudioManager` mode.
+### DataChannels
 
----
+```ts
+const channel = pc.createDataChannel('chat', { ordered: true })
 
-## Companion Plugins
+channel.addOnStateChangeListener((state) => {
+  if (state === 'open') channel.sendText('hello')
+})
+channel.addOnTextMessageListener((text) => console.log(text))
+channel.addOnBinaryMessageListener((data: ArrayBuffer) => console.log(data.byteLength))
 
-- [`nitro-ui-webrtc-view`](../nitro-ui-webrtc-view/README.md): Hardware-accelerated `<RTCVideoView />`
-- [`nitro-ui-webrtc-e2ee`](../nitro-ui-webrtc-e2ee/README.md): IETF RFC 9605 (`SFrame 1.0`: `AES_256_GCM_SHA512_128` / `AES_128_GCM_SHA256_128`) hardware-accelerated / constant-time C++20 encryption for DataChannels and RTP media
-- [`nitro-ui-webrtc-processors`](../nitro-ui-webrtc-processors/README.md): Pre-encode Metal & OpenGL ES 2.0 GPU video filters + `AudioProcessor`
-- [`nitro-ui-webrtc-screen`](../nitro-ui-webrtc-screen/README.md): End-to-end iOS ReplayKit (in-app + Broadcast Extension App Group) & Android `MediaProjection` screen sharing
-- [Plugin Authoring Guide](../../docs/PLUGINS.md): Build your own replaceable native plugins
+channel.sendBinary(new Uint8Array([1, 2, 3]).buffer)
+```
+
+### React hooks
+
+```tsx
+import { useUserMedia, usePeerConnectionState } from 'nitro-ui-webrtc/hooks'
+
+const media = useUserMedia({ constraints: { enableAudio: true, enableVideo: true } })
+const { connectionState, remoteTracks } = usePeerConnectionState(pc)
+```
+
+`useUserMedia` requests permissions itself and stops its tracks when the component unmounts.
+
+## API summary
+
+| Export | What it is |
+| --- | --- |
+| `PeerConnection` | `createOffer`, `createAnswer`, `setLocalDescription`, `setRemoteDescription`, `addIceCandidate`, `setConfiguration`, `restartIce`, `getStats`, `addTrack`, `removeTrack`, `addTransceiver`, `getSenders`, `getReceivers`, `getTransceivers`, `createDataChannel`, `close`, and `addOn…Listener` methods for ICE candidates, tracks, data channels, negotiation, and each state. Unified Plan only. |
+| `MediaDevices` | Static `enumerateDevices`, `checkPermissions`, `requestPermissions(camera, microphone)`, `getUserMedia(constraints)`, and `getVideoTrack(trackId)` for tracks created natively, such as a screen capture. |
+| `VideoTrack` | `getSettings`, `switchCamera`, `setZoom`, `setTorch`, `applyConstraints`, `isLocal`, plus everything on `MediaStreamTrack`. |
+| `AudioTrack` | `volume` and `addOnAudioLevelListener(intervalMs, listener)`, plus everything on `MediaStreamTrack`. |
+| `MediaStreamTrack` | `id`, `kind`, `label`, `muted`, `readyState`, settable `enabled`, `stop`, `addOnEndedListener`, `addOnMuteChangeListener`. |
+| `DataChannel` | `sendText`, `sendBinary`, `bufferedAmount`, `bufferedAmountLowThreshold`, `readyState`, `close`, and listeners for text, binary, state and buffered-amount-low. |
+| `RtpSender` / `RtpReceiver` | `replaceTrack`, `getParameters`, `setParameters`, `getStats`, and the native frame encryption and frame transform hooks used by plugins. |
+| `RtpTransceiver` | `mid`, `direction`, `currentDirection`, `setCodecPreferences`, `stop`, and static `getSenderCapabilities`, `getReceiverCapabilities`, `getCapabilities`. |
+| `AudioSession` | Static `configure`, `setActive`, `getAvailableRoutes`, `selectRoute`, `selectRouteById`, `addOnRouteChangeListener`. |
+| `WebRTCDebug` | Static `getStats()`: engine milestone and live counts of peer connections, tracks, data channels and video views. |
+| `createSimulcastEncodings(preset)` | Send encodings for `'low-bandwidth'`, `'hd'` (default), `'fhd'` or `'svc-l3t3'`. |
+| `prioritizeCodecs(capabilities, mimeTypes)` | Reorders codec capabilities for `setCodecPreferences`. |
+| `nitro-ui-webrtc/hooks` | `useUserMedia`, `usePeerConnectionState`, `useConnectionStats`, `useAudioLevel`, `useAudioRoute`. |
+
+Every `addOn…Listener` method returns a subscription with `remove()`.
+
+### Configuration
+
+```ts
+const pc = new PeerConnection({
+  iceServers: [
+    { urls: ['stun:stun.example.com:3478'] },
+    { urls: ['turn:turn.example.com:3478'], username: 'user', credential: 'secret' },
+  ],
+  iceTransportPolicy: 'all', // or 'relay' to force TURN
+  bundlePolicy: 'max-bundle',
+  continualGatheringPolicy: 'gather-continually',
+})
+```
+
+`requireFrameEncryption: true` is for end-to-end encrypted calls with [`nitro-ui-webrtc-e2ee`](https://www.npmjs.com/package/nitro-ui-webrtc-e2ee). Set it on both peers and attach cryptors to every sender and receiver before media flows.
+
+## Behavior worth knowing
+
+- **Early events are kept.** ICE candidates, track events, incoming data channels and channel messages that arrive before you attach a listener are buffered and delivered, in order, to the first listener.
+- **Promises resolve off the UI thread.** `createOffer`, `setLocalDescription` and the other negotiation calls run on the signaling thread and resolve when it is done.
+- **One wrapper per native object.** While a native track, sender or channel is alive you get the same JavaScript object for it every time, so `===` comparisons work.
+- **Senders keep capture alive.** A `PeerConnection` holds its active senders and their tracks, so sending continues even if your code drops its own references.
+- **Errors say what happened.** `getUserMedia()` rejects with messages prefixed `PERMISSION_DENIED:` or `HARDWARE_UNAVAILABLE:`.
+
+## Platform notes and limits
+
+- **iOS Simulator.** There is no camera, so `getUserMedia()` returns a live video track that carries no frames. Use a device for video.
+- **Audio levels.** On Android, `addOnAudioLevelListener` reports real levels for the local microphone and `0` for remote tracks. On iOS the listener registers but no levels are emitted yet.
+- **CallKit and Telecom.** Pass `manualAudioSession: true` to `AudioSession.configure()` when the system owns the audio session.
+- **Background audio on iOS.** Add `audio` (and `voip` if you use it) to `UIBackgroundModes` to keep a call alive in the background.
+- **Android R8.** Keep rules for the engine ship with the package and are merged automatically.
+
+## Extending it
+
+Native plugins attach to the core through `NitroWebRTCSPI`, a small C ABI with Swift and Kotlin facades: video sinks, pre-encode frame processors, external video sources, frame cryptors and encoded frame transformers. See the [plugin guide](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/docs/PLUGINS.md).
+
+## Related packages
+
+| Package | What it adds |
+| --- | --- |
+| [`nitro-ui-webrtc-view`](https://www.npmjs.com/package/nitro-ui-webrtc-view) | `<RTCVideoView />`, Picture-in-Picture, snapshots |
+| [`nitro-ui-webrtc-web-compat`](https://www.npmjs.com/package/nitro-ui-webrtc-web-compat) | Browser-shaped `RTCPeerConnection` API for web SDKs |
+| [`nitro-ui-webrtc-processors`](https://www.npmjs.com/package/nitro-ui-webrtc-processors) | GPU camera filters applied before encoding |
+| [`nitro-ui-webrtc-screen`](https://www.npmjs.com/package/nitro-ui-webrtc-screen) | Screen sharing as a video track |
+| [`nitro-ui-webrtc-e2ee`](https://www.npmjs.com/package/nitro-ui-webrtc-e2ee) | SFrame end-to-end encryption |
+
+## Learn more
+
+- [Getting started](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/docs/GETTING_STARTED.md): from install to a first call
+- [Signaling and TURN](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/docs/SIGNALING_AND_TURN.md)
+- [Troubleshooting](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/docs/TROUBLESHOOTING.md)
+- [Architecture](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/ARCHITECTURE.md)
+- [Engine](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/engine/README.md): where the Chromium binary comes from
+- [Example app](https://github.com/qusaieilouti99/nitro-ui-webrtc/tree/main/apps/example)
+- [Changelog](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/packages/nitro-ui-webrtc/CHANGELOG.md)
 
 ## License
 
-MIT © [Qusai Eilouti](https://github.com/qusaieilouti99)
+MIT

@@ -1,4 +1,4 @@
 dependencies {
-  // Upstream Chromium WebRTC M150 E2EE AAR is provided by `nitro-ui-webrtc`.
+  // Upstream Chromium WebRTC AAR is provided by `nitro-ui-webrtc`.
   implementation("androidx.annotation:annotation:1.9.1")
 }

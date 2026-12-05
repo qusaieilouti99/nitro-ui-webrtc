@@ -1,197 +1,213 @@
 <div align="center">
 
-# `nitro-ui-webrtc`
+# nitro-ui-webrtc
 
-### Chromium WebRTC for [NitroUI](https://nitro-ui.com)
+### Video calls for [NitroUI](https://nitro-ui.com).
+
+Chromium's WebRTC as native modules, with the media kept off the UI thread.
 
 [![CI](https://github.com/qusaieilouti99/nitro-ui-webrtc/actions/workflows/ci.yml/badge.svg)](https://github.com/qusaieilouti99/nitro-ui-webrtc/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/nitro-ui-webrtc.svg)](https://www.npmjs.com/package/nitro-ui-webrtc)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![NitroUI](https://img.shields.io/badge/NitroUI-0.3.x-7c3aed.svg)](https://nitro-ui.com)
-[![Engine](https://img.shields.io/badge/Chromium-M150-2563eb.svg)](./engine/README.md)
+[![NitroUI](https://img.shields.io/badge/NitroUI-0.3.0-7c3aed.svg)](https://nitro-ui.com)
+[![Engine](https://img.shields.io/badge/Chromium-M159-2563eb.svg)](./engine/README.md)
 
 </div>
-
----
-
-## Live Demo
-
-Recorded on a physical **iPhone 15** running NitroUI `0.3.0`:
 
 <div align="center">
 <table>
   <tr>
     <td align="center" width="33%">
       <a href="./docs/media/demo-live-call-filters.mp4">
-        <img src="./docs/media/demo-live-call-filters.gif" width="240" alt="Live WebRTC call with pre-encode GPU filters" />
+        <img src="./docs/media/demo-live-call-filters.gif" width="240" alt="A live call with camera filters applied before encoding" />
       </a><br />
-      <b>Live Call &amp; GPU Filters</b><br />
-      <sub>Pre-encode filters · PiP preview</sub><br />
-      <a href="./docs/media/demo-live-call-filters.mp4">Watch MP4</a>
+      <b>A live call</b><br />
+      <sub>Camera looks, applied before the encoder</sub>
     </td>
     <td align="center" width="33%">
       <a href="./docs/media/demo-live-e2ee.mp4">
-        <img src="./docs/media/demo-live-e2ee.gif" width="240" alt="Optional native RTP media E2EE with mid-call toggle and key rotation" />
+        <img src="./docs/media/demo-live-e2ee.gif" width="240" alt="End-to-end encryption toggled during a call, with a key rotation" />
       </a><br />
-      <b>Optional Media E2EE &amp; Chat</b><br />
-      <sub>SFrame AES-256-GCM · live toggle &amp; key rotation</sub><br />
-      <a href="./docs/media/demo-live-e2ee.mp4">Watch MP4</a>
+      <b>Encryption you can watch</b><br />
+      <sub>SFrame on and off mid-call, with key rotation</sub>
     </td>
     <td align="center" width="33%">
       <a href="./docs/media/demo-encrypted-messages.mp4">
-        <img src="./docs/media/demo-encrypted-messages.gif" width="240" alt="Encrypted DataChannel wire inspector showing plaintext vs ciphertext" />
+        <img src="./docs/media/demo-encrypted-messages.gif" width="240" alt="A message shown as typed text and as the bytes sent on the wire" />
       </a><br />
-      <b>Encrypted DataChannel</b><br />
-      <sub>Plaintext vs. SFrame ciphertext on the wire</sub><br />
-      <a href="./docs/media/demo-encrypted-messages.mp4">Watch MP4</a>
+      <b>Encrypted messages</b><br />
+      <sub>From what you typed to the bytes on the wire</sub>
     </td>
   </tr>
 </table>
+<sub>Recorded on an iPhone 15 running the example app in this repository.</sub>
 </div>
 
----
+## What it is
 
-## What This Is
+A set of six packages that bring WebRTC to NitroUI apps on iOS and Android.
 
-A modular WebRTC library for **NitroUI + Nitro v1 + Static Hermes**, backed by prebuilt upstream Chromium M150 binaries for iOS and Android (see [`engine/README.md`](./engine/README.md) for binary versions and checksums).
+- **A current engine.** Chromium WebRTC M159, shipped as a prebuilt binary. Nothing to compile.
+- **Media off the UI thread.** NitroUI runs your JavaScript on the main thread. Signaling, capture, audio, encoding and rendering each run on their own native thread, so a call never competes with your UI.
+- **Native objects instead of strings.** A camera is a `VideoTrack` you hand to `<RTCVideoView />`. A binary message is an `ArrayBuffer`. No stream URLs, no Base64.
+- **Take only what you need.** The core is headless. The view, filters, screen sharing, encryption and browser-style API are separate packages.
 
-Because NitroUI runs JavaScript synchronously on the main UI thread, media capture, encoding/decoding, GPU filters, ICE/DTLS/SCTP, and optional frame encryption all run on native background threads. Video tracks are passed directly to `<RTCVideoView track={videoTrack} />` (no `stream.toURL()` strings), and binary DataChannels pass `ArrayBuffer` directly (no Base64).
+## Quick start
 
----
+You need a NitroUI `0.3.0` app. On iOS that means iOS 16 or newer and a Swift 6.4 toolchain.
 
-## Feature Status & Honest Limitations
-
-| Feature | Package | iOS | Android |
-|---|---|---|---|
-| **Voice & video calls, simulcast, codec selection** | `nitro-ui-webrtc` | Ready | Ready |
-| **Binary & text DataChannels (`ArrayBuffer`)** | `nitro-ui-webrtc` | Ready | Ready |
-| **W3C `web-compat` shim (`RTCPeerConnection`, `MediaStream`, etc.)** | `nitro-ui-webrtc/web-compat` | Ready | Ready |
-| **Audio routing, focus & CallKit / Telecom handoff** | `nitro-ui-webrtc` | Ready | Ready |
-| **Native `<RTCVideoView />`, PiP, PNG snapshots** | `nitro-ui-webrtc-view` | Ready | Ready |
-| **Pre-encode GPU video filters** | `nitro-ui-webrtc-processors` | Ready | Ready |
-| **Screen sharing (in-app & system broadcast / `MediaProjection`)** | `nitro-ui-webrtc-screen` | Ready | Ready |
-| **Optional SFrame E2EE (DataChannels & RTP media)** | `nitro-ui-webrtc-e2ee` | Opt-in | Opt-in |
-| **Microphone audio level metering (`useAudioLevel`)** | `nitro-ui-webrtc` | Stub only | Ready |
-| **In-place pre-Opus audio DSP (`AudioProcessor`)** | `nitro-ui-webrtc-processors` | Not supported on stock ADM | Not supported on stock ADM |
-
-**Important notes:**
-- **Standard encryption vs. optional E2EE:** Every WebRTC call is **already encrypted on the wire by default** using DTLS-SRTP (audio/video) and DTLS-SCTP (DataChannels). In a direct 1:1 peer-to-peer call, nobody on the network can read your call without installing `nitro-ui-webrtc-e2ee`. Only add `nitro-ui-webrtc-e2ee` if your calls go through an **SFU / media server** that you don't want decrypting media — it is **off by default** and requires your app to exchange keys and wire `KeyProvider` + `FrameCryptor` / `EncryptedDataChannel`. See [`packages/nitro-ui-webrtc-e2ee/README.md`](./packages/nitro-ui-webrtc-e2ee/README.md).
-- **Audio DSP & iOS audio levels:** `AudioProcessor.isInPlaceAudioProcessingSupported` returns `false` on the default Chromium audio device module. `useAudioLevel` computes real PCM16 RMS levels on Android and currently emits a placeholder stub on iOS.
-
----
-
-## Packages
-
-Install only what your app uses — core has no dependency on `nitro-ui-webrtc-view` or React:
-
-| Package | What it does |
-|---|---|
-| [`nitro-ui-webrtc`](./packages/nitro-ui-webrtc/README.md) | Headless WebRTC core, `web-compat` shim, optional React 19 hooks (`nitro-ui-webrtc/hooks`) |
-| [`nitro-ui-webrtc-view`](./packages/nitro-ui-webrtc-view/README.md) | Native `<RTCVideoView />`, Picture-in-Picture, PNG snapshots |
-| [`nitro-ui-webrtc-e2ee`](./packages/nitro-ui-webrtc-e2ee/README.md) | Optional C++20 IETF RFC 9605 (`SFrame 1.0`) E2EE for DataChannels and RTP media |
-| [`nitro-ui-webrtc-processors`](./packages/nitro-ui-webrtc-processors/README.md) | Pre-encode GPU video filters (`blur`, `noir`, `sepia`, `pixelate`, `vivid`, `invert`) |
-| [`nitro-ui-webrtc-screen`](./packages/nitro-ui-webrtc-screen/README.md) | iOS ReplayKit (in-app + Broadcast Extension) and Android `MediaProjection` screen sharing |
-
----
-
-## Quick Start
+**1. Install**
 
 ```bash
-# Headless core (audio, DataChannels, signaling — no UI/React required)
-bun add nitro-ui-webrtc
-
-# Add native video rendering when you need <RTCVideoView />
-bun add nitro-ui-webrtc-view
-
-# Optional plugins (install only what you use)
-bun add nitro-ui-webrtc-e2ee nitro-ui-webrtc-processors nitro-ui-webrtc-screen
-
-# Autolink native dependencies
+bun add nitro-ui-webrtc nitro-ui-webrtc-view
 bun run nitro-ui prepare
 ```
 
-<details>
-<summary><b>Required Permissions: iOS (<code>Info.plist</code>) &amp; Android (<code>AndroidManifest.xml</code>)</b></summary>
+**2. Declare the camera and microphone**
 
-**iOS (`Info.plist`):**
+iOS, in `Info.plist`:
+
 ```xml
 <key>NSCameraUsageDescription</key>
-<string>Camera access is required for live WebRTC video calls.</string>
+<string>The camera is used for video calls.</string>
 <key>NSMicrophoneUsageDescription</key>
-<string>Microphone access is required for live WebRTC audio calls.</string>
-<key>UIBackgroundModes</key>
-<array>
-  <string>audio</string>
-</array>
+<string>The microphone is used for calls.</string>
 ```
 
-**Android (`AndroidManifest.xml`):**
+Android, in `AndroidManifest.xml`:
+
 ```xml
 <uses-permission android:name="android.permission.INTERNET" />
-<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 <uses-permission android:name="android.permission.CAMERA" />
 <uses-permission android:name="android.permission.RECORD_AUDIO" />
 <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 ```
 
-</details>
+**3. Put your camera on screen**
 
-### Basic Camera & PeerConnection
+```tsx
+import { View } from 'nitro-ui-renderer'
+import { useUserMedia } from 'nitro-ui-webrtc/hooks'
+import { RTCVideoView } from 'nitro-ui-webrtc-view'
 
-```ts
-import { AudioSession, MediaDevices, PeerConnection } from 'nitro-ui-webrtc'
-
-await AudioSession.configure({ mode: 'video-chat', defaultToSpeaker: true })
-await AudioSession.setActive(true)
-
-const perms = await MediaDevices.requestPermissions(true, true)
-if (perms.camera === 'granted' && perms.microphone === 'granted') {
-  const media = await MediaDevices.getUserMedia({
-    enableVideo: true,
-    enableAudio: true,
-    video: { facing: 'front', width: 1280, height: 720, fps: 30 },
+export function App() {
+  const { videoTrack } = useUserMedia({
+    constraints: { enableVideo: true, enableAudio: true },
   })
 
-  const pc = new PeerConnection({
-    iceServers: [{ urls: ['stun:stun.l.google.com:19302'] }],
-  })
-  if (media.videoTrack) pc.addTrack(media.videoTrack, ['local'])
-  if (media.audioTrack) pc.addTrack(media.audioTrack, ['local'])
+  return (
+    <View layout={{ flex: 1 }}>
+      <RTCVideoView track={videoTrack} mirror objectFit="cover" layout={{ flex: 1 }} />
+    </View>
+  )
 }
 ```
 
-For full examples (two-peer signaling, `<RTCVideoView />`, E2EE, GPU filters, screen sharing, and `web-compat`), see each package's README above.
+Run it on a device. The iOS Simulator has no camera.
 
----
+**4. Make it a call**
 
-## Running the Example App & Tests
+```ts
+import { PeerConnection } from 'nitro-ui-webrtc'
 
-[`apps/example`](./apps/example) includes three screens: **Call** (local loopback or two-phone LAN room with GPU filters, chat, and optional E2EE), **Encrypted messages**, and **Screen share**. Tested on physical **iPhone 15** and **Samsung Galaxy S24 Ultra** (including cross-device calls).
+const pc = new PeerConnection({ iceServers: [{ urls: ['stun:stun.l.google.com:19302'] }] })
+if (videoTrack) pc.addTrack(videoTrack, ['call'])
+
+const offer = await pc.createOffer()
+await pc.setLocalDescription(offer)
+// Send `offer` to the other device over your own signaling.
+```
+
+The full walkthrough, with the answer side, ICE candidates and cleanup, is in [Getting started](./docs/GETTING_STARTED.md).
+
+## Packages
+
+| Package | What it adds | Stability | Install it when |
+| --- | --- | --- | --- |
+| [`nitro-ui-webrtc`](./packages/nitro-ui-webrtc/README.md) | Peer connections, camera and microphone, DataChannels, audio routing, React hooks | **Beta** | Always. Everything else builds on it. |
+| [`nitro-ui-webrtc-view`](./packages/nitro-ui-webrtc-view/README.md) | `<RTCVideoView />`, Picture-in-Picture, snapshots | **Beta** | You show video. |
+| [`nitro-ui-webrtc-web-compat`](./packages/nitro-ui-webrtc-web-compat/README.md) | `RTCPeerConnection`, `MediaStream`, `navigator.mediaDevices` | Experimental | You use a web SDK or port browser code. |
+| [`nitro-ui-webrtc-processors`](./packages/nitro-ui-webrtc-processors/README.md) | GPU camera filters applied before encoding | Experimental | You want camera looks. |
+| [`nitro-ui-webrtc-screen`](./packages/nitro-ui-webrtc-screen/README.md) | The screen as a video track | Experimental | You share the screen. |
+| [`nitro-ui-webrtc-e2ee`](./packages/nitro-ui-webrtc-e2ee/README.md) | SFrame end-to-end encryption for media and messages | Experimental | Media passes through a server you do not want reading it. |
+
+**Beta** means the API is settled for the `0.x` line, and a breaking change would be called out in the changelog. **Experimental** means the API may change in any release.
+
+All six packages are versioned `0.1.0` and published separately on npm.
+
+## The example app
+
+[`apps/example`](./apps/example) is a NitroUI app that uses every package.
+
+<div align="center">
+<img src="./docs/media/screenshot-home.png" width="200" alt="Example app home screen" />
+<img src="./docs/media/screenshot-live-call.png" width="200" alt="A live call in the example app" />
+<img src="./docs/media/screenshot-live-messages.png" width="200" alt="Messages during a call" />
+<img src="./docs/media/screenshot-live-e2ee.png" width="200" alt="The encryption panel during a call" />
+</div>
+
+| Screen | What it shows |
+| --- | --- |
+| **Call** | One live call with everything in it: camera looks, messages, encryption you can toggle, Picture-in-Picture, snapshots and audio output routes. It runs as a loopback on one phone, or between two phones on the same network. |
+| **Encrypted messages** | One message, from what you typed to the bytes on the wire. |
+| **Screen share** | The screen captured as a live video track, then sent like a camera. |
+| **Diagnostics** | Live native handle counts, a one-tap loopback check, and what this device supports. |
+
+Run it from the repository root:
 
 ```bash
 bun install
 bun run prepare:example
-bun run typecheck
-bun run test
-
-# Start the NitroUI bundler (:8081) and optional LAN signaling server (:9090)
-bun run example:start
-bun run example:signaling
-
-# Build and launch on iOS or Android
-bun run example:ios
-bun run example:android
+bun run example:ios       # or: bun run example:android
 ```
 
----
+For a call between two phones, start the small signaling server and enter its address in the app:
 
-## Further Reading
+```bash
+bun run example:signaling   # listens on port 9090
+```
 
-- [`ARCHITECTURE.md`](./ARCHITECTURE.md) — Threading model, native modules, and engine layout
-- [`engine/README.md`](./engine/README.md) — Prebuilt Chromium M150 release URLs, SHA-256 checksums, and build scripts
-- [`docs/PLUGINS.md`](./docs/PLUGINS.md) — Writing custom video processors, renderers, or C/C++/Rust E2EE plugins
-- [`CONTRIBUTING.md`](./CONTRIBUTING.md) & [`CHANGELOG.md`](./CHANGELOG.md)
+## Performance
+
+Measured by the on-device benchmark suite in [`apps/example/__tests__/perf.harness.tsx`](./apps/example/__tests__/perf.harness.tsx), on the iOS Simulator on Apple Silicon, with Chromium M159 and NitroUI `0.3.0`.
+
+| Measurement | Result |
+| --- | --- |
+| Time `createOffer()` holds the UI thread before handing off to the signaling thread | 0.043 ms |
+| SFrame AES-256-GCM encrypt, 16 KB frames | about 159.7 MB/s |
+| SFrame AES-256-GCM decrypt, 16 KB frames | about 106.2 MB/s |
+| Encrypt plus decrypt per 16 KB frame | about 0.25 ms |
+
+These are one machine's numbers, not a guarantee. A simulator uses the host CPU, so a phone will differ. The suite asserts that the `createOffer()` handoff stays under 10 ms, and you can run it on your own device:
+
+```bash
+bun run harness:ios       # or: bun run harness:android
+```
+
+## Guides
+
+| Guide | Read it for |
+| --- | --- |
+| [Getting started](./docs/GETTING_STARTED.md) | From install to a first call |
+| [Signaling and TURN](./docs/SIGNALING_AND_TURN.md) | Offer and answer, trickle ICE, glare, renegotiation, ICE restart |
+| [Integrations](./docs/INTEGRATIONS.md) | OpenAI Realtime, LiveKit, mediasoup and other web-first SDKs |
+| [E2EE threat model](./docs/E2EE_THREAT_MODEL.md) | What end-to-end encryption protects, and what it does not |
+| [Troubleshooting](./docs/TROUBLESHOOTING.md) | Simulator limits, build errors, Picture-in-Picture, screen sharing, leaks |
+| [Plugin guide](./docs/PLUGINS.md) | Writing a native plugin against `NitroWebRTCSPI` |
+| [Architecture](./ARCHITECTURE.md) | Packages, threads, object lifetimes and the engine bridge |
+| [Engine](./engine/README.md) | Where the Chromium binary comes from and how it is pinned |
+| [Contributing](./CONTRIBUTING.md) | Building, testing and releasing |
+| [Changelog](./CHANGELOG.md) | What shipped in each version |
+
+## Honest limits
+
+- **Microphone levels.** `AudioTrack.addOnAudioLevelListener()` reports real levels for the local microphone on Android. Remote tracks report `0` on Android, and iOS does not emit levels yet.
+- **Picture-in-Picture on Android** floats the whole Activity. On iOS it floats the video by itself.
+- **Screen sharing is video only.** Screen audio is not captured.
+- **End-to-end encryption is not audited.** It is tested against published vectors, and your app owns key exchange. See the [threat model](./docs/E2EE_THREAT_MODEL.md).
+- **The browser-style API is partial.** It covers what calling SDKs use most. The differences are listed in [Integrations](./docs/INTEGRATIONS.md).
+- **The iOS Simulator has no camera.** Use a device for video.
 
 ## License
 
-MIT © [Qusai Eilouti](https://github.com/qusaieilouti99)
+[MIT](./LICENSE)
