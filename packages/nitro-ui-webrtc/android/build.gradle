@@ -10,9 +10,9 @@ import java.util.zip.ZipFile
 //
 // Enterprises and air-gapped CI mirrors can override the GitHub Releases download by setting:
 //   -PnitroWebRtcMavenCoord=com.example:libwebrtc:M159-e2ee
-def nitroWebRtcVersion = "159.8154.0"
+def nitroWebRtcVersion = "159.8154.1"
 def nitroWebRtcUrl = "https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework/releases/download/${nitroWebRtcVersion}/libwebrtc.aar"
-def nitroWebRtcSha256 = "5cf87ec64d860e700d6c3eece410da045716c3fbec0d14b68735220556ff4207"
+def nitroWebRtcSha256 = "f95114b35e7a5d6ebe3f3e7e2845a69c55ad6dda0770ad892208fa93bbf97e2f"
 def nitroShortSha = nitroWebRtcSha256.take(12)
 
 def nitroWebRtcAndroidDir = (buildscript.sourceFile ?: file(".")).parentFile
@@ -144,6 +144,49 @@ if (nitroWebRtcMavenCoord.isEmpty()) {
                   outFile.withOutputStream { output -> output << input }
                 }
               }
+            }
+          }
+          // Verify extracted classes.jar ships jni_zero classes and required reflection/bridge targets.
+          def extractedJar = new File(tmpExtract, "classes.jar")
+          if (!extractedJar.isFile()) {
+            throw new GradleException("libwebrtc.aar (${nitroWebRtcVersion}) is missing classes.jar.")
+          }
+          new ZipFile(extractedJar).withCloseable { jarZip ->
+            def hasEntry = { String name -> jarZip.getEntry(name) != null }
+            if (hasEntry("org/jni_zero/NativeMethods.class")) {
+              def requiredJniClasses = [
+                "J/N.class",
+                "org/jni_zero/GEN_JNI.class",
+                "org/webrtc/PeerConnectionJni.class",
+                "org/webrtc/RtpSenderJni.class",
+                "org/webrtc/RtpReceiverJni.class",
+                "org/webrtc/NativeLifecycleLock.class",
+              ]
+              def missing = requiredJniClasses.findAll { !hasEntry(it) }
+              if (!missing.isEmpty()) {
+                throw new GradleException(
+                  "libwebrtc.aar (${nitroWebRtcVersion}) classes.jar is missing required jni_zero classes: ${missing}"
+                )
+              }
+            }
+            def readClassBytes = { String entryName ->
+              def entry = jarZip.getEntry(entryName)
+              if (entry == null) {
+                throw new GradleException("libwebrtc.aar (${nitroWebRtcVersion}) is missing ${entryName}")
+              }
+              jarZip.getInputStream(entry).withCloseable { it.bytes }
+            }
+            def transceiverBytes = new String(readClassBytes("org/webrtc/RtpTransceiver.class"), "ISO-8859-1")
+            if (!transceiverBytes.contains("lifecycleLock") && !transceiverBytes.contains("nativeRtpTransceiver")) {
+              throw new GradleException(
+                "libwebrtc.aar (${nitroWebRtcVersion}) RtpTransceiver lacks both lifecycleLock and nativeRtpTransceiver."
+              )
+            }
+            def senderBytes = new String(readClassBytes("org/webrtc/RtpSender.class"), "ISO-8859-1")
+            if (!senderBytes.contains("setNitroFrameEncryptorBridge") || !senderBytes.contains("setNativeFrameTransformerPointer")) {
+              throw new GradleException(
+                "libwebrtc.aar (${nitroWebRtcVersion}) RtpSender is missing Nitro bridge hooks."
+              )
             }
           }
           new File(tmpExtract, ".ready").text = nitroWebRtcSha256

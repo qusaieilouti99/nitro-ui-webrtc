@@ -465,8 +465,9 @@ struct HybridFrameCryptor::CryptorCore : std::enable_shared_from_this<CryptorCor
   std::atomic<uint64_t> decryptionFailures{0};
   std::atomic<uint64_t> keyRatchets{0};
 
-  // SSRC-keyed replay protection state (bounded to <= kMaxReplaySsrcsPerMediaType per mediaType,
-  // <= kMaxReplayWindows globally so simulcast streams never evict each other's 128-frame window).
+  // Authenticated-prefix replay protection state (1024-frame sliding window per
+  // (generation, keyId, counterPrefix, mediaType), bounded to <= kMaxReplayWindowsPerMediaType
+  // per mediaType and <= kMaxReplayWindows globally; never keyed on unauthenticated SSRCs).
   std::mutex replayMutex;
   std::unordered_map<ReplayKey, ReplayWindow, ReplayKeyHash> replayWindows;
   uint64_t replayAccessSeq{0};

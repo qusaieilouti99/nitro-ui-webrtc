@@ -21,8 +21,8 @@ jobs:
           test -z "$(git status --porcelain packages/*/nitrogen)"
       - name: Verify iOS and Android Chromium engine versions match
         run: |
-          IOS_VER=$(grep -oE 'exact:\s*"[0-9]+\.[0-9]+\.[0-9]+"' packages/nitro-ui-webrtc/Package.swift | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
-          ANDROID_VER=$(grep -oE 'nitroWebRtcVersion\s*=\s*"[0-9]+\.[0-9]+\.[0-9]+"' packages/nitro-ui-webrtc/android/build.gradle | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+          IOS_VER=$(grep -oE 'exact:\s*"[0-9]+\.[0-9]+\.[0-9]+"' packages/nitro-ui-webrtc/Package.swift | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)
+          ANDROID_VER=$(grep -oE 'nitroWebRtcVersion\s*=\s*"[0-9]+\.[0-9]+\.[0-9]+"' packages/nitro-ui-webrtc/android/build.gradle | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)
           echo "iOS engine version:     $IOS_VER"
           echo "Android engine version: $ANDROID_VER"
           if [ -z "$IOS_VER" ] || [ -z "$ANDROID_VER" ] || [ "$IOS_VER" != "$ANDROID_VER" ]; then

@@ -19,7 +19,7 @@ First public release. Six packages that bring Chromium's WebRTC to NitroUI apps 
 
 | | |
 | --- | --- |
-| Engine | Chromium WebRTC M159 (`159.8154.0`), prebuilt |
+| Engine | Chromium WebRTC M159 (`159.8154.1`), prebuilt |
 | NitroUI | `0.3.0` |
 | iOS | 16.0 or newer, Swift 6.4 toolchain |
 | Android | Built and tested with `minSdk 26`, `compileSdk 36` |

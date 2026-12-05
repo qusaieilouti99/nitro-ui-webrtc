@@ -121,14 +121,13 @@ There are two ways to arrange keys:
 
 | Mode | Use | Counter |
 | --- | --- | --- |
-| Per-participant (`setKey(participantId, key, keyIndex)`), the default | Each sender has its own key | One atomic counter per sender and key id, shared by every cryptor that uses that key, so two tracks never reuse a nonce |
-| Shared (`sharedKeyMode: true`, `setSharedKey(key, keyIndex)`) | One key for a group | Each sender cryptor takes a random 24-bit prefix and counts within it |
+| Per-participant (`setKey(participantId, key, keyIndex)`), the default | Each sender has its own key | One atomic counter per sender and key id inside a random 24-bit prefix subspace, shared by every cryptor on that slot (and deduplicated across reloads in-process) |
+| Shared (`sharedKeyMode: true`, `setSharedKey(key, keyIndex)`) | One key for a group | Each sender cryptor takes its own random 24-bit prefix and counts within it |
 
 **AES-GCM is broken by nonce reuse.** Two frames encrypted with the same key and the same counter reveal the relationship between their plaintexts and allow forgeries. The modes above exist to prevent that, and they have limits:
 
-- In shared mode, two senders collide if they draw the same 24-bit prefix. With a handful of senders that is very unlikely. It grows with the number of senders and the number of times they rejoin under the same key. For larger rooms, give each sender its **own key id** or use per-participant keys. Then no two senders ever share a key.
-- In shared mode, each sender can encrypt 2²⁹ frames per session under one key before its counter space is exhausted. At 30 frames per second of video that is months, but rotate keys long before it matters.
-- Never load the same per-participant key into two processes that both send. The counter is shared within one `KeyProvider`, not across devices.
+- Both modes allocate a random 24-bit counter prefix per load or session, which leaves 2²⁹ frames (~536M frames, months at 30 fps) before the subspace is exhausted. Two independent processes or restarts that reuse the exact same key collide with probability roughly *n*²/2²⁵ over *n* loads. Rotate keys on rejoin and give each sender its **own key** or **own key id** in larger rooms.
+- Never load the same per-participant key into two processes that both send simultaneously. The counter is shared within one `KeyProvider`, not across devices.
 - Use separate keys for separate purposes, such as media and messages, and for each direction of a call. The example app does both.
 
 ### Replay protection
@@ -138,7 +137,7 @@ The receiver keeps a 1024-frame sliding window for each authenticated stream. A 
 - A frame whose counter was already accepted is rejected, even if an SFU rewrites or reassigns SSRCs.
 - A frame older than the 1024-frame window is rejected.
 - The 1024-frame window absorbs simulcast layer interleaving, while keying on the authenticated counter prefix ensures recreating a sender cryptor with a fresh CSPRNG prefix never blacks out the receiver.
-- At most 16 windows per media type and 64 windows in total are tracked per cryptor, keeping memory bounded.
+- At most 16 windows per media type and 64 windows in total are tracked per cryptor, keeping memory bounded. Evicting a prefix window requires authentic frames from 17 or more distinct prefixes under the same key generation, after which frames from the evicted prefix would no longer be remembered.
 
 Replay protection is per receiving cryptor and lives in memory. It resets when the cryptor is recreated.
 

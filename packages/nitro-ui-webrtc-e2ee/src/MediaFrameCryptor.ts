@@ -118,8 +118,8 @@ export function isNativeMediaEncryptionSupported(
  * when available for exact codec/keyframe metadata, falling back to `setNativeFrameEncryptor`
  * on older Chromium M150 binaries.
  *
- * Strongly retains `cryptor` until `detach()` is called (plus a 250ms grace period for
- * v1 Chromium binaries), so ephemeral `RtpSender` wrapper GC never leaves a dangling pointer.
+ * Strongly retains `cryptor` until `detach()` is called or `sender` is garbage collected
+ * (plus a 250ms grace period for v1 Chromium binaries).
  */
 export function attachFrameCryptor(
   sender: RtpSenderLike,
@@ -198,8 +198,8 @@ export function attachFrameCryptor(
  * when available for exact codec/SSRC metadata, falling back to `setNativeFrameDecryptor`
  * on older Chromium M150 binaries.
  *
- * Strongly retains `cryptor` until `detach()` is called (plus a 250ms grace period for
- * v1 Chromium binaries), so ephemeral `RtpReceiver` wrapper GC never leaves a dangling pointer.
+ * Strongly retains `cryptor` until `detach()` is called or `receiver` is garbage collected
+ * (plus a 250ms grace period for v1 Chromium binaries).
  */
 export function attachFrameDecryptor(
   receiver: RtpReceiverLike,

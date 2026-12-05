@@ -12,13 +12,13 @@ Keeping them there means installing the library never clones build scripts or la
 
 | | |
 | --- | --- |
-| Engine release | `159.8154.0` |
+| Engine release | `159.8154.1` |
 | Chromium milestone | M159 |
 | Chromium branch | `branch-heads/8154` |
 | iOS artifact | `WebRTC.xcframework.zip`, with `WebRTC.dSYMs.zip` for symbolication |
 | Android artifact | `libwebrtc.aar`, with `arm64-v8a`, `armeabi-v7a` and `x86_64` |
 
-Release versions read `<milestone>.<branch>.<patch>`. So `159.8154.0` is milestone 159, branch 8154, first build.
+Release versions read `<milestone>.<branch>.<patch>`. So `159.8154.1` is milestone 159, branch 8154, patch 1.
 
 Each release also carries a `.sha256` file per artifact, the exact Chromium commit, and `BUILD_INFO_IOS.txt` and `BUILD_INFO_ANDROID.txt` describing how it was built.
 
@@ -27,7 +27,7 @@ Each release also carries a `.sha256` file per artifact, the exact Chromium comm
 The two files below are the source of truth. This page can go stale. They cannot.
 
 ```bash
-# iOS: the allowed version range of the XCFramework package
+# iOS: the pinned version of the XCFramework package
 grep -n "nitro-ui-webrtc-xcframework" packages/nitro-ui-webrtc/Package.swift
 
 # Android: the exact version and the SHA-256 the download must match
@@ -39,13 +39,13 @@ At `0.1.0` they say:
 ```swift
 .package(
   url: "https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework.git",
-  "159.8154.0"..<"159.8155.0"
+  exact: "159.8154.1"
 )
 ```
 
 ```groovy
-def nitroWebRtcVersion = "159.8154.0"
-def nitroWebRtcSha256 = "5cf87ec64d860e700d6c3eece410da045716c3fbec0d14b68735220556ff4207"
+def nitroWebRtcVersion = "159.8154.1"
+def nitroWebRtcSha256 = "f95114b35e7a5d6ebe3f3e7e2845a69c55ad6dda0770ad892208fa93bbf97e2f"
 ```
 
 At runtime, `WebRTCDebug.getStats().chromiumMilestone` returns `"M159"`.
@@ -56,7 +56,7 @@ At runtime, `WebRTCDebug.getStats().chromiumMilestone` returns `"M159"`.
 
 The core package declares the engine repository as a SwiftPM dependency. Xcode resolves it like any other package. The engine repository's own `Package.swift` declares the XCFramework as a binary target with a checksum, so SwiftPM refuses a download that does not match.
 
-The version range accepts patch rebuilds of the same Chromium branch and nothing else. Moving to a new milestone is always an explicit change in this repository.
+Both platforms pin the exact same engine release version (verified in CI). Moving to a new patch or milestone is always an explicit change in this repository.
 
 Only the core links the engine. The other packages build against `NitroWebRTCSPI`, which has no Chromium types in it.
 
@@ -79,13 +79,13 @@ The R8 and ProGuard keep rules the engine needs ship with the core package and a
 Host the AAR in a Maven repository you control and pass its coordinate:
 
 ```bash
-./gradlew assembleRelease -PnitroWebRtcMavenCoord=com.yourcompany:libwebrtc:159.8154.0
+./gradlew assembleRelease -PnitroWebRtcMavenCoord=com.yourcompany:libwebrtc:159.8154.1
 ```
 
 Or set it once in `gradle.properties`:
 
 ```properties
-nitroWebRtcMavenCoord=com.yourcompany:libwebrtc:159.8154.0
+nitroWebRtcMavenCoord=com.yourcompany:libwebrtc:159.8154.1
 ```
 
 With this property set, the download step is skipped and Gradle resolves the engine like any other dependency. The engine repository includes the tooling used to package the AAR as a Maven artifact, in its `maven/` directory.

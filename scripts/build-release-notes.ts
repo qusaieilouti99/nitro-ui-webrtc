@@ -73,7 +73,9 @@ function readEngineSummary(root: string): { nitroCore: string; nitroUI: string; 
   const swiftPkgPath = join(root, 'packages/nitro-ui-webrtc/Package.swift')
   if (existsSync(swiftPkgPath)) {
     const content = readFileSync(swiftPkgPath, 'utf8')
-    const match = content.match(/"(\d+\.\d+\.\d+)"\.\.<"(\d+\.\d+\.\d+)"/)
+    const match =
+      content.match(/exact:\s*"(\d+\.\d+\.\d+)"/) ??
+      content.match(/"(\d+\.\d+\.\d+)"\.\.<"(\d+\.\d+\.\d+)"/)
     if (match?.[1]) {
       chromium = `Chromium M${match[1].split('.')[0]} (\`${match[1]}\`)`
     }

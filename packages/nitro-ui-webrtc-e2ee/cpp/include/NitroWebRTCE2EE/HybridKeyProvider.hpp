@@ -21,11 +21,12 @@ namespace margelo::nitro::webrtce2ee {
  *
  * Nonce / Counter Safety:
  * - In per-participant mode (`sharedKeyMode == false`, recommended per RFC 9605), each
- *   `(participantId, keyIndex)` slot owns a shared atomic 53-bit monotonic counter starting
- *   from 0 so multiple `FrameCryptor` instances (e.g., audio + video senders for the same
- *   participant) never reuse an AES-GCM nonce and suffer zero random-prefix collision hazard.
- * - In room-shared key mode (`sharedKeyMode == true`), each sender derives a 24-bit
- *   SHA-256(participantId || CSPRNG) counter prefix (bits 29..52, leaving 2^29 = 536M frames
+ *   `(participantId, keyIndex)` slot owns a shared atomic counter within a CSPRNG 24-bit
+ *   prefix subspace (bits 29..52, leaving 2^29 = 536M frames per slot load), deduplicated
+ *   in-process across `clearKeys()` / `setKey()` reloads so multiple `FrameCryptor` instances
+ *   for the same participant never collide and reloads avoid restarting at frame 0.
+ * - In room-shared key mode (`sharedKeyMode == true`), each sender cryptor derives its own
+ *   24-bit SHA-256(participantId || CSPRNG) counter prefix (bits 29..52, leaving 2^29 frames
  *   per session inside JS safe integers). For large multi-sender rooms in `sharedKeyMode`,
  *   applications SHOULD assign each sender a unique 64-bit `keyIndex` (RFC 9605 KID) so
  *   HKDF derives cryptographically independent keys and base salts per sender.

@@ -15,7 +15,7 @@ This is the headless core. It has no UI and does not need React. Add [`nitro-ui-
 
 - **Your UI thread stays free.** NitroUI runs JavaScript on the main thread. Signaling, capture, audio and rendering each run on their own native thread, and state such as `pc.connectionState` is a cached read that never waits on them.
 - **Native objects, not strings.** A camera is a `VideoTrack` you pass to a view. Binary DataChannel messages are `ArrayBuffer`s. There are no stream URLs and no Base64.
-- **A current engine.** It ships Chromium WebRTC M159 (`159.8154.0`) as a prebuilt binary, so there is nothing to compile.
+- **A current engine.** It ships Chromium WebRTC M159 (`159.8154.1`) as a prebuilt binary, so there is nothing to compile.
 
 ## Installation
 

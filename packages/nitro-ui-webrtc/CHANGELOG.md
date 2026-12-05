@@ -17,6 +17,6 @@ First public release. Chromium's WebRTC (M159) as Nitro modules for NitroUI, wit
 
 ### Platform notes
 
-- Runs on the prebuilt Chromium WebRTC `159.8154.0` engine: an XCFramework through SwiftPM on iOS, and a SHA-256 verified AAR on Android.
+- Runs on the prebuilt Chromium WebRTC `159.8154.1` engine: an XCFramework through SwiftPM on iOS, and a SHA-256 verified AAR on Android.
 - `AudioTrack.addOnAudioLevelListener()` reports real levels for the local microphone on Android. Remote tracks report `0` on Android, and iOS does not emit levels yet.
 - The iOS Simulator has no camera, so `getUserMedia()` returns a live video track that carries no frames there.

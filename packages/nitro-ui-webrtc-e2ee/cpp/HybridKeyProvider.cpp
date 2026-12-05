@@ -148,9 +148,9 @@ void HybridKeyProvider::setKey(
   const auto keyOwner = resolveParticipantKey(participantId);
   std::lock_guard<std::mutex> lock(_mutex);
   auto& slot = _rings[keyOwner][idx];
-  // Always allocate a fresh CSPRNG 24-bit counter prefix when a slot is initialized or reloaded
-  // so rejoin, app relaunch, or `clearKeys()` + `setKey()` with an unchanged key never reuses
-  // AES-GCM (key, nonce) pairs from frame 0.
+  // Allocate a fresh CSPRNG 24-bit counter prefix (deduplicated within this provider across
+  // `clearKeys()` reloads) so rejoin, relaunch, or reloading an unchanged key avoids
+  // restarting from frame 0 (cross-process collision risk follows the 24-bit birthday bound).
   const uint32_t prefix24 = allocateSessionPrefix24Locked(keyOwner);
   const uint64_t counterBase = static_cast<uint64_t>(prefix24) << 29;
   slot.counterBase = counterBase;
