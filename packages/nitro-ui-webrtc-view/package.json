@@ -1,6 +1,6 @@
 {
   "name": "nitro-ui-webrtc-view",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Hardware-accelerated native NitroUI video renderer (<RTCVideoView />) for nitro-ui-webrtc",
   "author": "Qusai Eilouti",
   "license": "MIT",

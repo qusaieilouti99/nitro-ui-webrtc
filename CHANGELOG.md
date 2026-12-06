@@ -11,6 +11,13 @@ Each package also keeps its own changelog, which is what the GitHub Release for 
 - [`nitro-ui-webrtc-screen`](./packages/nitro-ui-webrtc-screen/CHANGELOG.md)
 - [`nitro-ui-webrtc-e2ee`](./packages/nitro-ui-webrtc-e2ee/CHANGELOG.md)
 
+## 0.1.1
+
+Release-pipeline and supply-chain hardening patch across all 6 packages. No runtime or API changes from `0.1.0`.
+
+- Migrated npm publishing to tokenless GitHub Actions OIDC Trusted Publishing with SLSA v1 provenance and disallowed bypass-2FA tokens on every package.
+- Upgraded CI and release workflows to Node 24-native actions with Gradle & SwiftPM caching (~3–4× faster native builds).
+
 ## 0.1.0
 
 First public release. Six packages that bring Chromium's WebRTC to NitroUI apps on iOS and Android, with the media kept off the UI thread.

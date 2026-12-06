@@ -1,5 +1,9 @@
 # nitro-ui-webrtc-web-compat
 
+## 0.1.1
+
+- Published via tokenless GitHub Actions OIDC Trusted Publishing with SLSA v1 provenance (no runtime or API changes from `0.1.0`).
+
 ## 0.1.0
 
 First public release. A browser-shaped WebRTC API on top of `nitro-ui-webrtc`, written in TypeScript with no native code of its own.

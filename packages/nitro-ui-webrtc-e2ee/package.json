@@ -1,6 +1,6 @@
 {
   "name": "nitro-ui-webrtc-e2ee",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Experimental RFC 9605 SFrame 1.0 End-to-End Encryption plugin for nitro-ui-webrtc",
   "author": "Qusai Eilouti",
   "license": "MIT",

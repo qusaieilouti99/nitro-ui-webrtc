@@ -1,5 +1,9 @@
 # nitro-ui-webrtc
 
+## 0.1.1
+
+- Published via tokenless GitHub Actions OIDC Trusted Publishing with SLSA v1 provenance (no runtime or API changes from `0.1.0`).
+
 ## 0.1.0
 
 First public release. Chromium's WebRTC (M159) as Nitro modules for NitroUI, with signaling, capture, audio and rendering work kept off the UI thread.

@@ -1,5 +1,9 @@
 # nitro-ui-webrtc-processors
 
+## 0.1.1
+
+- Published via tokenless GitHub Actions OIDC Trusted Publishing with SLSA v1 provenance (no runtime or API changes from `0.1.0`).
+
 ## 0.1.0
 
 First public release. Real-time camera filters for `nitro-ui-webrtc`, applied on the GPU before the encoder, so the local preview and the remote peer see the same picture.

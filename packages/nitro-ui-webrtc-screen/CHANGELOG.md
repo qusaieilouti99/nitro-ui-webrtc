@@ -1,5 +1,9 @@
 # nitro-ui-webrtc-screen
 
+## 0.1.1
+
+- Published via tokenless GitHub Actions OIDC Trusted Publishing with SLSA v1 provenance (no runtime or API changes from `0.1.0`).
+
 ## 0.1.0
 
 First public release. The screen captured as a live video track for `nitro-ui-webrtc`, sent and rendered like a camera.
