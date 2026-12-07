@@ -18,9 +18,9 @@
 #include <NitroModules/JNIConverter+Array.hpp>
 #include <NitroModules/JSIConverter+JArrayClass.hpp>
 #include <NitroWebRTC/private/JListenerSubscription.hpp>
-#include <NitroWebRTC/private/JAudioSessionConfig.hpp>
 #include <NitroModules/JNIConverter+Primitives.hpp>
 #include <NitroModules/JSIConverter+JNIPrimitives.hpp>
+#include <NitroWebRTC/private/JAudioSessionConfig.hpp>
 #include <NitroWebRTC/private/JAudioRouteKind.hpp>
 #include <NitroModules/JNIConverter+String.hpp>
 #include <NitroModules/JSIConverter+JString.hpp>
@@ -86,6 +86,8 @@ namespace margelo::nitro::webrtc {
     static jni::local_ref<JTypedPromise<void>> selectRoute(const jni::local_ref<JAudioRouteKind>& kind);
     static jni::local_ref<JTypedPromise<void>> selectRouteById(const jni::local_ref<jni::JString>& routeId);
     static jni::local_ref<JListenerSubscription> addOnRouteChangeListener(const jni::local_ref<JCallback<margelo::nitro::webrtc::JCallback_void_std__vector_AudioRoute_::JavaPart>>& listener);
+    static jboolean isNativeAudioProcessingSupported();
+    static void setNativeAudioBridge(jlong handle);
 
   protected:
     const std::shared_ptr<const HybridClass>& getHybridClass() override {

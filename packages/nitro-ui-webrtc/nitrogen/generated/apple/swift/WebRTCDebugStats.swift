@@ -13,16 +13,18 @@ public struct WebRTCDebugStats: Equatable, Hashable, Sendable {
   public let chromiumMilestone: String
   public let platformEngine: String
   public let supportsNativeFrameEncryption: Bool
+  public let supportsNativeAudioProcessing: Bool
   public let activePeerConnections: Double
   public let activeVideoTracks: Double
   public let activeAudioTracks: Double
   public let activeDataChannels: Double
   public let activeVideoViews: Double
 
-  public init(chromiumMilestone: String, platformEngine: String, supportsNativeFrameEncryption: Bool, activePeerConnections: Double, activeVideoTracks: Double, activeAudioTracks: Double, activeDataChannels: Double, activeVideoViews: Double) {
+  public init(chromiumMilestone: String, platformEngine: String, supportsNativeFrameEncryption: Bool, supportsNativeAudioProcessing: Bool, activePeerConnections: Double, activeVideoTracks: Double, activeAudioTracks: Double, activeDataChannels: Double, activeVideoViews: Double) {
     self.chromiumMilestone = chromiumMilestone
     self.platformEngine = platformEngine
     self.supportsNativeFrameEncryption = supportsNativeFrameEncryption
+    self.supportsNativeAudioProcessing = supportsNativeAudioProcessing
     self.activePeerConnections = activePeerConnections
     self.activeVideoTracks = activeVideoTracks
     self.activeAudioTracks = activeAudioTracks
@@ -31,8 +33,8 @@ public struct WebRTCDebugStats: Equatable, Hashable, Sendable {
   }
 
   @_spi(NitroCxx)
-  public static func init_cxx(_ chromiumMilestone: String, _ platformEngine: String, _ supportsNativeFrameEncryption: Bool, _ activePeerConnections: Double, _ activeVideoTracks: Double, _ activeAudioTracks: Double, _ activeDataChannels: Double, _ activeVideoViews: Double) -> Self {
-    return Self(chromiumMilestone: chromiumMilestone, platformEngine: platformEngine, supportsNativeFrameEncryption: supportsNativeFrameEncryption, activePeerConnections: activePeerConnections, activeVideoTracks: activeVideoTracks, activeAudioTracks: activeAudioTracks, activeDataChannels: activeDataChannels, activeVideoViews: activeVideoViews)
+  public static func init_cxx(_ chromiumMilestone: String, _ platformEngine: String, _ supportsNativeFrameEncryption: Bool, _ supportsNativeAudioProcessing: Bool, _ activePeerConnections: Double, _ activeVideoTracks: Double, _ activeAudioTracks: Double, _ activeDataChannels: Double, _ activeVideoViews: Double) -> Self {
+    return Self(chromiumMilestone: chromiumMilestone, platformEngine: platformEngine, supportsNativeFrameEncryption: supportsNativeFrameEncryption, supportsNativeAudioProcessing: supportsNativeAudioProcessing, activePeerConnections: activePeerConnections, activeVideoTracks: activeVideoTracks, activeAudioTracks: activeAudioTracks, activeDataChannels: activeDataChannels, activeVideoViews: activeVideoViews)
   }
 
   @_spi(NitroCxx)
@@ -48,6 +50,11 @@ public struct WebRTCDebugStats: Equatable, Hashable, Sendable {
   @_spi(NitroCxx)
   public borrowing func getSupportsNativeFrameEncryption_cxx() -> Bool {
     return self.supportsNativeFrameEncryption
+  }
+
+  @_spi(NitroCxx)
+  public borrowing func getSupportsNativeAudioProcessing_cxx() -> Bool {
+    return self.supportsNativeAudioProcessing
   }
 
   @_spi(NitroCxx)

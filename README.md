@@ -45,12 +45,12 @@ Chromium's WebRTC as native modules, with the media kept off the UI thread.
 
 ## What it is
 
-A set of six packages that bring WebRTC to NitroUI apps on iOS and Android.
+A set of seven packages that bring WebRTC to NitroUI apps on iOS and Android.
 
 - **A current engine.** Chromium WebRTC M159, shipped as a prebuilt binary. Nothing to compile.
 - **Media off the UI thread.** NitroUI runs your JavaScript on the main thread. Signaling, capture, audio, encoding and rendering each run on their own native thread, so a call never competes with your UI.
 - **Native objects instead of strings.** A camera is a `VideoTrack` you hand to `<RTCVideoView />`. A binary message is an `ArrayBuffer`. No stream URLs, no Base64.
-- **Take only what you need.** The core is headless. The view, filters, screen sharing, encryption and browser-style API are separate packages.
+- **Take only what you need.** The core is headless. The view, filters, screen sharing, encryption, noise suppression and browser-style API are separate packages.
 
 ## Quick start
 
@@ -124,20 +124,21 @@ The full walkthrough, with the answer side, ICE candidates and cleanup, is in [G
 
 | Package | What it adds | Stability | Install it when |
 | --- | --- | --- | --- |
-| [`nitro-ui-webrtc`](./packages/nitro-ui-webrtc/README.md) | Peer connections, camera and microphone, DataChannels, audio routing, React hooks | **Beta** | Always. Everything else builds on it. |
-| [`nitro-ui-webrtc-view`](./packages/nitro-ui-webrtc-view/README.md) | `<RTCVideoView />`, Picture-in-Picture, snapshots | **Beta** | You show video. |
+| [`nitro-ui-webrtc`](./packages/nitro-ui-webrtc/README.md) | Peer connections, camera and microphone, DataChannels, audio routing, React hooks, and the plugin interface | **Beta** | Always. Everything else builds on it. |
+| [`nitro-ui-webrtc-view`](./packages/nitro-ui-webrtc-view/README.md) | `<RTCVideoView />` and snapshots | **Beta** | You show video. |
 | [`nitro-ui-webrtc-web-compat`](./packages/nitro-ui-webrtc-web-compat/README.md) | `RTCPeerConnection`, `MediaStream`, `navigator.mediaDevices` | Experimental | You use a web SDK or port browser code. |
 | [`nitro-ui-webrtc-processors`](./packages/nitro-ui-webrtc-processors/README.md) | GPU camera filters applied before encoding | Experimental | You want camera looks. |
 | [`nitro-ui-webrtc-screen`](./packages/nitro-ui-webrtc-screen/README.md) | The screen as a video track | Experimental | You share the screen. |
 | [`nitro-ui-webrtc-e2ee`](./packages/nitro-ui-webrtc-e2ee/README.md) | SFrame end-to-end encryption for media and messages | Experimental | Media passes through a server you do not want reading it. |
+| [`nitro-ui-webrtc-noise-suppression`](./packages/nitro-ui-webrtc-noise-suppression/README.md) | Neural noise suppression on the microphone, after echo cancellation | Experimental | Keyboards, dogs and cafés should stay out of the call. [Not usable out of the box yet.](#honest-limits) |
 
 **Beta** means the API is settled for the `0.x` line, and a breaking change would be called out in the changelog. **Experimental** means the API may change in any release.
 
-All six packages are versioned `0.1.0` and published separately on npm.
+Each package is published separately on npm.
 
 ## The example app
 
-[`apps/example`](./apps/example) is a NitroUI app that uses every package.
+[`apps/example`](./apps/example) is a NitroUI app that uses every package except noise suppression, which its Diagnostics screen only reports as available or not.
 
 <div align="center">
 <img src="./docs/media/screenshot-home.png" width="200" alt="Example app home screen" />
@@ -148,7 +149,7 @@ All six packages are versioned `0.1.0` and published separately on npm.
 
 | Screen | What it shows |
 | --- | --- |
-| **Call** | One live call with everything in it: camera looks, messages, encryption you can toggle, Picture-in-Picture, snapshots and audio output routes. It runs as a loopback on one phone, or between two phones on the same network. |
+| **Call** | One live call with everything in it: camera looks, messages, encryption you can toggle, snapshots and audio output routes. It runs as a loopback on one phone, or between two phones on the same network. |
 | **Encrypted messages** | One message, from what you typed to the bytes on the wire. |
 | **Screen share** | The screen captured as a live video track, then sent like a camera. |
 | **Diagnostics** | Live native handle counts, a one-tap loopback check, and what this device supports. |
@@ -192,7 +193,7 @@ bun run harness:ios       # or: bun run harness:android
 | [Signaling and TURN](./docs/SIGNALING_AND_TURN.md) | Offer and answer, trickle ICE, glare, renegotiation, ICE restart |
 | [Integrations](./docs/INTEGRATIONS.md) | OpenAI Realtime, LiveKit, mediasoup and other web-first SDKs |
 | [E2EE threat model](./docs/E2EE_THREAT_MODEL.md) | What end-to-end encryption protects, and what it does not |
-| [Troubleshooting](./docs/TROUBLESHOOTING.md) | Simulator limits, build errors, Picture-in-Picture, screen sharing, leaks |
+| [Troubleshooting](./docs/TROUBLESHOOTING.md) | Simulator limits, build errors, audio, screen sharing, noise suppression, leaks |
 | [Plugin guide](./docs/PLUGINS.md) | Writing a native plugin against `NitroWebRTCSPI` |
 | [Architecture](./ARCHITECTURE.md) | Packages, threads, object lifetimes and the engine bridge |
 | [Engine](./engine/README.md) | Where the Chromium binary comes from and how it is pinned |
@@ -201,11 +202,13 @@ bun run harness:ios       # or: bun run harness:android
 
 ## Honest limits
 
-- **Microphone levels.** `AudioTrack.addOnAudioLevelListener()` reports real levels for the local microphone on Android. Remote tracks report `0` on Android, and iOS does not emit levels yet.
-- **Picture-in-Picture on Android** floats the whole Activity. On iOS it floats the video by itself.
+- **Noise suppression is not usable out of the box.** It needs engine release `159.8154.2`, which adds the audio hooks, and this repository still pins `159.8154.1`. It also needs the DeepFilterNet3 library, which you build yourself. Until both are in place the package reports itself as unavailable. See its [README](./packages/nitro-ui-webrtc-noise-suppression/README.md#what-you-need-first).
+- **Audio levels need a connection on iOS.** `AudioTrack.addOnAudioLevelListener()` reports real levels for local and remote tracks on both platforms once the track is part of a `PeerConnection`. Before that, Android reports the local microphone and iOS reports `0`.
+- **No Picture-in-Picture.** The view draws a track and saves snapshots. Picture-in-Picture belongs to the call, not to one view, and is left to a call-level plugin built on `NitroWebRTCSPI`. No such plugin ships yet.
 - **Screen sharing is video only.** Screen audio is not captured.
 - **End-to-end encryption is not audited.** It is tested against published vectors, and your app owns key exchange. See the [threat model](./docs/E2EE_THREAT_MODEL.md).
 - **The browser-style API is partial.** It covers what calling SDKs use most. The differences are listed in [Integrations](./docs/INTEGRATIONS.md).
+- **Android camera zoom and torch.** `setZoom()` above `1.0` is rejected on Android, and `setTorch()` fails while the capture session holds the camera.
 - **The iOS Simulator has no camera.** Use a device for video.
 
 ## License

@@ -89,38 +89,8 @@ final class HybridNativeRTCVideoView: HybridNativeRTCVideoViewSpec {
 
   var androidRenderMode: AndroidRenderMode = .texture
 
-  var enablePiP: Bool = false {
-    didSet { view.isPiPEnabled = enablePiP }
-  }
-
   var onFirstFrameRendered: (any Callback<(), Void>)?
   var onVideoSizeChanged: (any Callback<(VideoDimensions), Void>)?
-
-  func startPiP() throws -> any Promise<Void> {
-    let promise = Promise_void.pending()
-    DispatchQueue.main.async { [weak self] in
-      guard let self else {
-        promise.reject(error: RuntimeError("RTCVideoView was deallocated."))
-        return
-      }
-      do {
-        try self.view.startPiP()
-        promise.resolve(result: ())
-      } catch {
-        promise.reject(error: RuntimeError(error.localizedDescription))
-      }
-    }
-    return promise
-  }
-
-  func stopPiP() throws -> any Promise<Void> {
-    let promise = Promise_void.pending()
-    DispatchQueue.main.async { [weak self] in
-      self?.view.stopPiP()
-      promise.resolve(result: ())
-    }
-    return promise
-  }
 
   func captureFrameToFile() throws -> any Promise<String> {
     return Promise_swift__String.parallel(Self.snapshotQueue) { [weak self] in
@@ -153,8 +123,6 @@ final class HybridNativeRTCVideoView: HybridNativeRTCVideoViewSpec {
         attachSink(for: id)
       }
     } else {
-      // Keep active PiP streaming if PiP is currently presenting while detached.
-      guard !view.isCurrentlyInPiP else { return }
       let oldToken: NitroRegistrationToken?
       lock.lock()
       isDetachedAfterAttach = true
@@ -208,8 +176,6 @@ final class HybridNativeRTCVideoView: HybridNativeRTCVideoViewSpec {
     oldToken?.cancel()
 
     DispatchQueue.main.async {
-      videoView.stopPiP()
-      videoView.isPiPEnabled = false
       videoView.resetFrameState()
     }
   }

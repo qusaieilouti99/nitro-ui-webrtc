@@ -22,10 +22,10 @@ namespace margelo::nitro::webrtc {
   struct JWebRTCDebugStats final : public jni::JavaClass<JWebRTCDebugStats> {
     static constexpr auto kJavaDescriptor = "Lcom/margelo/nitro/webrtc/WebRTCDebugStats;";
 
-    static jni::local_ref<JWebRTCDebugStats> create(jni::alias_ref<jni::JString> chromiumMilestone, jni::alias_ref<jni::JString> platformEngine, jboolean supportsNativeFrameEncryption, jdouble activePeerConnections, jdouble activeVideoTracks, jdouble activeAudioTracks, jdouble activeDataChannels, jdouble activeVideoViews) {
+    static jni::local_ref<JWebRTCDebugStats> create(jni::alias_ref<jni::JString> chromiumMilestone, jni::alias_ref<jni::JString> platformEngine, jboolean supportsNativeFrameEncryption, jboolean supportsNativeAudioProcessing, jdouble activePeerConnections, jdouble activeVideoTracks, jdouble activeAudioTracks, jdouble activeDataChannels, jdouble activeVideoViews) {
       static const auto clazz = javaClassStatic();
-      static const auto create = clazz->getStaticMethod<JWebRTCDebugStats(jni::alias_ref<jni::JString>, jni::alias_ref<jni::JString>, jboolean, jdouble, jdouble, jdouble, jdouble, jdouble)>("fromCpp");
-      return create(clazz, chromiumMilestone, platformEngine, supportsNativeFrameEncryption, activePeerConnections, activeVideoTracks, activeAudioTracks, activeDataChannels, activeVideoViews);
+      static const auto create = clazz->getStaticMethod<JWebRTCDebugStats(jni::alias_ref<jni::JString>, jni::alias_ref<jni::JString>, jboolean, jboolean, jdouble, jdouble, jdouble, jdouble, jdouble)>("fromCpp");
+      return create(clazz, chromiumMilestone, platformEngine, supportsNativeFrameEncryption, supportsNativeAudioProcessing, activePeerConnections, activeVideoTracks, activeAudioTracks, activeDataChannels, activeVideoViews);
     }
 
     jni::local_ref<jni::JString> getChromiumMilestone() const {
@@ -40,6 +40,11 @@ namespace margelo::nitro::webrtc {
 
     jboolean getSupportsNativeFrameEncryption() const {
       static const auto field = javaClassStatic()->getField<jboolean>("supportsNativeFrameEncryption");
+      return getFieldValue(field);
+    }
+
+    jboolean getSupportsNativeAudioProcessing() const {
+      static const auto field = javaClassStatic()->getField<jboolean>("supportsNativeAudioProcessing");
       return getFieldValue(field);
     }
 

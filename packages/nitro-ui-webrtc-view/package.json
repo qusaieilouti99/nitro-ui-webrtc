@@ -18,7 +18,6 @@
     "nitro-ui",
     "webrtc",
     "video-view",
-    "pip",
     "avsamplebufferdisplaylayer",
     "egl"
   ],

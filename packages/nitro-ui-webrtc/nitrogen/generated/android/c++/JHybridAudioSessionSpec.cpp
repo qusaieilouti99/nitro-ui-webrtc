@@ -12,9 +12,9 @@
 #include <NitroModules/JNIConverter+Array.hpp>
 #include <NitroModules/JSIConverter+JArrayClass.hpp>
 #include <NitroWebRTC/private/JListenerSubscription.hpp>
-#include <NitroWebRTC/private/JAudioSessionConfig.hpp>
 #include <NitroModules/JNIConverter+Primitives.hpp>
 #include <NitroModules/JSIConverter+JNIPrimitives.hpp>
+#include <NitroWebRTC/private/JAudioSessionConfig.hpp>
 #include <NitroWebRTC/private/JAudioRouteKind.hpp>
 #include <NitroModules/JNIConverter+String.hpp>
 #include <NitroModules/JSIConverter+JString.hpp>
@@ -61,6 +61,17 @@ namespace margelo::nitro::webrtc {
     return __result;
   }
 
+  jboolean JHybridAudioSessionSpec::isNativeAudioProcessingSupported() {
+    static const auto __method = JHybridAudioSessionSpec::JavaPart::javaClassStatic()->getStaticMethod<jboolean()>("isNativeAudioProcessingSupported_cxx");
+    auto __result = __method(JHybridAudioSessionSpec::JavaPart::javaClassStatic());
+    return __result;
+  }
+
+  void JHybridAudioSessionSpec::setNativeAudioBridge(jlong handle) {
+    static const auto __method = JHybridAudioSessionSpec::JavaPart::javaClassStatic()->getStaticMethod<void(jlong /* handle */)>("setNativeAudioBridge_cxx");
+    __method(JHybridAudioSessionSpec::JavaPart::javaClassStatic(), handle);
+  }
+
   const std::shared_ptr<const HybridClass>& JHybridAudioSessionSpec::Class::get() {
     static const auto hybridClass = HybridClass::create<Class>([](HybridClass& clazz) {
       clazz.registerStaticHybridMethod("configure", &JHybridAudioSessionSpec::configure);
@@ -69,6 +80,8 @@ namespace margelo::nitro::webrtc {
       clazz.registerStaticHybridMethod("selectRoute", &JHybridAudioSessionSpec::selectRoute);
       clazz.registerStaticHybridMethod("selectRouteById", &JHybridAudioSessionSpec::selectRouteById);
       clazz.registerStaticHybridMethod("addOnRouteChangeListener", &JHybridAudioSessionSpec::addOnRouteChangeListener);
+      clazz.registerStaticHybridMethod("isNativeAudioProcessingSupported", &JHybridAudioSessionSpec::isNativeAudioProcessingSupported);
+      clazz.registerStaticHybridMethod("setNativeAudioBridge", &JHybridAudioSessionSpec::setNativeAudioBridge);
     });
     return hybridClass;
   }

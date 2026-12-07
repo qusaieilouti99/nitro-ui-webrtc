@@ -26,18 +26,22 @@ typedef struct NitroHandleTable {
   int64_t max_token;
 } NitroHandleTable;
 
-/* Disjoint opaque token spaces so a cryptor handle can never collide with a
- * transformer handle even if passed to the wrong setter. */
+/* Disjoint opaque token spaces so a cryptor, transformer, or audio bridge handle
+ * can never collide even if passed to the wrong setter. */
 #define NITRO_CRYPTOR_TOKEN_MIN 0x10000001LL
 #define NITRO_CRYPTOR_TOKEN_MAX 0x1FFFFFFFLL
 #define NITRO_TRANSFORMER_TOKEN_MIN 0x20000001LL
 #define NITRO_TRANSFORMER_TOKEN_MAX 0x2FFFFFFFLL
+#define NITRO_AUDIO_TOKEN_MIN 0x30000001LL
+#define NITRO_AUDIO_TOKEN_MAX 0x3FFFFFFFLL
 
 static pthread_mutex_t g_registry_mutex = PTHREAD_MUTEX_INITIALIZER;
 static NitroHandleTable g_cryptor_table = {
     NULL, 0, 0, NITRO_CRYPTOR_TOKEN_MIN, NITRO_CRYPTOR_TOKEN_MIN, NITRO_CRYPTOR_TOKEN_MAX};
 static NitroHandleTable g_transformer_table = {
     NULL, 0, 0, NITRO_TRANSFORMER_TOKEN_MIN, NITRO_TRANSFORMER_TOKEN_MIN, NITRO_TRANSFORMER_TOKEN_MAX};
+static NitroHandleTable g_audio_table = {
+    NULL, 0, 0, NITRO_AUDIO_TOKEN_MIN, NITRO_AUDIO_TOKEN_MIN, NITRO_AUDIO_TOKEN_MAX};
 
 static size_t table_find_index_locked(const NitroHandleTable* table, int64_t token) {
   if (token < table->min_token || token > table->max_token) {
@@ -318,6 +322,108 @@ void nitro_webrtc_release_frame_transformer_bridge(int64_t raw_ptr, int was_reta
   const NitroEncodedFrameTransformerBridge* bridge =
       (const NitroEncodedFrameTransformerBridge*)(uintptr_t)raw_ptr;
   if (bridge->magic != NITRO_ENCODED_FRAME_TRANSFORMER_BRIDGE_MAGIC ||
+      bridge->release == NULL) {
+    return;
+  }
+
+  /* Invoke `release` strictly outside `g_registry_mutex` to prevent deadlock. */
+  bridge->release(bridge->context);
+}
+
+/* --- AudioBridge Handle Registry --- */
+
+NITRO_SPI_EXPORT
+int64_t nitro_webrtc_register_audio_bridge(int64_t raw_ptr) {
+  if (raw_ptr == 0) {
+    return 0;
+  }
+  pthread_mutex_lock(&g_registry_mutex);
+  const int64_t token = table_register_locked(&g_audio_table, raw_ptr);
+  pthread_mutex_unlock(&g_registry_mutex);
+  return token;
+}
+
+NITRO_SPI_EXPORT
+void nitro_webrtc_unregister_audio_bridge(int64_t token) {
+  if (token == 0) {
+    return;
+  }
+  pthread_mutex_lock(&g_registry_mutex);
+  table_unregister_locked(&g_audio_table, token);
+  pthread_mutex_unlock(&g_registry_mutex);
+}
+
+NITRO_SPI_EXPORT
+int64_t nitro_webrtc_resolve_audio_bridge(int64_t token) {
+  if (token == 0) {
+    return 0;
+  }
+  pthread_mutex_lock(&g_registry_mutex);
+  const int64_t raw_ptr = table_resolve_locked(&g_audio_table, token);
+  pthread_mutex_unlock(&g_registry_mutex);
+  return raw_ptr;
+}
+
+NITRO_SPI_EXPORT
+int64_t nitro_webrtc_retain_audio_bridge(int64_t token, int* out_retained) {
+  if (out_retained != NULL) {
+    *out_retained = 0;
+  }
+  if (token == 0) {
+    return 0;
+  }
+
+  pthread_mutex_lock(&g_registry_mutex);
+  const int64_t raw_ptr = table_resolve_locked(&g_audio_table, token);
+  if (raw_ptr == 0) {
+    pthread_mutex_unlock(&g_registry_mutex);
+    return 0;
+  }
+
+  const NitroAudioBridge* bridge =
+      (const NitroAudioBridge*)(uintptr_t)raw_ptr;
+  const size_t min_v1_size =
+      offsetof(NitroAudioBridge, on_playout_tap) + sizeof(bridge->on_playout_tap);
+  if (bridge->magic != NITRO_AUDIO_BRIDGE_MAGIC ||
+      bridge->version < NITRO_AUDIO_BRIDGE_VERSION ||
+      bridge->struct_size < min_v1_size) {
+    pthread_mutex_unlock(&g_registry_mutex);
+    return 0;
+  }
+
+  int retained = 0;
+  if (bridge->try_retain != NULL && bridge->release != NULL) {
+    if (bridge->try_retain(bridge->context) == 0) {
+      pthread_mutex_unlock(&g_registry_mutex);
+      return 0;
+    }
+    retained = 1;
+  } else if (bridge->retain != NULL && bridge->release != NULL) {
+    bridge->retain(bridge->context);
+    retained = 1;
+  } else {
+    /* Engine requires release + (try_retain or retain) to hold the bridge across audio threads. */
+    pthread_mutex_unlock(&g_registry_mutex);
+    return 0;
+  }
+
+  pthread_mutex_unlock(&g_registry_mutex);
+
+  if (out_retained != NULL) {
+    *out_retained = retained;
+  }
+  return raw_ptr;
+}
+
+NITRO_SPI_EXPORT
+void nitro_webrtc_release_audio_bridge(int64_t raw_ptr, int was_retained) {
+  if (raw_ptr == 0 || was_retained == 0) {
+    return;
+  }
+
+  const NitroAudioBridge* bridge =
+      (const NitroAudioBridge*)(uintptr_t)raw_ptr;
+  if (bridge->magic != NITRO_AUDIO_BRIDGE_MAGIC ||
       bridge->release == NULL) {
     return;
   }

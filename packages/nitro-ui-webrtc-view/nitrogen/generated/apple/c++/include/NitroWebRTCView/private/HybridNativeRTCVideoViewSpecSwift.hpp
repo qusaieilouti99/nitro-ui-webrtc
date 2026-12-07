@@ -64,15 +64,11 @@ namespace margelo::nitro::webrtcview {
     void setObjectFit(::NitroWebRTCView::VideoFit objectFit);
     ::NitroWebRTCView::AndroidRenderMode getAndroidRenderMode();
     void setAndroidRenderMode(::NitroWebRTCView::AndroidRenderMode androidRenderMode);
-    bool getEnablePiP();
-    void setEnablePiP(bool enablePiP);
     swift::Optional<Callback<void()>> getOnFirstFrameRendered();
     void setOnFirstFrameRendered(const swift::Optional<Callback<void()>>& onFirstFrameRendered);
     swift::Optional<Callback<void(const ::NitroWebRTCView::VideoDimensions&)>> getOnVideoSizeChanged();
     void setOnVideoSizeChanged(const swift::Optional<Callback<void(const ::NitroWebRTCView::VideoDimensions&)>>& onVideoSizeChanged);
     // Methods
-    Promise<void> startPiP();
-    Promise<void> stopPiP();
     Promise<swift::String> captureFrameToFile();
     // Constructor
     static ::NitroWebRTCView::HybridNativeRTCVideoViewSpec_cxx constructor();

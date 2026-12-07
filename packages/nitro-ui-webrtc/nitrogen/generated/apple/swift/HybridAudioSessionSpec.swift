@@ -28,6 +28,8 @@ public protocol HybridAudioSessionSpec_protocol: HybridAudioSessionSpec_base, Hy
   static func selectRoute(kind: AudioRouteKind) throws -> any Promise<Void>
   static func selectRouteById(routeId: String) throws -> any Promise<Void>
   static func addOnRouteChangeListener(listener: any Callback<(/* routes */ [AudioRoute]), Void>) throws -> ListenerSubscription
+  static func isNativeAudioProcessingSupported() throws -> Bool
+  static func setNativeAudioBridge(handle: Int64) throws -> Void
 }
 
 public extension HybridAudioSessionSpec_protocol {

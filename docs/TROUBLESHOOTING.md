@@ -14,6 +14,7 @@ Find your symptom below. Each entry says what is happening and what to change.
 - [Screen sharing on iOS](#screen-sharing-on-ios)
 - [Screen sharing on Android](#screen-sharing-on-android)
 - [End-to-end encryption](#end-to-end-encryption)
+- [Noise suppression](#noise-suppression)
 - [Leaks](#leaks)
 
 ## First, look at the numbers
@@ -225,9 +226,13 @@ Add `audio` to `UIBackgroundModes` in `Info.plist`.
 
 When the system owns the audio session, pass `manualAudioSession: true` to `AudioSession.configure()` and let CallKit or Telecom activate it.
 
-### `useAudioLevel` always reports zero
+### `useAudioLevel` reports zero
 
-On iOS, audio levels are not emitted yet. On Android, levels are reported for the local microphone and are `0` for remote tracks.
+Levels come from the engine's statistics for a track that is part of a `PeerConnection`. Check these in order:
+
+- **The track is not in a call yet.** On iOS a microphone track reports `0` until it has been added to a connection. Android reports the local microphone before that, too.
+- **The track is disabled or muted.** A track with `enabled` set to `false` reports `0`.
+- **Nobody is speaking.** A remote track reports `0` during silence.
 
 ### Other audio does not come back after the call
 
@@ -265,41 +270,11 @@ Restart ICE when the state becomes `'failed'`. See [ICE restart](./SIGNALING_AND
 
 ## Picture-in-Picture
 
-### iOS: `startPiP()` rejects with `Picture-in-Picture is not supported on this device.`
+### `startPiP()`, `stopPiP()` and `enablePiP` no longer exist
 
-The system reports no Picture-in-Picture support. Use a device that has it.
+They were removed from `nitro-ui-webrtc-view` after `0.1.1`. The view now draws a track and saves snapshots, and nothing else. Remove the prop and both calls.
 
-### iOS: `startPiP()` resolves, but nothing floats
-
-The system starts Picture-in-Picture only when it considers it possible. The view keeps retrying for a short time and then gives up. Check that:
-
-- `audio` is in `UIBackgroundModes`.
-- The audio session is active. Call `AudioSession.setActive(true)` first.
-- The view is on screen and has drawn at least one frame.
-- `enablePiP` was set on the view ahead of time. `startPiP()` turns it on if needed, but a view that was prepared earlier starts sooner.
-
-### Android: the app restarts when it enters Picture-in-Picture
-
-Entering Picture-in-Picture changes the window size. Without the right `configChanges`, Android recreates the Activity, and your call's UI state goes with it. Declare both attributes on your Activity:
-
-```xml
-<activity
-  android:name=".MainActivity"
-  android:supportsPictureInPicture="true"
-  android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation">
-```
-
-### Android: `startPiP()` rejects
-
-| Message | Fix |
-| --- | --- |
-| `Android PiP requires API 26+.` | The device runs an Android version older than 8.0 |
-| `No active Activity for Picture-in-Picture.` | Call it while your Activity is in the foreground |
-| Anything else | The Activity is missing `android:supportsPictureInPicture="true"`, or the system refused |
-
-### Android: the whole app shrinks, not just the video
-
-That is how it works on Android. `startPiP()` puts the Activity into Picture-in-Picture. Lay out your call screen so that the video fills the window when it is small, and hide controls while in that mode. `stopPiP()` has nothing to do on Android, because the user leaves Picture-in-Picture from the system UI.
+Picture-in-Picture belongs to a call, not to one view: it has to survive the view unmounting, pick which track to float, and cooperate with CallKit or Telecom. That is the job of a call-level native plugin built on `NitroWebRTCSPI`, which can list live video tracks and attach its own sink to one. The primitives are in the [plugin guide](./PLUGINS.md#tracks-connections-and-the-audio-session). No such plugin ships with this repository yet.
 
 ## Screen sharing on iOS
 
@@ -405,6 +380,64 @@ A handle was passed to `setNativeFrameEncryptor()` or `setNativeFrameTransformer
 ### An encrypted DataChannel message arrives with `verified: false`
 
 Read `event.error`. The message was plaintext while encryption was on, was tampered with, was a replay, or was sealed with a key the receiver does not have.
+
+## Noise suppression
+
+### `AudioSession.isNativeAudioProcessingSupported()` returns `false`
+
+The engine in your build has no audio bridge hooks. They arrive in engine release `159.8154.2`, and `nitro-ui-webrtc` still pins `159.8154.1`. `WebRTCDebug.getStats().supportsNativeAudioProcessing` reports the same flag. Nothing in your app can turn it on. It changes when the core moves to the newer engine.
+
+### `suppressor.isReady` is `false`, or `backend` is `UNAVAILABLE`
+
+The DeepFilterNet3 library was not linked into this build. It does not come with the npm package. Build it and add it as described in [Add the model](../packages/nitro-ui-webrtc-noise-suppression/README.md#add-the-model), then run `bun run nitro-ui prepare` and rebuild.
+
+If you did add it:
+
+- **Android.** There must be a `libdf.a` for the ABI you are running, at `android/libs/<abi>/libdf.a` inside the package. An emulator is usually `x86_64` or `arm64-v8a`.
+- **iOS.** The folder must be exactly `apple/DeepFilterNet.xcframework` inside the package.
+- **A custom `modelPath`.** If the file is missing or is not a DeepFilterNet3 archive, the model fails to load and `isReady` stays `false`.
+
+### `attachNoiseSuppressor()` throws
+
+| Message contains | Cause |
+| --- | --- |
+| `NitroAudioBridge (NWA1) hooks` | The engine has no audio hooks. See the first entry |
+| `backend is unavailable` | The model is not linked or did not load. See the entry above |
+| `has been disposed` | `dispose()` was called on the suppressor. Create a new one |
+
+### It is attached, but the noise is still there
+
+Read `suppressor.getStats()` while you talk.
+
+| What you see | Cause |
+| --- | --- |
+| `processedFrames` rises by about 100 per second | It is working. Raise `attenuationLimitDb` if it is too gentle |
+| `bypassedFrames` rises instead | `suppressor.enabled` is `false`, or the engine is not processing at 48 kHz. Some Bluetooth headsets and devices capture at a lower rate, and those frames pass through untouched |
+| `errorFrames` rises | The model rejected the frames. The audio is passed through unchanged |
+| Nothing rises | No microphone audio is flowing. The suppressor only runs while the engine captures |
+
+### Voices sound thin, robotic or clipped
+
+Speech is being suppressed twice. Turn Chromium's own suppressor off when you capture, and keep echo cancellation on:
+
+```ts
+await MediaDevices.getUserMedia({
+  enableAudio: true,
+  audio: { echoCancellation: true, noiseSuppression: false },
+})
+```
+
+If it still sounds processed, lower `attenuationLimitDb`. Values from `12` to `24` leave some room tone in.
+
+### The audio crackles or drops out while it is attached
+
+Each 10 ms of audio must be processed in well under 10 ms. Check `getStats().averageProcessTimeUs`. If it is close to `10000` on a device, that device is too slow for the model, and you should set `suppressor.enabled = false` there.
+
+Also make sure nothing calls `suppressor.processFrame()` during a call. It briefly holds the audio thread.
+
+### Another audio plugin stopped working when I attached the suppressor
+
+The engine has one audio bridge slot for the whole app. Attaching replaces what was there, and `detach()` empties the slot. Only one audio bridge can be active at a time.
 
 ## Leaks
 

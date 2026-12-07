@@ -277,6 +277,52 @@ final class HybridAudioSession: HybridAudioSessionSpec {
     })
   }
 
+  static func isNativeAudioProcessingSupported() throws -> Bool {
+    return WebRTCEngine.shared.supportsNativeAudioProcessing
+  }
+
+  static func setNativeAudioBridge(handle: Int64) throws {
+    try WebRTCEngine.shared.setNativeAudioBridge(token: handle)
+  }
+
+  #if os(iOS)
+  static func handleCallKitAudioSessionDidActivate(_ audioSession: AVAudioSession) {
+    lock.lock()
+    isSessionActive = true
+    ensureLifecycleObserversLocked()
+    lock.unlock()
+
+    let rtcSession = RTCAudioSession.sharedInstance()
+    rtcSession.lockForConfiguration()
+    defer { rtcSession.unlockForConfiguration() }
+    if rtcSession.useManualAudio {
+      rtcSession.audioSessionDidActivate(audioSession)
+    }
+    rtcSession.isAudioEnabled = true
+  }
+
+  static func handleCallKitAudioSessionDidDeactivate(_ audioSession: AVAudioSession) {
+    lock.lock()
+    isSessionActive = false
+    lock.unlock()
+
+    let rtcSession = RTCAudioSession.sharedInstance()
+    rtcSession.lockForConfiguration()
+    defer { rtcSession.unlockForConfiguration() }
+    if rtcSession.useManualAudio {
+      rtcSession.audioSessionDidDeactivate(audioSession)
+    }
+    rtcSession.isAudioEnabled = false
+  }
+
+  static func setAudioPlayoutAndRecordingEnabled(_ enabled: Bool) {
+    let rtcSession = RTCAudioSession.sharedInstance()
+    rtcSession.lockForConfiguration()
+    defer { rtcSession.unlockForConfiguration() }
+    rtcSession.isAudioEnabled = enabled
+  }
+  #endif
+
   private static func removeDefaultToSpeakerIfNeeded(_ avSession: AVAudioSession) throws {
     let currentOptions = avSession.categoryOptions
     if currentOptions.contains(.defaultToSpeaker) {

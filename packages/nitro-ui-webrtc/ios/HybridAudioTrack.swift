@@ -2,6 +2,7 @@ internal import AVFoundation
 internal import CoreFoundation
 internal import Foundation
 internal import NitroModules
+internal import NitroWebRTCSPI
 internal import WebRTC
 
 final class HybridAudioTrack: HybridAudioTrackSpec {
@@ -34,19 +35,26 @@ final class HybridAudioTrack: HybridAudioTrackSpec {
     self.isLocal = isLocal
     try super.init()
     WebRTCEngine.shared.adjustAudioTracks(1)
+    WebRTCEngine.shared.registerAudioTrack(self)
   }
 
   deinit {
     let shouldDecrement: Bool
+    let removedLevelListeners: Int
     lock.lock()
     shouldDecrement = !hasDecrementedCounter
     hasDecrementedCounter = true
+    removedLevelListeners = levelListeners.count
     levelListeners.removeAll()
     endedListeners.removeAll()
     muteListeners.removeAll()
     lock.unlock()
 
+    if removedLevelListeners > 0 {
+      WebRTCEngine.shared.adjustAudioLevelListeners(-removedLevelListeners)
+    }
     if shouldDecrement {
+      WebRTCEngine.shared.unregisterAudioTrack(id: cachedId, identity: ObjectIdentifier(self))
       WebRTCEngine.shared.adjustAudioTracks(-1)
     }
   }
@@ -86,8 +94,28 @@ final class HybridAudioTrack: HybridAudioTrackSpec {
   var enabled: Bool {
     get { return nativeAudioTrack.isEnabled }
     set {
+      let changed = (nativeAudioTrack.isEnabled != newValue)
       nativeAudioTrack.isEnabled = newValue
+      if changed {
+        WebRTCEngine.shared.updateAudioTrack(self)
+      }
     }
+  }
+
+  func spiTrackInfo() -> NitroTrackInfo {
+    lock.lock()
+    let currentMuted = _muted
+    let stopped = isStopped
+    lock.unlock()
+    let state: NitroTrackState = (stopped || nativeAudioTrack.readyState != .live) ? .ended : .live
+    return NitroTrackInfo(
+      id: cachedId,
+      kind: .audio,
+      isLocal: isLocal,
+      enabled: nativeAudioTrack.isEnabled,
+      muted: currentMuted,
+      readyState: state
+    )
   }
 
   var volume: Double {
@@ -104,6 +132,7 @@ final class HybridAudioTrack: HybridAudioTrackSpec {
     _muted = muted
     lock.unlock()
     if changed {
+      WebRTCEngine.shared.updateAudioTrack(self)
       emitMuteChange(muted: muted)
     }
   }
@@ -160,6 +189,7 @@ final class HybridAudioTrack: HybridAudioTrackSpec {
   func stop() throws {
     let listenersToNotify: [any Callback<(), Void>]
     let shouldDecrement: Bool
+    let removedLevelListeners: Int
 
     lock.lock()
     if isStopped {
@@ -169,6 +199,7 @@ final class HybridAudioTrack: HybridAudioTrackSpec {
     isStopped = true
     shouldDecrement = !hasDecrementedCounter
     hasDecrementedCounter = true
+    removedLevelListeners = levelListeners.count
     listenersToNotify = Array(endedListeners.values)
     endedListeners.removeAll()
     muteListeners.removeAll()
@@ -176,7 +207,11 @@ final class HybridAudioTrack: HybridAudioTrackSpec {
     lock.unlock()
 
     nativeAudioTrack.isEnabled = false
+    if removedLevelListeners > 0 {
+      WebRTCEngine.shared.adjustAudioLevelListeners(-removedLevelListeners)
+    }
     if shouldDecrement {
+      WebRTCEngine.shared.unregisterAudioTrack(id: cachedId, identity: ObjectIdentifier(self))
       WebRTCEngine.shared.adjustAudioTracks(-1)
     }
     for listener in listenersToNotify {
@@ -238,12 +273,16 @@ final class HybridAudioTrack: HybridAudioTrackSpec {
       listener: listener
     )
     lock.unlock()
+    WebRTCEngine.shared.adjustAudioLevelListeners(1)
 
     return ListenerSubscription(remove: Callback_void.native { [weak self] in
       guard let self else { return }
       self.lock.lock()
-      self.levelListeners.removeValue(forKey: id)
+      let removed = (self.levelListeners.removeValue(forKey: id) != nil)
       self.lock.unlock()
+      if removed {
+        WebRTCEngine.shared.adjustAudioLevelListeners(-1)
+      }
     })
   }
 

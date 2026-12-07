@@ -5,8 +5,8 @@ import type { AndroidRenderMode, VideoDimensions, VideoFit } from './types/Video
 export * from '#nitro/NativeRTCVideoView'
 
 /**
- * Native NitroUI video view backed by:
- * - iOS: `AVSampleBufferDisplayLayer` (direct hardware compositor scanout + native PiP)
+ * Native NitroUI video renderer backed by:
+ * - iOS: `AVSampleBufferDisplayLayer` (direct hardware compositor scanout)
  * - Android: shared singleton `EglBase` with selectable `TextureView` or `SurfaceView`
  */
 @iOS({ language: 'swift', implementation: { className: 'HybridNativeRTCVideoView' } })
@@ -18,13 +18,10 @@ export declare class NativeRTCVideoView extends View {
   mirror: boolean
   objectFit: VideoFit
   androidRenderMode: AndroidRenderMode
-  enablePiP: boolean
 
   onFirstFrameRendered?: () => void
   onVideoSizeChanged?: (dimensions: VideoDimensions) => void
 
-  startPiP(): Promise<void>
-  stopPiP(): Promise<void>
   /** Captures the current rendered video frame to a temporary PNG file and returns its file path. */
   captureFrameToFile(): Promise<string>
 }

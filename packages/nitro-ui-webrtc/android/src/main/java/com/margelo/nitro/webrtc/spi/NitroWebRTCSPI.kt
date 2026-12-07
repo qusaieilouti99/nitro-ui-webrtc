@@ -89,9 +89,43 @@ interface NitroExternalVideoSource {
   fun end()
 }
 
+/** Media kind of a live native track exposed through [NitroWebRTCSPI]. */
+enum class NitroMediaKind {
+  AUDIO,
+  VIDEO,
+}
+
+/** Lifecycle state of a live native track exposed through [NitroWebRTCSPI]. */
+enum class NitroTrackState {
+  LIVE,
+  ENDED,
+}
+
+/** Immutable snapshot describing a live audio or video track managed by `NitroWebRTC`. */
+data class NitroTrackInfo(
+  val id: String,
+  val kind: NitroMediaKind,
+  val isLocal: Boolean,
+  val enabled: Boolean,
+  val muted: Boolean,
+  val readyState: NitroTrackState,
+)
+
+/** Observer invoked by [NitroWebRTCSPI] when audio or video tracks start, update, or end. */
+interface NitroTrackLifecycleListener {
+  fun onTrackAdded(track: NitroTrackInfo) {}
+  fun onTrackUpdated(track: NitroTrackInfo) {}
+  fun onTrackRemoved(trackId: String, kind: NitroMediaKind) {}
+}
+
+/** Observer invoked by [NitroWebRTCSPI] when the number of active PeerConnections changes. */
+interface NitroConnectionCountListener {
+  fun onActivePeerConnectionCountChanged(count: Int)
+}
+
 /**
  * Versioned Android SPI facade shared between `nitro-ui-webrtc` core and companion packages
- * (video view, GPU processors, screen capture, custom sources).
+ * (video view, GPU processors, screen capture, audio processing, Call Manager / PiP).
  */
 object NitroWebRTCSPI {
   const val SPI_VERSION: Int = 1
@@ -153,5 +187,75 @@ object NitroWebRTCSPI {
       isScreencast = isScreencast,
       onStop = onStop,
     )
+  }
+
+  /** Returns `true` when the linked Chromium binary exposes `NitroAudioBridge` (`NWA1`) hooks. */
+  val supportsNativeAudioProcessing: Boolean
+    get() = WebRTCEngine.supportsNativeAudioProcessing
+
+  /** Registers a native `NitroAudioBridge*` (`NWA1`) pointer and returns an opaque handle token. */
+  fun registerAudioBridge(rawPtr: Long): Long = WebRTCEngine.registerAudioBridge(rawPtr)
+
+  /** Unregisters a previously registered opaque `NitroAudioBridge` (`NWA1`) handle token. */
+  fun unregisterAudioBridge(token: Long) = WebRTCEngine.unregisterAudioBridge(token)
+
+  /**
+   * Attaches a registered opaque `NitroAudioBridge` (`NWA1`) token to Chromium's audio pipeline.
+   * Pass `0L` to detach.
+   */
+  fun setNativeAudioBridge(token: Long) = WebRTCEngine.setNativeAudioBridge(token)
+
+  /** Returns snapshots of all currently live audio tracks (local and remote). */
+  fun listAudioTracks(): List<NitroTrackInfo> = WebRTCEngine.listAudioTracks()
+
+  /** Returns snapshots of all currently live video tracks (local and remote). */
+  fun listVideoTracks(): List<NitroTrackInfo> = WebRTCEngine.listVideoTracks()
+
+  /** Returns the current number of active (non-closed) PeerConnections. */
+  val activePeerConnectionCount: Int
+    get() = WebRTCEngine.activePeerConnectionCount()
+
+  /**
+   * Subscribes to live track addition, state update, and removal events.
+   * The SPI holds [listener] weakly; callers must retain it for as long as desired.
+   */
+  fun addTrackLifecycleListener(listener: NitroTrackLifecycleListener): NitroRegistrationToken {
+    return WebRTCEngine.addTrackLifecycleListener(listener)
+  }
+
+  /**
+   * Subscribes to changes in the active PeerConnection count.
+   * The SPI holds [listener] weakly; callers must retain it for as long as desired.
+   */
+  fun addConnectionCountListener(listener: NitroConnectionCountListener): NitroRegistrationToken {
+    return WebRTCEngine.addConnectionCountListener(listener)
+  }
+
+  /**
+   * Immediately enables or disables a live audio or video track by [trackId].
+   * Returns `true` if the track was found and updated.
+   */
+  fun setTrackEnabled(trackId: String, enabled: Boolean): Boolean {
+    return WebRTCEngine.setTrackEnabled(trackId, enabled)
+  }
+
+  /** Immediately enables or disables all live local audio tracks (e.g., native mute action). */
+  fun setAllLocalAudioEnabled(enabled: Boolean) {
+    WebRTCEngine.setAllLocalAudioEnabled(enabled)
+  }
+
+  /** Immediately enables or disables all live local video tracks (e.g., native camera pause). */
+  fun setAllLocalVideoEnabled(enabled: Boolean) {
+    WebRTCEngine.setAllLocalVideoEnabled(enabled)
+  }
+
+  /** Mutes or unmutes Chromium's `JavaAudioDeviceModule` microphone capture directly in native code. */
+  fun setMicrophoneMute(muted: Boolean) {
+    WebRTCEngine.setMicrophoneMute(muted)
+  }
+
+  /** Mutes or unmutes Chromium's `JavaAudioDeviceModule` speaker playout directly in native code. */
+  fun setSpeakerMute(muted: Boolean) {
+    WebRTCEngine.setSpeakerMute(muted)
   }
 }

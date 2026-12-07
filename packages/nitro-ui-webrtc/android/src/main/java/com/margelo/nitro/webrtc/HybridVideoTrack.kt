@@ -7,6 +7,9 @@ import android.hardware.camera2.CameraManager
 import com.margelo.nitro.core.Callback
 import com.margelo.nitro.core.Promise
 import com.margelo.nitro.core.callAndForget
+import com.margelo.nitro.webrtc.spi.NitroMediaKind
+import com.margelo.nitro.webrtc.spi.NitroTrackInfo
+import com.margelo.nitro.webrtc.spi.NitroTrackState
 import org.webrtc.Camera1Enumerator
 import org.webrtc.Camera2Enumerator
 import org.webrtc.CameraVideoCapturer
@@ -31,6 +34,8 @@ class HybridVideoTrack(
   initialMaxZoom: Double = 1.0,
   internal val ownerPcId: Long? = null,
 ) : HybridVideoTrackSpec() {
+  internal val instanceId: Long = WebRTCEngine.nextTrackInstanceId()
+
   @Volatile
   internal var nativeVideoTrack: NativeVideoTrack = nativeVideoTrack
     private set
@@ -61,6 +66,7 @@ class HybridVideoTrack(
   init {
     WebRTCEngine.registerVideoTrack(nativeVideoTrack)
     WebRTCEngine.adjustVideoTracks(1)
+    WebRTCEngine.registerManagedVideoTrack(this)
   }
 
   override val memorySize: Long
@@ -90,6 +96,7 @@ class HybridVideoTrack(
   override var enabled: Boolean
     get() = _enabled
     set(value) {
+      val changed = (_enabled != value)
       _enabled = value
       val track = synchronized(lock) { nativeVideoTrack }
       try {
@@ -98,7 +105,22 @@ class HybridVideoTrack(
         }
       } catch (_: Throwable) {
       }
+      if (changed) {
+        WebRTCEngine.updateManagedVideoTrack(this)
+      }
     }
+
+  internal fun spiTrackInfo(): NitroTrackInfo {
+    val state = if (_readyState == TrackReadyState.LIVE) NitroTrackState.LIVE else NitroTrackState.ENDED
+    return NitroTrackInfo(
+      id = cachedId,
+      kind = NitroMediaKind.VIDEO,
+      isLocal = isLocal,
+      enabled = _enabled,
+      muted = _muted,
+      readyState = state
+    )
+  }
 
   /**
    * Atomically rebinds this wrapper's live Java `VideoTrack` handle when Android libwebrtc
@@ -133,6 +155,7 @@ class HybridVideoTrack(
       _muted = muted
     }
     if (changed) {
+      WebRTCEngine.updateManagedVideoTrack(this)
       emitMuteChange(muted)
     }
   }
@@ -171,6 +194,7 @@ class HybridVideoTrack(
     } catch (_: Throwable) {
     }
     if (shouldUnregister) {
+      WebRTCEngine.unregisterManagedVideoTrack(this)
       WebRTCEngine.unregisterVideoTrack(cachedId, trackToDisable)
       WebRTCEngine.adjustVideoTracks(-1)
     }
@@ -215,6 +239,7 @@ class HybridVideoTrack(
     }
 
     if (shouldUnregister) {
+      WebRTCEngine.unregisterManagedVideoTrack(this)
       WebRTCEngine.unregisterVideoTrack(cachedId, trackToDisable)
       WebRTCEngine.adjustVideoTracks(-1)
     }
@@ -267,6 +292,7 @@ class HybridVideoTrack(
         muteListeners.clear()
       }
       if (shouldUnregister) {
+        WebRTCEngine.unregisterManagedVideoTrack(this)
         WebRTCEngine.unregisterVideoTrack(cachedId, trackToUnregister)
         WebRTCEngine.adjustVideoTracks(-1)
       }

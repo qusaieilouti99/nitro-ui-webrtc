@@ -72,6 +72,7 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     let proxy = PeerConnectionDelegateProxy(owner: self)
     self.delegateProxy = proxy
     self.nativePeerConnection.delegate = proxy
+    WebRTCEngine.shared.registerPeerConnection(self)
     WebRTCEngine.shared.adjustPeerConnections(1)
   }
 
@@ -92,6 +93,8 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     pendingTrackTransceivers.removeAll()
     pendingAddTrackStreamIds.removeAll()
     lock.unlock()
+
+    WebRTCEngine.shared.unregisterPeerConnection(self)
 
     for sender in sendersToRelease {
       sender.setRetainedTrack(nil)
@@ -744,6 +747,7 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     }
 
     nativePeerConnection.delegate = nil
+    WebRTCEngine.shared.unregisterPeerConnection(self)
     if shouldCloseNative {
       let pc = nativePeerConnection
       WebRTCEngine.shared.signalingQueue.async {
@@ -752,6 +756,52 @@ final class HybridPeerConnection: HybridPeerConnectionSpec {
     }
     if shouldDecrement {
       WebRTCEngine.shared.adjustPeerConnections(-1)
+    }
+  }
+
+  /// Extracts per-track normalized `[0.0, 1.0]` audio levels separately for local `media-source`
+  /// and remote `inbound-rtp` statistics so loopback calls sharing a track ID never bleed levels.
+  /// Always invokes `completion` once so in-flight poll guards can release cleanly.
+  func sampleAudioLevels(completion: @escaping ([String: Double], [String: Double]) -> Void) {
+    lock.lock()
+    let closed = isClosed
+    lock.unlock()
+    guard !closed else {
+      completion([:], [:])
+      return
+    }
+
+    let pc = nativePeerConnection
+    pc.statistics { report in
+      var localLevels: [String: Double] = [:]
+      var remoteLevels: [String: Double] = [:]
+      for stat in report.statistics.values {
+        let isLocalSource = (stat.type == "media-source")
+        let isRemoteInbound = (stat.type == "inbound-rtp")
+        guard isLocalSource || isRemoteInbound else { continue }
+        guard (stat.values["kind"] as? String) == "audio" else { continue }
+        guard let trackId = (stat.values["trackIdentifier"] as? String)
+          ?? (stat.values["trackId"] as? String),
+              !trackId.isEmpty else {
+          continue
+        }
+        guard let rawLevel = stat.values["audioLevel"] as? NSNumber else { continue }
+        let clamped = max(0.0, min(1.0, rawLevel.doubleValue))
+        if isLocalSource {
+          if let existing = localLevels[trackId] {
+            localLevels[trackId] = max(existing, clamped)
+          } else {
+            localLevels[trackId] = clamped
+          }
+        } else {
+          if let existing = remoteLevels[trackId] {
+            remoteLevels[trackId] = max(existing, clamped)
+          } else {
+            remoteLevels[trackId] = clamped
+          }
+        }
+      }
+      completion(localLevels, remoteLevels)
     }
   }
 

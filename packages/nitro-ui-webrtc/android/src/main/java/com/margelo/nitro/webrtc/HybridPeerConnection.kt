@@ -75,6 +75,7 @@ class HybridPeerConnection private constructor(
       PeerConnectionObserverProxy(this)
     ) ?: throw RuntimeException("Failed to create Chromium PeerConnection.")
 
+    WebRTCEngine.registerPeerConnection(this)
     WebRTCEngine.adjustPeerConnections(1)
   }
 
@@ -653,9 +654,66 @@ class HybridPeerConnection private constructor(
       }
     }
     if (shouldDecrement) {
+      WebRTCEngine.unregisterPeerConnection(instanceId)
       WebRTCEngine.adjustPeerConnections(-1)
     }
     disposeNativeOnce()
+  }
+
+  /**
+   * Samples per-track normalized `[0.0, 1.0]` audio levels for active remote `inbound-rtp`
+   * audio tracks without blocking the UI thread. Always invokes [onComplete] exactly once
+   * so in-flight poll guards can release cleanly even if the PC closes mid-flight.
+   */
+  internal fun sampleRemoteAudioLevels(
+    onLevels: (Long, Map<String, Double>) -> Unit,
+    onComplete: () -> Unit,
+  ) {
+    if (isClosedOrDisposed()) {
+      onComplete()
+      return
+    }
+    try {
+      WebRTCEngine.signalingExecutor.execute {
+        var dispatchedCallback = false
+        try {
+          synchronized(pcNativeLock) {
+            if (isClosedOrDisposed()) return@execute
+            nativePeerConnection.getStats { report ->
+              try {
+                val levels = HashMap<String, Double>()
+                for (stat in report.statsMap.values) {
+                  if (stat.type != "inbound-rtp") continue
+                  val members = stat.members
+                  if (members["kind"]?.toString() != "audio") continue
+                  val trackId = members["trackIdentifier"]?.toString()
+                    ?: members["trackId"]?.toString()
+                    ?: continue
+                  if (trackId.isEmpty()) continue
+                  val rawLevel = (members["audioLevel"] as? Number)?.toDouble() ?: continue
+                  val clamped = rawLevel.coerceIn(0.0, 1.0)
+                  val prev = levels[trackId]
+                  levels[trackId] = if (prev != null) maxOf(prev, clamped) else clamped
+                }
+                if (levels.isNotEmpty()) {
+                  onLevels(instanceId, levels)
+                }
+              } finally {
+                onComplete()
+              }
+            }
+            dispatchedCallback = true
+          }
+        } catch (_: Throwable) {
+        } finally {
+          if (!dispatchedCallback) {
+            onComplete()
+          }
+        }
+      }
+    } catch (_: Throwable) {
+      onComplete()
+    }
   }
 
   override fun dispose() {

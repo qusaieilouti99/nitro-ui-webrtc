@@ -640,6 +640,38 @@ final class NitroWebRTCTrackRegistry: NSObject {
     }
     return try body(rawPtr)
   }
+
+  // MARK: - Opaque AudioBridge Handle Registry (backed by canonical NitroWebRTCSPIC C registry)
+
+  /// Registers a native `NitroAudioBridge*` (`NWA1`) pointer and returns a non-zero opaque token.
+  static func registerAudioBridge(_ rawPtr: Int64) -> Int64 {
+    return nitro_webrtc_register_audio_bridge(rawPtr)
+  }
+
+  static func unregisterAudioBridge(token: Int64) {
+    nitro_webrtc_unregister_audio_bridge(token)
+  }
+
+  static func resolveAudioBridge(token: Int64) -> Int64? {
+    let rawPtr = nitro_webrtc_resolve_audio_bridge(token)
+    return rawPtr == 0 ? nil : rawPtr
+  }
+
+  /// Scoped helper ensuring every `nitro_webrtc_retain_audio_bridge` is paired
+  /// with `nitro_webrtc_release_audio_bridge`.
+  static func withRetainedAudioBridge<T>(
+    token: Int64,
+    _ body: (Int64) throws -> T
+  ) throws -> T? {
+    guard token != 0 else { return nil }
+    var wasRetained: Int32 = 0
+    let rawPtr = nitro_webrtc_retain_audio_bridge(token, &wasRetained)
+    guard rawPtr != 0 else { return nil }
+    defer {
+      nitro_webrtc_release_audio_bridge(rawPtr, wasRetained)
+    }
+    return try body(rawPtr)
+  }
 }
 
 /// Zero-overhead capturer delegate proxy that invokes any registered native video

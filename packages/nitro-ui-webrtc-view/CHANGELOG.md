@@ -1,5 +1,16 @@
 # nitro-ui-webrtc-view
 
+## Unreleased
+
+### Breaking
+
+- **Picture-in-Picture is removed.** The `enablePiP` prop and the `startPiP()` and `stopPiP()` methods are gone. Delete them from your code. Picture-in-Picture belongs to a call-level plugin built on `NitroWebRTCSPI`, and no such plugin ships yet.
+
+### Changed
+
+- The view is now only a renderer: `<RTCVideoView />` and `captureFrameToFile()`.
+- On iOS the view always stops receiving frames when it leaves the window and starts again when it returns.
+
 ## 0.1.1
 
 - Published via tokenless GitHub Actions OIDC Trusted Publishing with SLSA v1 provenance (no runtime or API changes from `0.1.0`).

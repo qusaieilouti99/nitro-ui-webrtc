@@ -1,0 +1,67 @@
+{
+  "name": "nitro-ui-webrtc-noise-suppression",
+  "version": "0.1.1",
+  "description": "Experimental post-AEC neural noise suppression plugin (DeepFilterNet3 via NitroAudioBridge NWA1) for nitro-ui-webrtc",
+  "author": "Qusai Eilouti",
+  "license": "MIT",
+  "type": "module",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://github.com/qusaieilouti99/nitro-ui-webrtc/tree/main/packages/nitro-ui-webrtc-noise-suppression#readme",
+  "bugs": {
+    "url": "https://github.com/qusaieilouti99/nitro-ui-webrtc/issues"
+  },
+  "keywords": [
+    "nitro-ui",
+    "webrtc",
+    "noise-suppression",
+    "deepfilternet",
+    "audio-processing",
+    "cpp20"
+  ],
+  "files": [
+    "src",
+    "cpp",
+    "android",
+    "scripts/build-deepfilternet.sh",
+    "scripts/patch-deepfilternet-capi.py",
+    "nitrogen/generated",
+    "Package.swift",
+    "nitro.json",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/qusaieilouti99/nitro-ui-webrtc.git",
+    "directory": "packages/nitro-ui-webrtc-noise-suppression"
+  },
+  "peerDependencies": {
+    "nitro-core": ">=1.0.0-alpha.0",
+    "nitro-ui-webrtc": ">=0.1.0 <1.0.0"
+  },
+  "devDependencies": {
+    "nitro-core": "catalog:",
+    "nitro-ui-webrtc": "workspace:*",
+    "nitrogen": "catalog:",
+    "typescript": "catalog:"
+  },
+  "scripts": {
+    "specs": "bun run --bun nitrogen",
+    "typecheck": "tsc --noEmit"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./package.json": "./package.json"
+  },
+  "imports": {
+    "#nitro/*": "./nitrogen/generated/shared/javascript/*.cjs"
+  }
+}

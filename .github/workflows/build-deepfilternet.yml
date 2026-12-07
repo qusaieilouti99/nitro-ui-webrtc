@@ -1,0 +1,147 @@
+name: Build DeepFilterNet3 Native Binaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: 'Release version suffix (creates tag deepfilternet-<version>, e.g. 0.5.7-dfn3.1)'
+        required: true
+        default: '0.5.7-dfn3.1'
+        type: string
+      df_model:
+        description: 'DeepFilterNet3 model variant (default = ~8 MB recommended; ll = ~36 MB low-latency)'
+        required: true
+        default: 'default'
+        type: choice
+        options:
+          - default
+          - ll
+      df_ref:
+        description: 'Pinned upstream Rikorose/DeepFilterNet git commit SHA or tag'
+        required: false
+        default: '7b14b895fe7fc42cab72b4a4c1e49c982bd6404b'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-deepfilternet-${{ inputs.release_version }}
+  cancel-in-progress: false
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust iOS targets
+        run: |
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          rustc --version
+          cargo --version
+      - name: Build DeepFilterNet.xcframework
+        env:
+          DF_REF: ${{ inputs.df_ref }}
+          DF_MODEL: ${{ inputs.df_model }}
+        run: |
+          set -euo pipefail
+          chmod +x packages/nitro-ui-webrtc-noise-suppression/scripts/build-deepfilternet.sh
+          packages/nitro-ui-webrtc-noise-suppression/scripts/build-deepfilternet.sh \
+            --platform ios \
+            --model "$DF_MODEL" \
+            "$PWD/out/ios"
+          mv "$PWD/out/ios/BUILD_INFO.txt" "$PWD/out/ios/BUILD_INFO_IOS.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deepfilternet-ios-${{ inputs.release_version }}
+          compression-level: 0
+          retention-days: 7
+          path: |
+            out/ios/DeepFilterNet.xcframework.zip
+            out/ios/DeepFilterNet.xcframework.zip.sha256
+            out/ios/BUILD_INFO_IOS.txt
+
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust Android targets
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          rustc --version
+          cargo --version
+      - name: Install Android NDK 29
+        run: |
+          SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "ndk;29.0.14206865"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - name: Build DeepFilterNet3 Android staticlibs (arm64-v8a, armeabi-v7a, x86_64)
+        env:
+          DF_REF: ${{ inputs.df_ref }}
+          DF_MODEL: ${{ inputs.df_model }}
+        run: |
+          set -euo pipefail
+          chmod +x packages/nitro-ui-webrtc-noise-suppression/scripts/build-deepfilternet.sh
+          packages/nitro-ui-webrtc-noise-suppression/scripts/build-deepfilternet.sh \
+            --platform android \
+            --model "$DF_MODEL" \
+            "$PWD/out/android"
+          mv "$PWD/out/android/BUILD_INFO.txt" "$PWD/out/android/BUILD_INFO_ANDROID.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deepfilternet-android-${{ inputs.release_version }}
+          compression-level: 0
+          retention-days: 7
+          path: |
+            out/android/deepfilternet-android-libs.tar.gz
+            out/android/deepfilternet-android-libs.tar.gz.sha256
+            out/android/BUILD_INFO_ANDROID.txt
+
+  release:
+    needs: [build-ios, build-android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: deepfilternet-ios-${{ inputs.release_version }}
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: deepfilternet-android-${{ inputs.release_version }}
+          path: release-assets
+      - name: Verify SHA-256 checksums and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          DF_MODEL: ${{ inputs.df_model }}
+        run: |
+          set -euo pipefail
+          TAG="deepfilternet-${RELEASE_VERSION}"
+          IOS_SHA=$(sha256sum release-assets/DeepFilterNet.xcframework.zip | awk '{print $1}')
+          ANDROID_SHA=$(sha256sum release-assets/deepfilternet-android-libs.tar.gz | awk '{print $1}')
+          test "$IOS_SHA" = "$(awk '{print $1}' release-assets/DeepFilterNet.xcframework.zip.sha256)"
+          test "$ANDROID_SHA" = "$(awk '{print $1}' release-assets/deepfilternet-android-libs.tar.gz.sha256)"
+
+          {
+            echo "Prebuilt DeepFilterNet3 C-FFI static binaries (\`libdf.a\`, model variant: \`${DF_MODEL}\`, MIT/Apache-2.0 licensed) for \`nitro-ui-webrtc-noise-suppression\`."
+            echo ""
+            echo "### Artifacts & SHA-256"
+            echo "- \`DeepFilterNet.xcframework.zip\`: \`${IOS_SHA}\` (iOS arm64 + Simulator arm64/x86_64)"
+            echo "- \`deepfilternet-android-libs.tar.gz\`: \`${ANDROID_SHA}\` (Android \`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`)"
+          } > release-notes.md
+
+          gh release create "$TAG" \
+            --title "DeepFilterNet3 Native Binaries (${RELEASE_VERSION})" \
+            --notes-file release-notes.md \
+            release-assets/DeepFilterNet.xcframework.zip \
+            release-assets/DeepFilterNet.xcframework.zip.sha256 \
+            release-assets/BUILD_INFO_IOS.txt \
+            release-assets/deepfilternet-android-libs.tar.gz \
+            release-assets/deepfilternet-android-libs.tar.gz.sha256 \
+            release-assets/BUILD_INFO_ANDROID.txt

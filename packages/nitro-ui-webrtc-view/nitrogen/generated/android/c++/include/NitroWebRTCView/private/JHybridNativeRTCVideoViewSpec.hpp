@@ -85,8 +85,6 @@ namespace margelo::nitro::webrtcview {
     void setObjectFit(const jni::local_ref<JVideoFit>& objectFit);
     jni::local_ref<JAndroidRenderMode> getAndroidRenderMode();
     void setAndroidRenderMode(const jni::local_ref<JAndroidRenderMode>& androidRenderMode);
-    jboolean getEnablePiP();
-    void setEnablePiP(jboolean enablePiP);
     jni::local_ref<JOptional<JCallback<margelo::nitro::webrtcview::JCallback_void::JavaPart>>> getOnFirstFrameRendered();
     void setOnFirstFrameRendered(const jni::local_ref<JOptional<JCallback<margelo::nitro::webrtcview::JCallback_void::JavaPart>>>& onFirstFrameRendered);
     jni::local_ref<JOptional<JCallback<margelo::nitro::webrtcview::JCallback_void_VideoDimensions::JavaPart>>> getOnVideoSizeChanged();
@@ -94,8 +92,6 @@ namespace margelo::nitro::webrtcview {
 
   public:
     // Methods
-    jni::local_ref<JTypedPromise<void>> startPiP();
-    jni::local_ref<JTypedPromise<void>> stopPiP();
     jni::local_ref<JTypedPromise<jni::local_ref<jni::JString>>> captureFrameToFile();
 
   public:

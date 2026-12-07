@@ -23,6 +23,7 @@
         "nitro-ui-renderer": "catalog:",
         "nitro-ui-webrtc": "workspace:*",
         "nitro-ui-webrtc-e2ee": "workspace:*",
+        "nitro-ui-webrtc-noise-suppression": "workspace:*",
         "nitro-ui-webrtc-processors": "workspace:*",
         "nitro-ui-webrtc-screen": "workspace:*",
         "nitro-ui-webrtc-view": "workspace:*",
@@ -37,7 +38,7 @@
     },
     "packages/nitro-ui-webrtc": {
       "name": "nitro-ui-webrtc",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "devDependencies": {
         "@types/react": "catalog:",
         "nitro-core": "catalog:",
@@ -55,7 +56,7 @@
     },
     "packages/nitro-ui-webrtc-e2ee": {
       "name": "nitro-ui-webrtc-e2ee",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "devDependencies": {
         "nitro-core": "catalog:",
         "nitro-ui-webrtc": "workspace:*",
@@ -64,12 +65,30 @@
       },
       "peerDependencies": {
         "nitro-core": ">=1.0.0-alpha.0",
-        "nitro-ui-webrtc": "^0.1.0",
+        "nitro-networking": ">=0.3.0",
+        "nitro-ui-webrtc": ">=0.1.0 <1.0.0",
+      },
+      "optionalPeers": [
+        "nitro-networking",
+      ],
+    },
+    "packages/nitro-ui-webrtc-noise-suppression": {
+      "name": "nitro-ui-webrtc-noise-suppression",
+      "version": "0.1.1",
+      "devDependencies": {
+        "nitro-core": "catalog:",
+        "nitro-ui-webrtc": "workspace:*",
+        "nitrogen": "catalog:",
+        "typescript": "catalog:",
+      },
+      "peerDependencies": {
+        "nitro-core": ">=1.0.0-alpha.0",
+        "nitro-ui-webrtc": ">=0.1.0 <1.0.0",
       },
     },
     "packages/nitro-ui-webrtc-processors": {
       "name": "nitro-ui-webrtc-processors",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "devDependencies": {
         "nitro-core": "catalog:",
         "nitro-ui-webrtc": "workspace:*",
@@ -78,12 +97,12 @@
       },
       "peerDependencies": {
         "nitro-core": ">=1.0.0-alpha.0",
-        "nitro-ui-webrtc": "^0.1.0",
+        "nitro-ui-webrtc": ">=0.1.0 <1.0.0",
       },
     },
     "packages/nitro-ui-webrtc-screen": {
       "name": "nitro-ui-webrtc-screen",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "devDependencies": {
         "nitro-core": "catalog:",
         "nitro-ui-webrtc": "workspace:*",
@@ -92,12 +111,12 @@
       },
       "peerDependencies": {
         "nitro-core": ">=1.0.0-alpha.0",
-        "nitro-ui-webrtc": "^0.1.0",
+        "nitro-ui-webrtc": ">=0.1.0 <1.0.0",
       },
     },
     "packages/nitro-ui-webrtc-view": {
       "name": "nitro-ui-webrtc-view",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "devDependencies": {
         "@types/react": "catalog:",
         "nitro-core": "catalog:",
@@ -110,19 +129,19 @@
       "peerDependencies": {
         "nitro-core": ">=1.0.0-alpha.0",
         "nitro-ui-renderer": ">=0.3.0",
-        "nitro-ui-webrtc": "^0.1.0",
+        "nitro-ui-webrtc": ">=0.1.0 <1.0.0",
         "react": ">=19.0.0",
       },
     },
     "packages/nitro-ui-webrtc-web-compat": {
       "name": "nitro-ui-webrtc-web-compat",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "devDependencies": {
         "nitro-ui-webrtc": "workspace:*",
         "typescript": "catalog:",
       },
       "peerDependencies": {
-        "nitro-ui-webrtc": "^0.1.0",
+        "nitro-ui-webrtc": ">=0.1.0 <1.0.0",
       },
     },
   },
@@ -556,6 +575,8 @@
     "nitro-ui-webrtc-e2ee": ["nitro-ui-webrtc-e2ee@workspace:packages/nitro-ui-webrtc-e2ee"],
 
     "nitro-ui-webrtc-example": ["nitro-ui-webrtc-example@workspace:apps/example"],
+
+    "nitro-ui-webrtc-noise-suppression": ["nitro-ui-webrtc-noise-suppression@workspace:packages/nitro-ui-webrtc-noise-suppression"],
 
     "nitro-ui-webrtc-processors": ["nitro-ui-webrtc-processors@workspace:packages/nitro-ui-webrtc-processors"],
 

@@ -190,6 +190,11 @@ export function DiagnosticsScreen() {
                     ? 'This build links frame encryption hooks, so audio and video can be sealed.'
                     : 'This build links stock Chromium: messages can be sealed, audio and video cannot.'}
                 </Body>
+                <Body size={13}>
+                  {stats.supportsNativeAudioProcessing
+                    ? 'This build links NitroAudioBridge (NWA1) hooks for post-AEC neural noise suppression.'
+                    : 'This build does not include NitroAudioBridge (NWA1) hooks yet; standard Chromium audio processing is active.'}
+                </Body>
               </View>
             </>
           )}

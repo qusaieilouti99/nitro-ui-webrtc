@@ -28,6 +28,9 @@ data class WebRTCDebugStats(
   val supportsNativeFrameEncryption: Boolean,
   @DoNotStrip
   @Keep
+  val supportsNativeAudioProcessing: Boolean,
+  @DoNotStrip
+  @Keep
   val activePeerConnections: Double,
   @DoNotStrip
   @Keep
@@ -48,6 +51,7 @@ data class WebRTCDebugStats(
     return this.chromiumMilestone == other.chromiumMilestone
       && this.platformEngine == other.platformEngine
       && this.supportsNativeFrameEncryption == other.supportsNativeFrameEncryption
+      && this.supportsNativeAudioProcessing == other.supportsNativeAudioProcessing
       && this.activePeerConnections.toBits() == other.activePeerConnections.toBits()
       && this.activeVideoTracks.toBits() == other.activeVideoTracks.toBits()
       && this.activeAudioTracks.toBits() == other.activeAudioTracks.toBits()
@@ -59,6 +63,7 @@ data class WebRTCDebugStats(
     var result = this.chromiumMilestone.hashCode()
     result = 31 * result + this.platformEngine.hashCode()
     result = 31 * result + this.supportsNativeFrameEncryption.hashCode()
+    result = 31 * result + this.supportsNativeAudioProcessing.hashCode()
     result = 31 * result + this.activePeerConnections.hashCode()
     result = 31 * result + this.activeVideoTracks.hashCode()
     result = 31 * result + this.activeAudioTracks.hashCode()
@@ -75,8 +80,8 @@ data class WebRTCDebugStats(
     @Keep
     @Suppress("unused")
     @JvmStatic
-    private fun fromCpp(chromiumMilestone: String, platformEngine: String, supportsNativeFrameEncryption: Boolean, activePeerConnections: Double, activeVideoTracks: Double, activeAudioTracks: Double, activeDataChannels: Double, activeVideoViews: Double): WebRTCDebugStats {
-      return WebRTCDebugStats(chromiumMilestone, platformEngine, supportsNativeFrameEncryption, activePeerConnections, activeVideoTracks, activeAudioTracks, activeDataChannels, activeVideoViews)
+    private fun fromCpp(chromiumMilestone: String, platformEngine: String, supportsNativeFrameEncryption: Boolean, supportsNativeAudioProcessing: Boolean, activePeerConnections: Double, activeVideoTracks: Double, activeAudioTracks: Double, activeDataChannels: Double, activeVideoViews: Double): WebRTCDebugStats {
+      return WebRTCDebugStats(chromiumMilestone, platformEngine, supportsNativeFrameEncryption, supportsNativeAudioProcessing, activePeerConnections, activeVideoTracks, activeAudioTracks, activeDataChannels, activeVideoViews)
     }
   }
 }

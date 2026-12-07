@@ -83,6 +83,29 @@ jobs:
             $OPENSSL_FLAGS -rdynamic -ldl -pthread \
             -o /tmp/frame_cryptor_tsan_test
           /tmp/frame_cryptor_tsan_test
+
+          clang -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -c packages/nitro-ui-webrtc/spi/c/NitroWebRTCSPIC.c \
+            -Ipackages/nitro-ui-webrtc/spi/c/include \
+            -o /tmp/NitroWebRTCSPIC.o
+          clang++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -Ipackages/nitro-ui-webrtc/spi/c/include \
+            /tmp/NitroWebRTCSPIC.o \
+            packages/nitro-ui-webrtc/test/cpp/spi_registry_test.cpp \
+            -pthread -o /tmp/spi_registry_test
+          /tmp/spi_registry_test
+          clang++ -std=c++20 -O2 -Wall -Wextra -Werror -DNITRO_NS_TEST_BACKEND=1 \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Ipackages/nitro-ui-webrtc-noise-suppression/test/cpp/stubs \
+            -Ipackages/nitro-ui-webrtc-noise-suppression/cpp/include \
+            -Ipackages/nitro-ui-webrtc-noise-suppression/nitrogen/generated/shared/c++/include \
+            -Ipackages/nitro-ui-webrtc/spi/c/include \
+            /tmp/NitroWebRTCSPIC.o \
+            packages/nitro-ui-webrtc-noise-suppression/cpp/DeepFilterNetEngine.cpp \
+            packages/nitro-ui-webrtc-noise-suppression/cpp/HybridNoiseSuppressor.cpp \
+            packages/nitro-ui-webrtc-noise-suppression/test/cpp/noise_suppressor_test.cpp \
+            -pthread -o /tmp/noise_suppressor_test
+          /tmp/noise_suppressor_test
       - name: Verify Android Release build (arm64-v8a, R8 & consumer-rules.pro)
         run: |
           SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)
@@ -194,7 +217,8 @@ jobs:
             packages/nitro-ui-webrtc-web-compat \
             packages/nitro-ui-webrtc-processors \
             packages/nitro-ui-webrtc-screen \
-            packages/nitro-ui-webrtc-e2ee; do
+            packages/nitro-ui-webrtc-e2ee \
+            packages/nitro-ui-webrtc-noise-suppression; do
             [ -f "$dir/package.json" ] || continue
             PKG_NAME=$(node -p "require('./$dir/package.json').name")
             PKG_VER=$(node -p "require('./$dir/package.json').version")

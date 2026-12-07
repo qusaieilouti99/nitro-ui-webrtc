@@ -167,6 +167,11 @@ final class HybridMediaDevices: HybridMediaDevicesSpec {
 
           let delegateProxy = ProcessingCapturerDelegate(target: videoSource, trackId: trackId)
           let capturer = RTCCameraVideoCapturer(delegate: delegateProxy)
+          #if os(iOS)
+          if #available(iOS 16.0, *), capturer.captureSession.isMultitaskingCameraAccessSupported {
+            capturer.captureSession.isMultitaskingCameraAccessEnabled = true
+          }
+          #endif
           capturer.startCapture(with: device, format: selection.format, fps: selection.fps) { error in
             if let error {
               promise.reject(error: RuntimeError(error.localizedDescription))

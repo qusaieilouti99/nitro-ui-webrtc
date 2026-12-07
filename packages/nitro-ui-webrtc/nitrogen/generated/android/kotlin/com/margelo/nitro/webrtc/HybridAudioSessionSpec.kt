@@ -74,6 +74,10 @@ abstract class HybridAudioSessionSpec: HybridObject() {
     fun selectRouteById(routeId: String): Promise<Unit>
 
     fun addOnRouteChangeListener(listener: Callback<(routes: Array<AudioRoute>) -> Unit>): ListenerSubscription
+
+    fun isNativeAudioProcessingSupported(): Boolean
+
+    fun setNativeAudioBridge(handle: Long): Unit
   }
 
   protected companion object Bridge {
@@ -123,6 +127,20 @@ abstract class HybridAudioSessionSpec: HybridObject() {
     @Keep
     private fun addOnRouteChangeListener_cxx(listener: Callback<(routes: Array<AudioRoute>) -> Unit>): ListenerSubscription {
       return HybridAudioSession.addOnRouteChangeListener(listener)
+    }
+
+    @JvmStatic
+    @DoNotStrip
+    @Keep
+    private fun isNativeAudioProcessingSupported_cxx(): Boolean {
+      return HybridAudioSession.isNativeAudioProcessingSupported()
+    }
+
+    @JvmStatic
+    @DoNotStrip
+    @Keep
+    private fun setNativeAudioBridge_cxx(handle: Long): Unit {
+      HybridAudioSession.setNativeAudioBridge(handle)
     }
   }
 }

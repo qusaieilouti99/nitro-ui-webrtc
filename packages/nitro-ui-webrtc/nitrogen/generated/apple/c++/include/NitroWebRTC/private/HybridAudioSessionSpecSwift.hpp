@@ -64,6 +64,8 @@ namespace margelo::nitro::webrtc {
     static Promise<void> selectRoute(::NitroWebRTC::AudioRouteKind kind);
     static Promise<void> selectRouteById(const swift::String& routeId);
     static ::NitroWebRTC::ListenerSubscription addOnRouteChangeListener(const Callback<void(const ::NitroWebRTC::SwiftContainer_swift__Array___NitroWebRTC__AudioRoute_&)>& listener);
+    static bool isNativeAudioProcessingSupported();
+    static void setNativeAudioBridge(int64_t handle);
 
   protected:
     const std::shared_ptr<const HybridClass>& getHybridClass() override {

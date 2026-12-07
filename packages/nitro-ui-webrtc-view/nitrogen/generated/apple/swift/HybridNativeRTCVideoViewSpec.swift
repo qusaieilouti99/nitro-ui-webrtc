@@ -18,13 +18,10 @@ public protocol HybridNativeRTCVideoViewSpec_protocol: HybridNativeRTCVideoViewS
   var mirror: Bool { get set }
   var objectFit: VideoFit { get set }
   var androidRenderMode: AndroidRenderMode { get set }
-  var enablePiP: Bool { get set }
   var onFirstFrameRendered: (any Callback<(), Void>)? { get set }
   var onVideoSizeChanged: (any Callback<(/* dimensions */ VideoDimensions), Void>)? { get set }
 
   // Methods
-  func startPiP() throws -> any Promise<Void>
-  func stopPiP() throws -> any Promise<Void>
   func captureFrameToFile() throws -> any Promise<String>
 
   // Static Properties

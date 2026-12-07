@@ -34,7 +34,7 @@ grep -n "nitro-ui-webrtc-xcframework" packages/nitro-ui-webrtc/Package.swift
 grep -n "nitroWebRtcVersion =\|nitroWebRtcSha256 =" packages/nitro-ui-webrtc/android/build.gradle
 ```
 
-At `0.1.0` they say:
+For the current pin they say:
 
 ```swift
 .package(
@@ -104,16 +104,23 @@ The engine is a normal SwiftPM dependency, so SwiftPM's dependency mirroring app
 
 Very little, on purpose.
 
-The engine is built from the upstream release branch. The media pipeline, ICE, DTLS, SRTP, SCTP and every codec are exactly what Chromium ships. Two small scripts in the engine repository, `patches/apply-ios-bridge-hooks.py` and `patches/apply-android-bridge-hooks.py`, add entry points to the platform SDK wrappers only:
+The engine is built from the upstream release branch. The media pipeline, ICE, DTLS, SRTP, SCTP and every codec are exactly what Chromium ships. Three small scripts in the engine repository add entry points to the platform SDK wrappers only: `patches/apply-ios-bridge-hooks.py`, `patches/apply-android-bridge-hooks.py` and `patches/apply-audio-bridge-hooks.py`.
 
-| Hook | Lets native code outside the engine |
-| --- | --- |
-| Frame cryptor bridge (`NWC1`) | Supply a frame encryptor and decryptor for a sender or receiver |
-| Encoded frame transformer bridge (`NWT1`) | Supply a transformer that sees each encoded frame with its codec metadata |
+| Hook | Lets native code outside the engine | In engine release |
+| --- | --- | --- |
+| Frame cryptor bridge (`NWC1`) | Supply a frame encryptor and decryptor for a sender or receiver | `159.8154.1` and newer |
+| Encoded frame transformer bridge (`NWT1`) | Supply a transformer that sees each encoded frame with its codec metadata | `159.8154.1` and newer |
+| Audio processing bridge (`NWA1`) | Process captured audio after echo cancellation, and observe capture and playout | `159.8154.2` and newer |
 
-Both bridges are plain C structs with a magic number and a version. No C++ type crosses the boundary. That is what allows the encryption package to be compiled separately, with its own toolchain, and still plug into the engine. The struct layouts are in [`packages/nitro-ui-webrtc/spi/c/include/NitroWebRTCSPI`](../packages/nitro-ui-webrtc/spi/c/include/NitroWebRTCSPI), and the [plugin guide](../docs/PLUGINS.md) explains how to implement one.
+All three bridges are plain C structs with a magic number and a version. No C++ type crosses the boundary. That is what allows the encryption and noise suppression packages to be compiled separately, with their own toolchains, and still plug into the engine. The struct layouts are in [`packages/nitro-ui-webrtc/spi/c/include/NitroWebRTCSPI`](../packages/nitro-ui-webrtc/spi/c/include/NitroWebRTCSPI), and the [plugin guide](../docs/PLUGINS.md) explains how to implement one.
 
-The patches only add code. If you build against an engine without them, calls still work, and each sender and receiver reports `supportsNativeFrameEncryption: false`.
+The patches only add code. If you build against an engine without them, calls still work. Each sender and receiver reports `supportsNativeFrameEncryption: false`, and `AudioSession.isNativeAudioProcessingSupported()` returns `false`.
+
+### The audio hook is not in the pinned engine yet
+
+The audio bridge is the newest hook. It ships in engine release `159.8154.2`, and this repository pins `159.8154.1`. Until the pin moves, the audio bridge and the noise suppression package built on it report themselves as unsupported at runtime.
+
+The hook installs two small processing steps on the audio processing module when the engine starts: one after capture processing, which calls the bridge to change the microphone signal, and one on the playout path, which lets the bridge observe what is played. With no bridge attached, both return after one atomic check. A copy of the patch script is kept here for review, in [`patches/apply-audio-bridge-hooks.py`](./patches/apply-audio-bridge-hooks.py). The engine repository's copy is the one that builds the binary.
 
 ### Symbol isolation on iOS
 

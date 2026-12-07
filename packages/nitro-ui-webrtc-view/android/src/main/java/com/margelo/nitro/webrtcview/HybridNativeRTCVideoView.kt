@@ -1,8 +1,5 @@
 package com.margelo.nitro.webrtcview
 
-import android.app.PictureInPictureParams
-import android.os.Build
-import android.util.Rational
 import com.margelo.nitro.core.Callback
 import com.margelo.nitro.core.Promise
 import com.margelo.nitro.core.callAndForget
@@ -49,8 +46,6 @@ private constructor(
       hostView.setRenderMode(value)
     }
 
-  override var enablePiP: Boolean = false
-
   override var onFirstFrameRendered: Callback<() -> Unit>? = null
   override var onVideoSizeChanged: Callback<(VideoDimensions) -> Unit>? = null
 
@@ -84,33 +79,6 @@ private constructor(
     super.dispose()
   }
 
-  override fun startPiP(): Promise<Unit> {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-      return Promise.rejected(UnsupportedOperationException("Android PiP requires API 26+."))
-    }
-    val activity = NitroWebRTCSPI.currentActivity
-      ?: return Promise.rejected(IllegalStateException("No active Activity for Picture-in-Picture."))
-    val (videoW, videoH) = hostView.lastVideoDimensions()
-    val aspectRatio = computePiPAspectRatio(videoW, videoH)
-    val promise = Promise<Unit>()
-    activity.runOnUiThread {
-      try {
-        val params = PictureInPictureParams.Builder()
-          .setAspectRatio(aspectRatio)
-          .build()
-        activity.enterPictureInPictureMode(params)
-        promise.resolve(Unit)
-      } catch (error: Throwable) {
-        promise.reject(error)
-      }
-    }
-    return promise
-  }
-
-  override fun stopPiP(): Promise<Unit> {
-    return Promise.resolved(Unit)
-  }
-
   override fun captureFrameToFile(): Promise<String> {
     return Promise.parallel(snapshotExecutor) {
       val png = hostView.capturePNGBytes()
@@ -124,19 +92,6 @@ private constructor(
   companion object : HybridNativeRTCVideoViewSpec.Companion {
     private val snapshotExecutor = Executors.newFixedThreadPool(2) { r ->
       Thread(r, "NitroWebRTC-Snapshot").apply { isDaemon = true }
-    }
-
-    private fun computePiPAspectRatio(width: Int, height: Int): Rational {
-      if (width <= 0 || height <= 0) {
-        return Rational(16, 9)
-      }
-      val ratio = width.toDouble() / height.toDouble()
-      // Android enforces aspect ratio within [1 / 2.39, 2.39].
-      return when {
-        ratio < 0.42 -> Rational(42, 100)
-        ratio > 2.38 -> Rational(238, 100)
-        else -> Rational(width, height)
-      }
     }
 
     override fun constructor(): HybridNativeRTCVideoView {

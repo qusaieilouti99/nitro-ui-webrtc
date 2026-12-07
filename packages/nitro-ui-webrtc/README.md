@@ -146,8 +146,8 @@ const { connectionState, remoteTracks } = usePeerConnectionState(pc)
 | `DataChannel` | `sendText`, `sendBinary`, `bufferedAmount`, `bufferedAmountLowThreshold`, `readyState`, `close`, and listeners for text, binary, state and buffered-amount-low. |
 | `RtpSender` / `RtpReceiver` | `replaceTrack`, `getParameters`, `setParameters`, `getStats`, and the native frame encryption and frame transform hooks used by plugins. |
 | `RtpTransceiver` | `mid`, `direction`, `currentDirection`, `setCodecPreferences`, `stop`, and static `getSenderCapabilities`, `getReceiverCapabilities`, `getCapabilities`. |
-| `AudioSession` | Static `configure`, `setActive`, `getAvailableRoutes`, `selectRoute`, `selectRouteById`, `addOnRouteChangeListener`. |
-| `WebRTCDebug` | Static `getStats()`: engine milestone and live counts of peer connections, tracks, data channels and video views. |
+| `AudioSession` | Static `configure`, `setActive`, `getAvailableRoutes`, `selectRoute`, `selectRouteById`, `addOnRouteChangeListener`. For audio plugins, static `isNativeAudioProcessingSupported()` and `setNativeAudioBridge(handle)`. |
+| `WebRTCDebug` | Static `getStats()`: engine milestone, which native hooks the engine has (`supportsNativeFrameEncryption`, `supportsNativeAudioProcessing`), and live counts of peer connections, tracks, data channels and video views. |
 | `createSimulcastEncodings(preset)` | Send encodings for `'low-bandwidth'`, `'hd'` (default), `'fhd'` or `'svc-l3t3'`. |
 | `prioritizeCodecs(capabilities, mimeTypes)` | Reorders codec capabilities for `setCodecPreferences`. |
 | `nitro-ui-webrtc/hooks` | `useUserMedia`, `usePeerConnectionState`, `useConnectionStats`, `useAudioLevel`, `useAudioRoute`. |
@@ -181,24 +181,27 @@ const pc = new PeerConnection({
 ## Platform notes and limits
 
 - **iOS Simulator.** There is no camera, so `getUserMedia()` returns a live video track that carries no frames. Use a device for video.
-- **Audio levels.** On Android, `addOnAudioLevelListener` reports real levels for the local microphone and `0` for remote tracks. On iOS the listener registers but no levels are emitted yet.
-- **CallKit and Telecom.** Pass `manualAudioSession: true` to `AudioSession.configure()` when the system owns the audio session.
+- **Audio levels.** `addOnAudioLevelListener` reports real levels for local and remote tracks on both platforms once the track is part of a `PeerConnection`. Before that, Android reports the local microphone and iOS reports `0`. Levels are read from the engine's statistics about twelve times a second, and only while a listener is registered.
+- **Audio processing hooks.** `AudioSession.setNativeAudioBridge(handle)` attaches a native audio plugin, such as [`nitro-ui-webrtc-noise-suppression`](https://www.npmjs.com/package/nitro-ui-webrtc-noise-suppression). It needs engine release `159.8154.2`. On the `159.8154.1` engine this package pins today, `isNativeAudioProcessingSupported()` returns `false` and attaching throws. Passing `0n` detaches.
+- **The camera keeps running in multitasking on iOS.** Where the system supports it, capture continues in Split View, Slide Over and Picture-in-Picture instead of being interrupted.
+- **CallKit and Telecom.** Pass `manualAudioSession: true` to `AudioSession.configure()` when the system owns the audio session. A native CallKit plugin can then hand the activated session to the engine directly through `NitroWebRTCSPI`.
 - **Background audio on iOS.** Add `audio` (and `voip` if you use it) to `UIBackgroundModes` to keep a call alive in the background.
 - **Android R8.** Keep rules for the engine ship with the package and are merged automatically.
 
 ## Extending it
 
-Native plugins attach to the core through `NitroWebRTCSPI`, a small C ABI with Swift and Kotlin facades: video sinks, pre-encode frame processors, external video sources, frame cryptors and encoded frame transformers. See the [plugin guide](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/docs/PLUGINS.md).
+Native plugins attach to the core through `NitroWebRTCSPI`, a small C ABI with Swift and Kotlin facades: video sinks, pre-encode frame processors, external video sources, frame cryptors, encoded frame transformers and audio processing bridges. It also lets native code list and toggle live tracks, count open connections, and hand the system audio session to the engine, which is what a CallKit, Telecom or Picture-in-Picture plugin needs. See the [plugin guide](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/docs/PLUGINS.md).
 
 ## Related packages
 
 | Package | What it adds |
 | --- | --- |
-| [`nitro-ui-webrtc-view`](https://www.npmjs.com/package/nitro-ui-webrtc-view) | `<RTCVideoView />`, Picture-in-Picture, snapshots |
+| [`nitro-ui-webrtc-view`](https://www.npmjs.com/package/nitro-ui-webrtc-view) | `<RTCVideoView />` and snapshots |
 | [`nitro-ui-webrtc-web-compat`](https://www.npmjs.com/package/nitro-ui-webrtc-web-compat) | Browser-shaped `RTCPeerConnection` API for web SDKs |
 | [`nitro-ui-webrtc-processors`](https://www.npmjs.com/package/nitro-ui-webrtc-processors) | GPU camera filters applied before encoding |
 | [`nitro-ui-webrtc-screen`](https://www.npmjs.com/package/nitro-ui-webrtc-screen) | Screen sharing as a video track |
 | [`nitro-ui-webrtc-e2ee`](https://www.npmjs.com/package/nitro-ui-webrtc-e2ee) | SFrame end-to-end encryption |
+| [`nitro-ui-webrtc-noise-suppression`](https://www.npmjs.com/package/nitro-ui-webrtc-noise-suppression) | Neural noise suppression on the microphone (experimental) |
 
 ## Learn more
 

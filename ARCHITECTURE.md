@@ -10,7 +10,7 @@ NitroUI runs your JavaScript synchronously on the main thread, the same thread t
 
 ## Packages
 
-Six packages, one engine, and one small interface between them.
+Seven packages, one engine, and one small interface between them.
 
 ```mermaid
 graph TD
@@ -22,6 +22,7 @@ graph TD
   PROC["nitro-ui-webrtc-processors"]
   SCREEN["nitro-ui-webrtc-screen"]
   E2EE["nitro-ui-webrtc-e2ee"]
+  NS["nitro-ui-webrtc-noise-suppression"]
 
   SPI["NitroWebRTCSPI<br/>C ABI, Swift, Kotlin"]
   ENGINE["Chromium WebRTC M159<br/>WebRTC.xcframework / libwebrtc.aar"]
@@ -32,12 +33,14 @@ graph TD
   APP --> PROC
   APP --> SCREEN
   APP --> E2EE
+  APP --> NS
 
   COMPAT -->|"wraps the JS API"| CORE
   VIEW -->|"video sinks"| SPI
   PROC -->|"frame processors"| SPI
   SCREEN -->|"external video source"| SPI
   E2EE -->|"cryptor and transformer bridges"| SPI
+  NS -->|"audio bridge (NWA1)"| SPI
 
   CORE -->|"implements"| SPI
   CORE -->|"links"| ENGINE
@@ -45,11 +48,12 @@ graph TD
 
 | Package | Native code | Role |
 | --- | --- | --- |
-| `nitro-ui-webrtc` | Swift, Kotlin | Owns the engine. Peer connections, tracks, DataChannels, audio session, and the SPI implementation. |
-| `nitro-ui-webrtc-view` | Swift, Kotlin | Draws a track. Attaches a video sink through the SPI. |
+| `nitro-ui-webrtc` | Swift, Kotlin, C11 | Owns the engine. Peer connections, tracks, DataChannels, audio session, and the SPI implementation. |
+| `nitro-ui-webrtc-view` | Swift, Kotlin | Draws a track and saves snapshots. Attaches a video sink through the SPI. |
 | `nitro-ui-webrtc-processors` | Swift, Kotlin | Filters frames before encoding. Registers a frame processor through the SPI. |
 | `nitro-ui-webrtc-screen` | Swift, Kotlin | Captures the screen. Pushes frames into an external video source created through the SPI. |
 | `nitro-ui-webrtc-e2ee` | C++20, plus a Swift CryptoKit shim | Encrypts frames. Registers cryptor and transformer bridges through the SPI. |
+| `nitro-ui-webrtc-noise-suppression` | C++20 | Cleans microphone audio with a neural model. Registers an audio bridge through the SPI. |
 | `nitro-ui-webrtc-web-compat` | None | Browser-shaped classes that wrap the core's JavaScript API. |
 
 Two rules keep this graph simple:
@@ -118,9 +122,9 @@ flowchart LR
 | Audio | `com.nitroui.webrtc.audio` | `NitroWebRTC-Audio` |
 | Render | `com.nitroui.webrtc.render` | `NitroWebRTC-Render` |
 
-Android adds two small helpers, `NitroWebRTC-AudioLevel` and `NitroWebRTC-Snapshot`.
+Android adds three small helpers: `NitroWebRTC-AudioLevel` and `NitroWebRTC-RemoteAudioLevel` for audio level metering, and `NitroWebRTC-Snapshot`.
 
-**Chromium threads.** The engine's own signaling, worker and network threads. The library never runs application work on them, with one deliberate exception: frame encryption callbacks, which must run where the encoded frame is.
+**Chromium threads.** The engine's own signaling, worker, network and audio threads. The library never runs application work on them, with two deliberate exceptions: frame encryption callbacks, which must run where the encoded frame is, and audio bridge callbacks, which must run where the samples are.
 
 ### What this means for an API call
 
@@ -153,6 +157,21 @@ Frame processors run in a fixed order: track-specific processors first, then pro
 
 Because filters sit before the encoder, the local preview and the remote peer see the same picture. Because encryption sits after the encoder and before packetization, a server in the middle can route packets but cannot read frames.
 
+### The path of microphone audio
+
+```mermaid
+flowchart LR
+  MIC["Microphone"] --> APM["Chromium audio processing<br/>echo cancellation, gain, noise"]
+  APM --> BR["Audio bridge<br/>optional"]
+  BR --> ENC["Opus encoder"]
+  ENC --> X["Frame encryption<br/>optional"]
+  X --> NET["Packetize, SRTP, network"]
+```
+
+The audio bridge is the last step of Chromium's capture processing. It receives each 10 ms block after echo cancellation, may change it in place, and hands it on to the encoder. The noise suppression package sits here. The engine calls the bridge on its audio thread, so a bridge must finish well inside those 10 ms.
+
+Audio levels do not come from this path. While a track is part of a connection, the core reads the level Chromium already computes for its statistics, about twelve times a second, and only while a level listener is registered. On Android the local microphone is also metered directly from the capture callback, which is why it reports levels before a call starts and iOS does not.
+
 ## Native objects: identity and lifetime
 
 Every class you import from `nitro-ui-webrtc` is a Nitro `HybridObject`: a JavaScript object backed by a native one.
@@ -178,9 +197,10 @@ The core keeps a weak cache from native object to wrapper on both platforms. The
 | Local `VideoTrack` / `AudioTrack` | Your reference and any sender | `stop()`. |
 | Remote track | Your reference | `stop()`, or garbage collection. |
 | `DataChannel` | Your reference | `close()` on the channel, or `close()` on its connection, which closes every channel it created or received. |
-| Video view | The UI tree | Unmount. On iOS the view also detaches its sink when it leaves the window, unless Picture-in-Picture is active. |
+| Video view | The UI tree | Unmount. On iOS the view also detaches its sink when it leaves the window and reattaches when it returns. |
 | Screen capture | The `ScreenCapture` session | `stopCapture()`. |
 | Frame cryptor attachment | The attachment returned by `attachFrameCryptor()` | `detach()`. |
+| Noise suppressor | Your reference, and the engine while it is attached | `detach()` on the attachment, then `dispose()`. |
 
 Garbage collection is a safety net. It runs when the JavaScript engine decides to, not when your call ends. Close and stop things yourself.
 
@@ -194,6 +214,7 @@ WebRTCDebug.getStats()
 //   chromiumMilestone: 'M159',
 //   platformEngine: 'Chromium WebRTC (iOS)',
 //   supportsNativeFrameEncryption: true,
+//   supportsNativeAudioProcessing: false,
 //   activePeerConnections: 0,
 //   activeVideoTracks: 0,
 //   activeAudioTracks: 0,
@@ -214,29 +235,35 @@ The SPI is what lets five packages extend the core without linking the engine. I
 
 | Face | Where | For |
 | --- | --- | --- |
-| C ABI | `packages/nitro-ui-webrtc/spi/c` | Frame cryptor and encoded frame transformer registries. Usable from C, C++, Swift and Kotlin/JNI. |
-| Swift | `packages/nitro-ui-webrtc/spi/swift` | `NitroWebRTCSPI.shared`: video sinks, frame processors, external video sources, bridge registration. |
+| C ABI | `packages/nitro-ui-webrtc/spi/c` | Registries for frame cryptor, encoded frame transformer and audio bridges. Usable from C, C++, Swift and Kotlin/JNI. |
+| Swift | `packages/nitro-ui-webrtc/spi/swift` | `NitroWebRTCSPI.shared`: video sinks, frame processors, external video sources, bridge registration, live tracks and connections, and the audio session handoff. |
 | Kotlin | `com.margelo.nitro.webrtc.spi.NitroWebRTCSPI` | The same hooks, plus the shared `EglBase`, executors, app context and current Activity. |
 
-It offers four extension points:
+It offers six extension points:
 
 1. **Video sinks** receive every frame of a track. The video view is a sink.
 2. **Frame processors** see and may change each local frame before encoding. The filters package is a processor.
 3. **External video sources** create a track and accept frames you push. Screen capture is an external source.
 4. **Encoded frame bridges** encrypt or transform frames after encoding and before decoding. The E2EE package is a bridge.
+5. **The audio bridge** processes captured audio after echo cancellation, and can observe capture and playout. The noise suppression package is an audio bridge.
+6. **Tracks, connections and the audio session.** Native code can list live tracks, watch them come and go, count open connections, enable or disable tracks, and hand the system audio session to the engine without a round trip through JavaScript. This is what a CallKit, Android Telecom or Picture-in-Picture plugin needs. No such plugin ships yet.
+
+The sixth point has a deliberate edge. The core exposes media facts: this track exists, it is enabled, this many connections are open. It does not know what a call is. Holding, ringing, answering and merging are the plugin's concepts, and nothing like `setCallOnHold` will be added to the core. A plugin puts a call on hold by disabling tracks.
 
 On iOS, the core registers itself as the SPI provider when the engine starts. If a plugin calls the SPI first, the SPI looks the core's bootstrap class up by name once and asks it to register. If the core is not linked at all, sinks and processors become no-ops and creating an external source throws, so a plugin fails cleanly.
 
 ## The engine bridge
 
-The engine is upstream Chromium WebRTC, built from the M159 release branch. Its media, ICE, DTLS and codec pipelines are untouched. The build adds a few small entry points to the platform SDK wrappers so that native code outside the engine can supply frame encryption:
+The engine is upstream Chromium WebRTC, built from the M159 release branch. Its media, ICE, DTLS and codec pipelines are untouched. The build adds a few small entry points to the platform SDK wrappers so that native code outside the engine can supply frame encryption and audio processing:
 
 | Platform | Entry points added to the SDK wrapper |
 | --- | --- |
-| iOS | `setNativeFrameEncryptorPointer:`, `setNativeFrameDecryptorPointer:`, `setNativeFrameTransformerPointer:` |
-| Android | `RtpSender.setNitroFrameEncryptorBridge(long)`, `RtpReceiver.setNitroFrameDecryptorBridge(long)`, `setNativeFrameTransformerPointer(long)` |
+| iOS | `setNativeFrameEncryptorPointer:`, `setNativeFrameDecryptorPointer:`, `setNativeFrameTransformerPointer:`, and `setNitroAudioBridgePointer:` on the factory |
+| Android | `RtpSender.setNitroFrameEncryptorBridge(long)`, `RtpReceiver.setNitroFrameDecryptorBridge(long)`, `setNativeFrameTransformerPointer(long)`, and `PeerConnectionFactory.setNitroAudioBridgePointer(long)` |
 
-The core does not assume these exist. It checks at runtime, with `responds(to:)` on iOS and reflection on Android, and reports the result as `supportsNativeFrameEncryption` and `supportsNativeFrameTransform` on each sender and receiver. A build against an engine without the hooks still makes calls. It just cannot encrypt frames.
+The core does not assume these exist. It checks at runtime, with `responds(to:)` on iOS and reflection on Android, and reports the result as `supportsNativeFrameEncryption` and `supportsNativeFrameTransform` on each sender and receiver, and as `AudioSession.isNativeAudioProcessingSupported()` for audio. A build against an engine without the hooks still makes calls. It just cannot encrypt frames or process audio.
+
+The audio hook is newer than the others. It arrives in engine release `159.8154.2`, and this repository still pins `159.8154.1`, so `isNativeAudioProcessingSupported()` returns `false` on the engine you get today.
 
 ### How a cryptor reaches the engine
 
@@ -262,16 +289,19 @@ Three design choices matter here:
 
 - **JavaScript never holds a pointer.** It holds a token that only the registry can turn into a pointer. Passing an arbitrary number fails with an error instead of dereferencing it.
 - **The bridge is a plain C struct.** It starts with a magic number, a version and (for transformers) its size, followed by a context pointer and function pointers. There are no C++ classes or vtables across the boundary, so the plugin and the engine can be built with different compilers and standard libraries.
-- **Lifetime is reference counted.** The struct carries `retain` and `release` callbacks. The engine holds a reference for as long as a sender or receiver uses the bridge, so detaching from JavaScript while a frame is mid-flight is safe.
+- **Lifetime is reference counted.** The struct carries `retain` and `release` callbacks. The engine holds a reference for as long as it uses the bridge, so detaching from JavaScript while a frame is mid-flight is safe.
 
-There are two bridge shapes:
+There are three bridge shapes:
 
 | Bridge | Magic | Engine interface | Sees |
 | --- | --- | --- | --- |
 | `NitroEncodedFrameTransformerBridge` | `NWT1` | `FrameTransformerInterface` | The whole encoded frame with codec, keyframe flag, SSRC and timestamp. May modify, pass through or drop. |
 | `NitroFrameCryptorBridge` | `NWC1` | `FrameEncryptorInterface` / `FrameDecryptorInterface` | The frame payload with media type, SSRC and additional authenticated data. |
+| `NitroAudioBridge` | `NWA1` | `CustomProcessing` on the audio processing module | Each 10 ms block of captured audio after echo cancellation, which it may change in place. Read-only taps for capture and playout. |
 
 The E2EE package prefers the transformer bridge, because exact codec metadata lets it handle each codec correctly, and falls back to the cryptor bridge on an engine that only has that one.
+
+The audio bridge differs from the other two in scope. A cryptor or transformer is attached to one sender or receiver. The audio bridge is attached to the engine: there is one slot for the whole app, set with `AudioSession.setNativeAudioBridge(handle)`, and it covers the microphone path of every call.
 
 Details of how the engine is built, pinned and verified are in [`engine/README.md`](./engine/README.md).
 

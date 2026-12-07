@@ -3,6 +3,9 @@ package com.margelo.nitro.webrtc
 import android.os.SystemClock
 import com.margelo.nitro.core.Callback
 import com.margelo.nitro.core.callAndForget
+import com.margelo.nitro.webrtc.spi.NitroMediaKind
+import com.margelo.nitro.webrtc.spi.NitroTrackInfo
+import com.margelo.nitro.webrtc.spi.NitroTrackState
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack as NativeAudioTrack
 import java.lang.ref.WeakReference
@@ -16,9 +19,11 @@ import java.util.concurrent.atomic.AtomicReference
 class HybridAudioTrack(
   nativeAudioTrack: NativeAudioTrack,
   private var audioSource: AudioSource? = null,
-  private val isLocal: Boolean = false,
+  internal val isLocal: Boolean = false,
   internal val ownerPcId: Long? = null,
 ) : HybridAudioTrackSpec() {
+  internal val instanceId: Long = WebRTCEngine.nextTrackInstanceId()
+
   @Volatile
   internal var nativeAudioTrack: NativeAudioTrack = nativeAudioTrack
     private set
@@ -50,6 +55,7 @@ class HybridAudioTrack(
 
   init {
     WebRTCEngine.adjustAudioTracks(1)
+    WebRTCEngine.registerManagedAudioTrack(this)
   }
 
   override val memorySize: Long
@@ -73,6 +79,7 @@ class HybridAudioTrack(
   override var enabled: Boolean
     get() = _enabled
     set(value) {
+      val changed = (_enabled != value)
       _enabled = value
       val track = synchronized(lock) { nativeAudioTrack }
       try {
@@ -81,7 +88,22 @@ class HybridAudioTrack(
         }
       } catch (_: Throwable) {
       }
+      if (changed) {
+        WebRTCEngine.updateManagedAudioTrack(this)
+      }
     }
+
+  internal fun spiTrackInfo(): NitroTrackInfo {
+    val state = if (_readyState == TrackReadyState.LIVE) NitroTrackState.LIVE else NitroTrackState.ENDED
+    return NitroTrackInfo(
+      id = cachedId,
+      kind = NitroMediaKind.AUDIO,
+      isLocal = isLocal,
+      enabled = _enabled,
+      muted = _muted,
+      readyState = state
+    )
+  }
 
   /**
    * Atomically rebinds this wrapper's live Java `AudioTrack` handle when Android libwebrtc
@@ -108,6 +130,7 @@ class HybridAudioTrack(
       _muted = muted
     }
     if (changed) {
+      WebRTCEngine.updateManagedAudioTrack(this)
       emitMuteChange(muted)
     }
   }
@@ -182,6 +205,7 @@ class HybridAudioTrack(
     } catch (_: Throwable) {
     }
     if (shouldDecrement) {
+      WebRTCEngine.unregisterManagedAudioTrack(this)
       WebRTCEngine.adjustAudioTracks(-1)
     }
 
@@ -216,6 +240,7 @@ class HybridAudioTrack(
         entry.releaseObserver()
       }
       if (shouldDecrement) {
+        WebRTCEngine.unregisterManagedAudioTrack(this)
         WebRTCEngine.adjustAudioTracks(-1)
       }
     }
@@ -267,12 +292,18 @@ class HybridAudioTrack(
     }
     val observerReleased = AtomicBoolean(false)
     val releaseObserver: () -> Unit = {
-      if (isLocal && observerReleased.compareAndSet(false, true)) {
-        WebRTCEngine.adjustLocalAudioLevelListeners(-1)
+      if (observerReleased.compareAndSet(false, true)) {
+        if (isLocal) {
+          WebRTCEngine.adjustLocalAudioLevelListeners(-1)
+        } else {
+          WebRTCEngine.adjustRemoteAudioLevelListeners(-1)
+        }
       }
     }
     if (isLocal) {
       WebRTCEngine.adjustLocalAudioLevelListeners(1)
+    } else {
+      WebRTCEngine.adjustRemoteAudioLevelListeners(1)
     }
 
     val trackRef = WeakReference(this)

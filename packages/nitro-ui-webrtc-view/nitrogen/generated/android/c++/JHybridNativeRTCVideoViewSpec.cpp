@@ -39,11 +39,8 @@ namespace margelo::nitro::webrtcview {
       clazz.registerHybridProperty("mirror", &JHybridNativeRTCVideoViewSpec::getMirror, &JHybridNativeRTCVideoViewSpec::setMirror);
       clazz.registerHybridProperty("objectFit", &JHybridNativeRTCVideoViewSpec::getObjectFit, &JHybridNativeRTCVideoViewSpec::setObjectFit);
       clazz.registerHybridProperty("androidRenderMode", &JHybridNativeRTCVideoViewSpec::getAndroidRenderMode, &JHybridNativeRTCVideoViewSpec::setAndroidRenderMode);
-      clazz.registerHybridProperty("enablePiP", &JHybridNativeRTCVideoViewSpec::getEnablePiP, &JHybridNativeRTCVideoViewSpec::setEnablePiP);
       clazz.registerHybridProperty("onFirstFrameRendered", &JHybridNativeRTCVideoViewSpec::getOnFirstFrameRendered, &JHybridNativeRTCVideoViewSpec::setOnFirstFrameRendered);
       clazz.registerHybridProperty("onVideoSizeChanged", &JHybridNativeRTCVideoViewSpec::getOnVideoSizeChanged, &JHybridNativeRTCVideoViewSpec::setOnVideoSizeChanged);
-      clazz.registerHybridMethod("startPiP", &JHybridNativeRTCVideoViewSpec::startPiP);
-      clazz.registerHybridMethod("stopPiP", &JHybridNativeRTCVideoViewSpec::stopPiP);
       clazz.registerHybridMethod("captureFrameToFile", &JHybridNativeRTCVideoViewSpec::captureFrameToFile);
       clazz.registerHybridConstructor(&JHybridNativeRTCVideoViewSpec::constructor);
     });
@@ -120,15 +117,6 @@ namespace margelo::nitro::webrtcview {
     static const auto __method = CxxPart::getClass()->getNonvirtualMethod<void(jni::alias_ref<JAndroidRenderMode> /* androidRenderMode */)>("setAndroidRenderMode");
     __method(_javaPart, CxxPart::getClass(), androidRenderMode);
   }
-  jboolean JHybridNativeRTCVideoViewSpec::getEnablePiP() {
-    static const auto __method = CxxPart::getClass()->getNonvirtualMethod<jboolean()>("getEnablePiP");
-    auto __result = __method(_javaPart, CxxPart::getClass());
-    return __result;
-  }
-  void JHybridNativeRTCVideoViewSpec::setEnablePiP(jboolean enablePiP) {
-    static const auto __method = CxxPart::getClass()->getNonvirtualMethod<void(jboolean /* enablePiP */)>("setEnablePiP");
-    __method(_javaPart, CxxPart::getClass(), enablePiP);
-  }
   jni::local_ref<JOptional<JCallback<margelo::nitro::webrtcview::JCallback_void::JavaPart>>> JHybridNativeRTCVideoViewSpec::getOnFirstFrameRendered() {
     static const auto __method = CxxPart::getClass()->getNonvirtualMethod<jni::local_ref<JOptional<JCallback<margelo::nitro::webrtcview::JCallback_void::JavaPart>>>()>("getOnFirstFrameRendered");
     auto __result = __method(_javaPart, CxxPart::getClass());
@@ -149,16 +137,6 @@ namespace margelo::nitro::webrtcview {
   }
 
   // Methods
-  jni::local_ref<JTypedPromise<void>> JHybridNativeRTCVideoViewSpec::startPiP() {
-    static const auto __method = CxxPart::getClass()->getNonvirtualMethod<jni::local_ref<JTypedPromise<void>>()>("startPiP");
-    auto __result = __method(_javaPart, CxxPart::getClass());
-    return __result;
-  }
-  jni::local_ref<JTypedPromise<void>> JHybridNativeRTCVideoViewSpec::stopPiP() {
-    static const auto __method = CxxPart::getClass()->getNonvirtualMethod<jni::local_ref<JTypedPromise<void>>()>("stopPiP");
-    auto __result = __method(_javaPart, CxxPart::getClass());
-    return __result;
-  }
   jni::local_ref<JTypedPromise<jni::local_ref<jni::JString>>> JHybridNativeRTCVideoViewSpec::captureFrameToFile() {
     static const auto __method = CxxPart::getClass()->getNonvirtualMethod<jni::local_ref<JTypedPromise<jni::local_ref<jni::JString>>>()>("captureFrameToFile");
     auto __result = __method(_javaPart, CxxPart::getClass());

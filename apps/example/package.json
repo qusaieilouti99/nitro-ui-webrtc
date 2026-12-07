@@ -20,6 +20,7 @@
     "nitro-ui-renderer": "catalog:",
     "nitro-ui-webrtc": "workspace:*",
     "nitro-ui-webrtc-e2ee": "workspace:*",
+    "nitro-ui-webrtc-noise-suppression": "workspace:*",
     "nitro-ui-webrtc-processors": "workspace:*",
     "nitro-ui-webrtc-screen": "workspace:*",
     "nitro-ui-webrtc-view": "workspace:*",

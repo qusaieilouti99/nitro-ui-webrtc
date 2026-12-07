@@ -1,6 +1,7 @@
 internal import AVFoundation
 internal import Foundation
 internal import NitroModules
+internal import NitroWebRTCSPI
 internal import WebRTC
 
 final class HybridVideoTrack: HybridVideoTrackSpec {
@@ -51,6 +52,7 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
     try super.init()
     NitroWebRTCTrackRegistry.register(nativeTrack)
     WebRTCEngine.shared.adjustVideoTracks(1)
+    WebRTCEngine.shared.registerVideoTrack(self)
   }
 
   deinit {
@@ -74,6 +76,7 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
       }
     }
     if shouldUnregister {
+      WebRTCEngine.shared.unregisterVideoTrack(id: cachedId, identity: ObjectIdentifier(self))
       NitroWebRTCTrackRegistry.unregister(nativeVideoTrack)
       WebRTCEngine.shared.adjustVideoTracks(-1)
     }
@@ -122,8 +125,28 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
   var enabled: Bool {
     get { return nativeVideoTrack.isEnabled }
     set {
+      let changed = (nativeVideoTrack.isEnabled != newValue)
       nativeVideoTrack.isEnabled = newValue
+      if changed {
+        WebRTCEngine.shared.updateVideoTrack(self)
+      }
     }
+  }
+
+  func spiTrackInfo() -> NitroTrackInfo {
+    lock.lock()
+    let currentMuted = _muted
+    let stopped = isStopped
+    lock.unlock()
+    let state: NitroTrackState = (stopped || nativeVideoTrack.readyState != .live) ? .ended : .live
+    return NitroTrackInfo(
+      id: cachedId,
+      kind: .video,
+      isLocal: isLocal,
+      enabled: nativeVideoTrack.isEnabled,
+      muted: currentMuted,
+      readyState: state
+    )
   }
 
   /// Updates the source-driven `muted` state independently of `enabled` and notifies listeners.
@@ -133,6 +156,7 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
     _muted = muted
     lock.unlock()
     if changed {
+      WebRTCEngine.shared.updateVideoTrack(self)
       emitMuteChange(muted: muted)
     }
   }
@@ -166,6 +190,7 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
 
     nativeVideoTrack.isEnabled = false
     if shouldUnregister {
+      WebRTCEngine.shared.unregisterVideoTrack(id: cachedId, identity: ObjectIdentifier(self))
       NitroWebRTCTrackRegistry.unregister(nativeVideoTrack)
       WebRTCEngine.shared.adjustVideoTracks(-1)
     }
@@ -200,6 +225,7 @@ final class HybridVideoTrack: HybridVideoTrackSpec {
 
     nativeVideoTrack.isEnabled = false
     if shouldUnregister {
+      WebRTCEngine.shared.unregisterVideoTrack(id: cachedId, identity: ObjectIdentifier(self))
       NitroWebRTCTrackRegistry.unregister(nativeVideoTrack)
       WebRTCEngine.shared.adjustVideoTracks(-1)
     }

@@ -21,6 +21,7 @@ interface PackageInfo {
 
 const EXPERIMENTAL_PACKAGES = new Set([
   'nitro-ui-webrtc-e2ee',
+  'nitro-ui-webrtc-noise-suppression',
   'nitro-ui-webrtc-processors',
   'nitro-ui-webrtc-screen',
   'nitro-ui-webrtc-web-compat',
@@ -33,6 +34,7 @@ const TOPOLOGICAL_ORDER = [
   'nitro-ui-webrtc-processors',
   'nitro-ui-webrtc-screen',
   'nitro-ui-webrtc-e2ee',
+  'nitro-ui-webrtc-noise-suppression',
 ]
 
 function extractVersionSection(markdown: string, version: string): string {

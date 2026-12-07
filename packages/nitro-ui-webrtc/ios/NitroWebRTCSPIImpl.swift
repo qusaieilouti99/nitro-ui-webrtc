@@ -1,3 +1,4 @@
+internal import AVFoundation
 internal import CoreGraphics
 internal import CoreVideo
 internal import Darwin
@@ -460,4 +461,58 @@ final class NitroWebRTCSPIImpl: NitroWebRTCSPIProvider {
   func unregisterCryptorBridge(_ token: Int64) {
     NitroWebRTCTrackRegistry.unregisterCryptorBridge(token: token)
   }
+
+  func listAudioTracks() -> [NitroTrackInfo] {
+    return WebRTCEngine.shared.listAudioTracks()
+  }
+
+  func listVideoTracks() -> [NitroTrackInfo] {
+    return WebRTCEngine.shared.listVideoTracks()
+  }
+
+  var activePeerConnectionCount: Int {
+    return WebRTCEngine.shared.activePeerConnectionCount
+  }
+
+  func addTrackLifecycleListener(_ listener: NitroTrackLifecycleListener) -> NitroRegistrationToken {
+    return WebRTCEngine.shared.addTrackLifecycleListener(listener)
+  }
+
+  func addConnectionCountListener(_ listener: NitroConnectionCountListener) -> NitroRegistrationToken {
+    return WebRTCEngine.shared.addConnectionCountListener(listener)
+  }
+
+  func setTrackEnabled(trackId: String, enabled: Bool) -> Bool {
+    return WebRTCEngine.shared.setTrackEnabled(trackId: trackId, enabled: enabled)
+  }
+
+  func setAllLocalAudioEnabled(_ enabled: Bool) {
+    WebRTCEngine.shared.setAllLocalAudioEnabled(enabled)
+  }
+
+  func setAllLocalVideoEnabled(_ enabled: Bool) {
+    WebRTCEngine.shared.setAllLocalVideoEnabled(enabled)
+  }
+
+  var supportsNativeAudioProcessing: Bool {
+    return WebRTCEngine.shared.supportsNativeAudioProcessing
+  }
+
+  func setNativeAudioBridge(token: Int64) throws {
+    try WebRTCEngine.shared.setNativeAudioBridge(token: token)
+  }
+
+  #if os(iOS)
+  func notifyAudioSessionDidActivate(_ audioSession: AVAudioSession) {
+    HybridAudioSession.handleCallKitAudioSessionDidActivate(audioSession)
+  }
+
+  func notifyAudioSessionDidDeactivate(_ audioSession: AVAudioSession) {
+    HybridAudioSession.handleCallKitAudioSessionDidDeactivate(audioSession)
+  }
+
+  func setAudioPlayoutAndRecordingEnabled(_ enabled: Bool) {
+    HybridAudioSession.setAudioPlayoutAndRecordingEnabled(enabled)
+  }
+  #endif
 }

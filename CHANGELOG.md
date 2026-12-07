@@ -10,6 +10,15 @@ Each package also keeps its own changelog, which is what the GitHub Release for 
 - [`nitro-ui-webrtc-processors`](./packages/nitro-ui-webrtc-processors/CHANGELOG.md)
 - [`nitro-ui-webrtc-screen`](./packages/nitro-ui-webrtc-screen/CHANGELOG.md)
 - [`nitro-ui-webrtc-e2ee`](./packages/nitro-ui-webrtc-e2ee/CHANGELOG.md)
+- [`nitro-ui-webrtc-noise-suppression`](./packages/nitro-ui-webrtc-noise-suppression/CHANGELOG.md)
+
+## Unreleased
+
+- **New package: `nitro-ui-webrtc-noise-suppression`** (Experimental). DeepFilterNet3 noise suppression on the microphone, after echo cancellation. It needs engine release `159.8154.2` and a DeepFilterNet3 library you build, and reports itself as unavailable until both are present.
+- **Audio levels on both platforms.** Local and remote tracks report real levels on iOS and Android once they are part of a connection.
+- **`NitroWebRTCSPI` grows two extension points:** an audio processing bridge, and native access to live tracks, connections and the audio session for CallKit, Telecom and Picture-in-Picture plugins.
+- **Breaking: Picture-in-Picture is removed from `nitro-ui-webrtc-view`.** `enablePiP`, `startPiP()` and `stopPiP()` are gone. The view draws a track and saves snapshots.
+- The engine pin is unchanged at `159.8154.1`.
 
 ## 0.1.1
 

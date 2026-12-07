@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "classes": {
+    "NoiseSuppressor": {
+      "android": {
+        "implementation": {
+          "className": "HybridNoiseSuppressor",
+          "include": "<NitroWebRTCNoiseSuppression/HybridNoiseSuppressor.hpp>"
+        },
+        "language": "c++"
+      },
+      "apple": {
+        "implementation": {
+          "className": "HybridNoiseSuppressor",
+          "include": "<NitroWebRTCNoiseSuppression/HybridNoiseSuppressor.hpp>"
+        },
+        "language": "c++"
+      }
+    }
+  }
+}

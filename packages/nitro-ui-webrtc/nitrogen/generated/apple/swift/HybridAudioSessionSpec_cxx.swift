@@ -195,4 +195,22 @@ public final class HybridAudioSessionSpec_cxx {
       return bridge.Result_void.withError(error.toCpp())
     }
   }
+
+  public class func isNativeAudioProcessingSupported() -> bridge.Result_bool {
+    do {
+      let value = try HybridAudioSession.isNativeAudioProcessingSupported()
+      return bridge.Result_bool.withValue(value)
+    } catch {
+      return bridge.Result_bool.withError(error.toCpp())
+    }
+  }
+
+  public class func setNativeAudioBridge(handle: Int64) -> bridge.Result_void {
+    do {
+      try HybridAudioSession.setNativeAudioBridge(handle: handle)
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
 }

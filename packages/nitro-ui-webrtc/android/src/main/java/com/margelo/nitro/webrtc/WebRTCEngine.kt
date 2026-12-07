@@ -2,13 +2,20 @@ package com.margelo.nitro.webrtc
 
 import android.content.Context
 import android.os.SystemClock
+import com.margelo.nitro.webrtc.spi.NitroConnectionCountListener
 import com.margelo.nitro.webrtc.spi.NitroExternalVideoSource
+import com.margelo.nitro.webrtc.spi.NitroMediaKind
 import com.margelo.nitro.webrtc.spi.NitroRegistrationToken
+import com.margelo.nitro.webrtc.spi.NitroTrackInfo
+import com.margelo.nitro.webrtc.spi.NitroTrackLifecycleListener
 import com.margelo.nitro.webrtc.spi.NitroVideoFrame
 import com.margelo.nitro.webrtc.spi.NitroVideoFrameProcessor
 import com.margelo.nitro.webrtc.spi.NitroVideoProcessResult
 import com.margelo.nitro.webrtc.spi.NitroVideoProcessorStage
 import com.margelo.nitro.webrtc.spi.NitroVideoSink
+import java.lang.reflect.Method
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
 import org.webrtc.EglBase
@@ -313,13 +320,56 @@ object WebRTCEngine {
   private val audioObserverLock = Any()
   @Volatile
   private var localAudioLevelListenerCount = 0
+  @Volatile
+  private var remoteAudioLevelListenerCount = 0
+  private var remoteAudioStatsFuture: ScheduledFuture<*>? = null
+  private val remoteAudioPollInFlight = AtomicBoolean(false)
+  private val remoteAudioStatsScheduler = Executors.newSingleThreadScheduledExecutor { r ->
+    Thread(r, "NitroWebRTC-RemoteAudioLevel").apply { isDaemon = true }
+  }
+  private val spiEventExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+    Thread(r, "NitroWebRTC-SPIEvents").apply { isDaemon = true }
+  }
   private val hasAudioObservers = AtomicBoolean(false)
   private val audioProcessors = ConcurrentHashMap<String, (ByteArray, Int, Int) -> Unit>()
+
+  private val trackInstanceIdGenerator = AtomicLong(1L)
+  internal fun nextTrackInstanceId(): Long = trackInstanceIdGenerator.getAndIncrement()
+
+  private val callRegistryLock = Any()
+  private val liveAudioTracks = HashMap<Long, WeakReference<HybridAudioTrack>>()
+  private val liveVideoTracks = HashMap<Long, WeakReference<HybridVideoTrack>>()
+  private val livePeerConnections = HashMap<Long, WeakReference<HybridPeerConnection>>()
+  private val trackLifecycleListeners = HashMap<String, WeakReference<NitroTrackLifecycleListener>>()
+  private val connectionCountListeners = HashMap<String, WeakReference<NitroConnectionCountListener>>()
+
+  @Volatile
+  private var retainedAudioDeviceModule: JavaAudioDeviceModule? = null
+
+  @Volatile
+  private var desiredMicrophoneMute: Boolean? = null
+
+  @Volatile
+  private var desiredSpeakerMute: Boolean? = null
 
   private val localAudioLevelBits = AtomicLong(0L)
   private val localAudioLevelTimestampMs = AtomicLong(0L)
 
   private val hasScheduledWarmUp = AtomicBoolean(false)
+
+  private val setAudioBridgeMethod: Method? by lazy {
+    try {
+      PeerConnectionFactory::class.java.getMethod(
+        "setNitroAudioBridgePointer",
+        Long::class.javaPrimitiveType
+      )
+    } catch (_: NoSuchMethodException) {
+      null
+    }
+  }
+
+  val supportsNativeAudioProcessing: Boolean
+    get() = setAudioBridgeMethod != null
 
   private val supportsE2EEHooks: Boolean by lazy {
     val hasTransformer = try {
@@ -363,6 +413,61 @@ object WebRTCEngine {
 
   @JvmStatic
   private external fun nativeReleaseTransformerBridge(rawPtr: Long, wasRetained: Boolean)
+
+  @JvmStatic
+  private external fun nativeRegisterAudioBridge(rawPtr: Long): Long
+
+  @JvmStatic
+  private external fun nativeUnregisterAudioBridge(token: Long)
+
+  @JvmStatic
+  private external fun nativeResolveAudioBridge(token: Long): Long
+
+  @JvmStatic
+  private external fun nativeRetainAudioBridge(token: Long, outRetained: BooleanArray): Long
+
+  @JvmStatic
+  private external fun nativeReleaseAudioBridge(rawPtr: Long, wasRetained: Boolean)
+
+  fun registerAudioBridge(rawPtr: Long): Long = nativeRegisterAudioBridge(rawPtr)
+
+  fun unregisterAudioBridge(token: Long) = nativeUnregisterAudioBridge(token)
+
+  fun <T> withRetainedAudioBridge(token: Long, block: (Long) -> T): T? {
+    if (token == 0L) return null
+    val retainedFlag = BooleanArray(1)
+    val rawPtr = nativeRetainAudioBridge(token, retainedFlag)
+    if (rawPtr == 0L) return null
+    return try {
+      block(rawPtr)
+    } finally {
+      nativeReleaseAudioBridge(rawPtr, retainedFlag[0])
+    }
+  }
+
+  fun setNativeAudioBridge(token: Long) {
+    val method = setAudioBridgeMethod
+    if (token == 0L) {
+      if (method != null && _factory != null) {
+        method.invoke(factory, 0L)
+      }
+      return
+    }
+    if (method == null) {
+      throw UnsupportedOperationException(
+        "Native AudioBridge attachment requires a Chromium build with NitroAudioBridge (NWA1) hooks enabled."
+      )
+    }
+    val activeFactory = factory
+    val attached = withRetainedAudioBridge(token) { verifiedPtr ->
+      method.invoke(activeFactory, verifiedPtr)
+    }
+    if (attached == null) {
+      throw IllegalArgumentException(
+        "Invalid or unregistered NitroAudioBridge handle. Register a NitroAudioBridge (NWA1) via nitro_webrtc_register_audio_bridge()."
+      )
+    }
+  }
 
   fun resolveCryptorBridge(token: Long): Long? {
     if (token == 0L) return null
@@ -856,6 +961,315 @@ object WebRTCEngine {
     }
   }
 
+  fun adjustRemoteAudioLevelListeners(delta: Int) {
+    var futureToCancel: ScheduledFuture<*>? = null
+    synchronized(audioObserverLock) {
+      remoteAudioLevelListenerCount = (remoteAudioLevelListenerCount + delta).coerceAtLeast(0)
+      if (remoteAudioLevelListenerCount > 0 && remoteAudioStatsFuture == null) {
+        remoteAudioStatsFuture = remoteAudioStatsScheduler.scheduleAtFixedRate(
+          {
+            try {
+              pollRemoteAudioLevels()
+            } catch (_: Throwable) {
+              remoteAudioPollInFlight.set(false)
+            }
+          },
+          25L,
+          100L,
+          TimeUnit.MILLISECONDS
+        )
+      } else if (remoteAudioLevelListenerCount == 0 && remoteAudioStatsFuture != null) {
+        futureToCancel = remoteAudioStatsFuture
+        remoteAudioStatsFuture = null
+      }
+    }
+    futureToCancel?.cancel(false)
+  }
+
+  private fun pollRemoteAudioLevels() {
+    if (remoteAudioLevelListenerCount <= 0) return
+    if (!remoteAudioPollInFlight.compareAndSet(false, true)) return
+
+    val pcs = synchronized(callRegistryLock) {
+      val dead = ArrayList<Long>()
+      val live = ArrayList<HybridPeerConnection>()
+      for ((id, ref) in livePeerConnections) {
+        val pc = ref.get()
+        if (pc != null && !pc.isDisposed()) {
+          live.add(pc)
+        } else {
+          dead.add(id)
+        }
+      }
+      dead.forEach { livePeerConnections.remove(it) }
+      live
+    }
+    if (pcs.isEmpty()) {
+      remoteAudioPollInFlight.set(false)
+      return
+    }
+    val remaining = AtomicInteger(pcs.size)
+    val onOneComplete: () -> Unit = {
+      if (remaining.decrementAndGet() == 0) {
+        remoteAudioPollInFlight.set(false)
+      }
+    }
+    for (pc in pcs) {
+      pc.sampleRemoteAudioLevels(
+        onLevels = { pcId, trackLevels ->
+          dispatchRemoteAudioLevels(pcId, trackLevels)
+        },
+        onComplete = onOneComplete,
+      )
+    }
+  }
+
+  private fun dispatchRemoteAudioLevels(pcId: Long, trackLevels: Map<String, Double>) {
+    if (trackLevels.isEmpty()) return
+    val matched = synchronized(callRegistryLock) {
+      val list = ArrayList<Pair<HybridAudioTrack, Double>>(trackLevels.size)
+      for (ref in liveAudioTracks.values) {
+        val track = ref.get() ?: continue
+        if (track.isLocal) continue
+        if (track.ownerPcId != null && track.ownerPcId != pcId) continue
+        val level = trackLevels[track.id] ?: continue
+        list.add(Pair(track, level))
+      }
+      list
+    }
+    for ((track, level) in matched) {
+      track.updateAudioLevel(level)
+    }
+  }
+
+  internal fun registerPeerConnection(pc: HybridPeerConnection) {
+    synchronized(callRegistryLock) {
+      livePeerConnections[pc.instanceId] = WeakReference(pc)
+    }
+  }
+
+  internal fun unregisterPeerConnection(instanceId: Long) {
+    synchronized(callRegistryLock) {
+      livePeerConnections.remove(instanceId)
+    }
+  }
+
+  internal fun registerManagedAudioTrack(track: HybridAudioTrack) {
+    val info = track.spiTrackInfo()
+    synchronized(callRegistryLock) {
+      liveAudioTracks[track.instanceId] = WeakReference(track)
+      val listeners = collectTrackLifecycleListenersLocked()
+      if (listeners.isNotEmpty()) {
+        dispatchSpiEvent { listeners.forEach { it.onTrackAdded(info) } }
+      }
+    }
+  }
+
+  internal fun updateManagedAudioTrack(track: HybridAudioTrack) {
+    val info = track.spiTrackInfo()
+    synchronized(callRegistryLock) {
+      if (liveAudioTracks[track.instanceId]?.get() !== track) return
+      val listeners = collectTrackLifecycleListenersLocked()
+      if (listeners.isNotEmpty()) {
+        dispatchSpiEvent { listeners.forEach { it.onTrackUpdated(info) } }
+      }
+    }
+  }
+
+  internal fun unregisterManagedAudioTrack(track: HybridAudioTrack) {
+    synchronized(callRegistryLock) {
+      val removed = liveAudioTracks.remove(track.instanceId) ?: return
+      if (removed.get() != null && removed.get() !== track) return
+      val listeners = collectTrackLifecycleListenersLocked()
+      if (listeners.isNotEmpty()) {
+        val id = track.id
+        dispatchSpiEvent { listeners.forEach { it.onTrackRemoved(id, NitroMediaKind.AUDIO) } }
+      }
+    }
+  }
+
+  internal fun registerManagedVideoTrack(track: HybridVideoTrack) {
+    val info = track.spiTrackInfo()
+    synchronized(callRegistryLock) {
+      liveVideoTracks[track.instanceId] = WeakReference(track)
+      val listeners = collectTrackLifecycleListenersLocked()
+      if (listeners.isNotEmpty()) {
+        dispatchSpiEvent { listeners.forEach { it.onTrackAdded(info) } }
+      }
+    }
+  }
+
+  internal fun updateManagedVideoTrack(track: HybridVideoTrack) {
+    val info = track.spiTrackInfo()
+    synchronized(callRegistryLock) {
+      if (liveVideoTracks[track.instanceId]?.get() !== track) return
+      val listeners = collectTrackLifecycleListenersLocked()
+      if (listeners.isNotEmpty()) {
+        dispatchSpiEvent { listeners.forEach { it.onTrackUpdated(info) } }
+      }
+    }
+  }
+
+  internal fun unregisterManagedVideoTrack(track: HybridVideoTrack) {
+    synchronized(callRegistryLock) {
+      val removed = liveVideoTracks.remove(track.instanceId) ?: return
+      if (removed.get() != null && removed.get() !== track) return
+      val listeners = collectTrackLifecycleListenersLocked()
+      if (listeners.isNotEmpty()) {
+        val id = track.id
+        dispatchSpiEvent { listeners.forEach { it.onTrackRemoved(id, NitroMediaKind.VIDEO) } }
+      }
+    }
+  }
+
+  fun listAudioTracks(): List<NitroTrackInfo> {
+    val live = synchronized(callRegistryLock) {
+      val dead = ArrayList<Long>()
+      val result = ArrayList<HybridAudioTrack>()
+      for ((key, ref) in liveAudioTracks) {
+        val track = ref.get()
+        if (track != null) result.add(track) else dead.add(key)
+      }
+      dead.forEach { liveAudioTracks.remove(it) }
+      result
+    }
+    return live.map { it.spiTrackInfo() }
+  }
+
+  fun listVideoTracks(): List<NitroTrackInfo> {
+    val live = synchronized(callRegistryLock) {
+      val dead = ArrayList<Long>()
+      val result = ArrayList<HybridVideoTrack>()
+      for ((key, ref) in liveVideoTracks) {
+        val track = ref.get()
+        if (track != null) result.add(track) else dead.add(key)
+      }
+      dead.forEach { liveVideoTracks.remove(it) }
+      result
+    }
+    return live.map { it.spiTrackInfo() }
+  }
+
+  fun activePeerConnectionCount(): Int = activePeerConnections.get()
+
+  fun addTrackLifecycleListener(listener: NitroTrackLifecycleListener): NitroRegistrationToken {
+    val key = UUID.randomUUID().toString()
+    synchronized(callRegistryLock) {
+      trackLifecycleListeners[key] = WeakReference(listener)
+    }
+    return object : NitroRegistrationToken {
+      override fun cancel() {
+        synchronized(callRegistryLock) {
+          trackLifecycleListeners.remove(key)
+        }
+      }
+    }
+  }
+
+  fun addConnectionCountListener(listener: NitroConnectionCountListener): NitroRegistrationToken {
+    val key = UUID.randomUUID().toString()
+    synchronized(callRegistryLock) {
+      connectionCountListeners[key] = WeakReference(listener)
+    }
+    return object : NitroRegistrationToken {
+      override fun cancel() {
+        synchronized(callRegistryLock) {
+          connectionCountListeners.remove(key)
+        }
+      }
+    }
+  }
+
+  fun setTrackEnabled(trackId: String, enabled: Boolean): Boolean {
+    val (matchingAudio, matchingVideo) = synchronized(callRegistryLock) {
+      val audios = liveAudioTracks.values.mapNotNull { it.get() }.filter { it.id == trackId }
+      val videos = liveVideoTracks.values.mapNotNull { it.get() }.filter { it.id == trackId }
+      Pair(audios, videos)
+    }
+    var updated = false
+    for (track in matchingAudio) {
+      track.enabled = enabled
+      updated = true
+    }
+    for (track in matchingVideo) {
+      track.enabled = enabled
+      updated = true
+    }
+    return updated
+  }
+
+  fun setAllLocalAudioEnabled(enabled: Boolean) {
+    val tracks = synchronized(callRegistryLock) {
+      liveAudioTracks.values.mapNotNull { it.get() }
+    }
+    for (track in tracks) {
+      if (track.isLocal && track.readyState == TrackReadyState.LIVE) {
+        track.enabled = enabled
+      }
+    }
+  }
+
+  fun setAllLocalVideoEnabled(enabled: Boolean) {
+    val tracks = synchronized(callRegistryLock) {
+      liveVideoTracks.values.mapNotNull { it.get() }
+    }
+    for (track in tracks) {
+      if (track.isLocal && track.readyState == TrackReadyState.LIVE) {
+        track.enabled = enabled
+      }
+    }
+  }
+
+  fun setMicrophoneMute(muted: Boolean) {
+    desiredMicrophoneMute = muted
+    try {
+      retainedAudioDeviceModule?.setMicrophoneMute(muted)
+    } catch (_: Throwable) {
+    }
+  }
+
+  fun setSpeakerMute(muted: Boolean) {
+    desiredSpeakerMute = muted
+    try {
+      retainedAudioDeviceModule?.setSpeakerMute(muted)
+    } catch (_: Throwable) {
+    }
+  }
+
+  private fun dispatchSpiEvent(block: () -> Unit) {
+    try {
+      spiEventExecutor.execute {
+        try {
+          block()
+        } catch (_: Throwable) {
+        }
+      }
+    } catch (_: Throwable) {
+    }
+  }
+
+  private fun collectTrackLifecycleListenersLocked(): List<NitroTrackLifecycleListener> {
+    val dead = ArrayList<String>()
+    val live = ArrayList<NitroTrackLifecycleListener>()
+    for ((key, ref) in trackLifecycleListeners) {
+      val listener = ref.get()
+      if (listener != null) live.add(listener) else dead.add(key)
+    }
+    dead.forEach { trackLifecycleListeners.remove(it) }
+    return live
+  }
+
+  private fun collectConnectionCountListenersLocked(): List<NitroConnectionCountListener> {
+    val dead = ArrayList<String>()
+    val live = ArrayList<NitroConnectionCountListener>()
+    for ((key, ref) in connectionCountListeners) {
+      val listener = ref.get()
+      if (listener != null) live.add(listener) else dead.add(key)
+    }
+    dead.forEach { connectionCountListeners.remove(it) }
+    return live
+  }
+
   fun setAudioProcessor(trackId: String, processor: ((ByteArray, Int, Int) -> Unit)?) {
     synchronized(audioObserverLock) {
       if (processor == null) {
@@ -997,14 +1411,26 @@ object WebRTCEngine {
           .setVideoDecoderFactory(decoderFactory)
           .createPeerConnectionFactory()
 
-        audioDeviceModule.release()
+        desiredMicrophoneMute?.let { muted ->
+          try { audioDeviceModule.setMicrophoneMute(muted) } catch (_: Throwable) {}
+        }
+        desiredSpeakerMute?.let { muted ->
+          try { audioDeviceModule.setSpeakerMute(muted) } catch (_: Throwable) {}
+        }
+        retainedAudioDeviceModule = audioDeviceModule
         _factory = created
         return created
       }
     }
 
   fun adjustPeerConnections(delta: Int) {
-    activePeerConnections.updateAndGet { (it + delta).coerceAtLeast(0) }
+    synchronized(callRegistryLock) {
+      val newCount = activePeerConnections.updateAndGet { (it + delta).coerceAtLeast(0) }
+      val listeners = collectConnectionCountListenersLocked()
+      if (listeners.isNotEmpty()) {
+        dispatchSpiEvent { listeners.forEach { it.onActivePeerConnectionCountChanged(newCount) } }
+      }
+    }
   }
 
   fun adjustVideoTracks(delta: Int) {
@@ -1028,6 +1454,7 @@ object WebRTCEngine {
       chromiumMilestone = CHROMIUM_MILESTONE,
       platformEngine = "Chromium WebRTC (Android)",
       supportsNativeFrameEncryption = supportsE2EEHooks,
+      supportsNativeAudioProcessing = supportsNativeAudioProcessing,
       activePeerConnections = activePeerConnections.get().toDouble(),
       activeVideoTracks = activeVideoTracks.get().toDouble(),
       activeAudioTracks = activeAudioTracks.get().toDouble(),

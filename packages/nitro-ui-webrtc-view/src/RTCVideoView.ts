@@ -11,7 +11,7 @@ export interface VideoTrackLike {
 
 /** Props for {@link RTCVideoView}. */
 export interface RTCVideoViewProps extends SharedViewProps {
-  /** Ref to the underlying native `NativeRTCVideoView` HybridObject for imperative methods (`startPiP`, `stopPiP`, `captureFrameToFile`). */
+  /** Ref to the underlying native `NativeRTCVideoView` HybridObject for imperative methods (`captureFrameToFile`). */
   ref?: Ref<NativeRTCVideoView>
   /** Live local or remote `VideoTrack` HybridObject (no stream URL strings!). */
   track?: VideoTrackLike
@@ -25,8 +25,6 @@ export interface RTCVideoViewProps extends SharedViewProps {
    * - `'surface'`: hardware overlay path for lowest end-to-end latency.
    */
   androidRenderMode?: AndroidRenderMode
-  /** iOS: enables native Picture-in-Picture backed by `AVSampleBufferDisplayLayer`. Defaults to `false`. */
-  enablePiP?: boolean
   /** Fired once when the first decoded video frame paints, eliminating black-flash mounts. */
   onFirstFrameRendered?: () => void
   /** Fired whenever the underlying decoded video dimensions or rotation change. */
@@ -53,9 +51,6 @@ const NativeRTCVideoHostView = registerView('RTCVideoView', () => new NativeRTCV
   androidRenderMode: (view, mode) => {
     view.androidRenderMode = mode === undefined ? 'texture' : mode
   },
-  enablePiP: (view, pip) => {
-    view.enablePiP = pip === undefined ? false : pip
-  },
   onFirstFrameRendered: (view, callback) => {
     view.onFirstFrameRendered = callback
   },
@@ -66,7 +61,7 @@ const NativeRTCVideoHostView = registerView('RTCVideoView', () => new NativeRTCV
 
 /**
  * Native NitroUI video view backed by:
- * - iOS: `AVSampleBufferDisplayLayer` (direct hardware compositor scanout + native PiP)
+ * - iOS: `AVSampleBufferDisplayLayer` (direct hardware compositor scanout)
  * - Android: shared singleton `EglBase` with selectable `TextureView` / `SurfaceView`
  */
 export function RTCVideoView({ ref, ...props }: RTCVideoViewProps) {

@@ -50,14 +50,6 @@ namespace margelo::nitro::webrtcview {
     return _swiftPart.setAndroidRenderMode(androidRenderMode);
   }
 
-  bool HybridNativeRTCVideoViewSpecSwift::getEnablePiP() {
-    return _swiftPart.getEnablePiP();
-  }
-
-  void HybridNativeRTCVideoViewSpecSwift::setEnablePiP(bool enablePiP) {
-    return _swiftPart.setEnablePiP(enablePiP);
-  }
-
   swift::Optional<Callback<void()>> HybridNativeRTCVideoViewSpecSwift::getOnFirstFrameRendered() {
     return _swiftPart.getOnFirstFrameRendered();
   }
@@ -75,26 +67,6 @@ namespace margelo::nitro::webrtcview {
   }
 
   // Methods
-
-  Promise<void> HybridNativeRTCVideoViewSpecSwift::startPiP() {
-    auto __result = withCxxResult<Promise<void>>([&](void* __outResult) {
-      return _swiftPart.startPiP(__outResult);
-    });
-    if (__result.hasError()) [[unlikely]] {
-      std::rethrow_exception(__result.error());
-    }
-    return std::move(__result.value());
-  }
-
-  Promise<void> HybridNativeRTCVideoViewSpecSwift::stopPiP() {
-    auto __result = withCxxResult<Promise<void>>([&](void* __outResult) {
-      return _swiftPart.stopPiP(__outResult);
-    });
-    if (__result.hasError()) [[unlikely]] {
-      std::rethrow_exception(__result.error());
-    }
-    return std::move(__result.value());
-  }
 
   Promise<swift::String> HybridNativeRTCVideoViewSpecSwift::captureFrameToFile() {
     auto __result = withCxxResult<Promise<swift::String>>([&](void* __outResult) {
@@ -122,11 +94,8 @@ namespace margelo::nitro::webrtcview {
       clazz.registerHybridProperty("mirror", &HybridNativeRTCVideoViewSpecSwift::getMirror, &HybridNativeRTCVideoViewSpecSwift::setMirror);
       clazz.registerHybridProperty("objectFit", &HybridNativeRTCVideoViewSpecSwift::getObjectFit, &HybridNativeRTCVideoViewSpecSwift::setObjectFit);
       clazz.registerHybridProperty("androidRenderMode", &HybridNativeRTCVideoViewSpecSwift::getAndroidRenderMode, &HybridNativeRTCVideoViewSpecSwift::setAndroidRenderMode);
-      clazz.registerHybridProperty("enablePiP", &HybridNativeRTCVideoViewSpecSwift::getEnablePiP, &HybridNativeRTCVideoViewSpecSwift::setEnablePiP);
       clazz.registerHybridProperty("onFirstFrameRendered", &HybridNativeRTCVideoViewSpecSwift::getOnFirstFrameRendered, &HybridNativeRTCVideoViewSpecSwift::setOnFirstFrameRendered);
       clazz.registerHybridProperty("onVideoSizeChanged", &HybridNativeRTCVideoViewSpecSwift::getOnVideoSizeChanged, &HybridNativeRTCVideoViewSpecSwift::setOnVideoSizeChanged);
-      clazz.registerHybridMethod("startPiP", &HybridNativeRTCVideoViewSpecSwift::startPiP);
-      clazz.registerHybridMethod("stopPiP", &HybridNativeRTCVideoViewSpecSwift::stopPiP);
       clazz.registerHybridMethod("captureFrameToFile", &HybridNativeRTCVideoViewSpecSwift::captureFrameToFile);
       clazz.registerHybridConstructor(&HybridNativeRTCVideoViewSpecSwift::constructor);
     });

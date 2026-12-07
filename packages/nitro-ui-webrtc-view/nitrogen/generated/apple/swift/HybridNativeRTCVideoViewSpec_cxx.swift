@@ -170,15 +170,6 @@ public final class HybridNativeRTCVideoViewSpec_cxx: HybridViewSpec_cxx {
     __implementation.androidRenderMode = androidRenderMode
   }
 
-  public final func getEnablePiP() -> Bool {
-    let value = __implementation.enablePiP
-    return value
-  }
-
-  public final func setEnablePiP(enablePiP: Bool) -> Void {
-    __implementation.enablePiP = enablePiP
-  }
-
   public final func getOnFirstFrameRendered() -> (margelo.nitro.webrtcview.swift_bridge.Callback_void)? {
     let value = __implementation.onFirstFrameRendered
     return value.map { $0.toCpp() }
@@ -198,26 +189,6 @@ public final class HybridNativeRTCVideoViewSpec_cxx: HybridViewSpec_cxx {
   }
 
   // Methods
-
-  public final func startPiP(__outResult: UnsafeMutableRawPointer) -> bridge.Result_void {
-    do {
-      let value = try __implementation.startPiP()
-      __outResult.initializeMemory(as: margelo.nitro.webrtcview.swift_bridge.Promise_void.self, repeating: value.toCpp(), count: 1)
-      return bridge.Result_void.withValue()
-    } catch {
-      return bridge.Result_void.withError(error.toCpp())
-    }
-  }
-
-  public final func stopPiP(__outResult: UnsafeMutableRawPointer) -> bridge.Result_void {
-    do {
-      let value = try __implementation.stopPiP()
-      __outResult.initializeMemory(as: margelo.nitro.webrtcview.swift_bridge.Promise_void.self, repeating: value.toCpp(), count: 1)
-      return bridge.Result_void.withValue()
-    } catch {
-      return bridge.Result_void.withError(error.toCpp())
-    }
-  }
 
   public final func captureFrameToFile(__outResult: UnsafeMutableRawPointer) -> bridge.Result_void {
     do {

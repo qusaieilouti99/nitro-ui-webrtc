@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import CoreMedia
 import CoreVideo
@@ -168,13 +169,75 @@ public protocol NitroExternalVideoSource: AnyObject {
 /// Errors thrown by `NitroWebRTCSPI` operations.
 public enum NitroWebRTCSPIError: Error, LocalizedError {
   case providerUnavailable
+  case unsupported(String)
+  case invalidBridgeHandle(String)
 
   public var errorDescription: String? {
     switch self {
     case .providerUnavailable:
       return "NitroWebRTC core provider is not linked or has not been registered."
+    case .unsupported(let message):
+      return message
+    case .invalidBridgeHandle(let message):
+      return message
     }
   }
+}
+
+/// Media kind of a live native track exposed through `NitroWebRTCSPI`.
+public enum NitroMediaKind: String {
+  case audio
+  case video
+}
+
+/// Lifecycle state of a live native track exposed through `NitroWebRTCSPI`.
+public enum NitroTrackState: String {
+  case live
+  case ended
+}
+
+/// Immutable snapshot describing a live audio or video track managed by `NitroWebRTC`.
+public struct NitroTrackInfo: Equatable {
+  public let id: String
+  public let kind: NitroMediaKind
+  public let isLocal: Bool
+  public let enabled: Bool
+  public let muted: Bool
+  public let readyState: NitroTrackState
+
+  public init(
+    id: String,
+    kind: NitroMediaKind,
+    isLocal: Bool,
+    enabled: Bool,
+    muted: Bool,
+    readyState: NitroTrackState
+  ) {
+    self.id = id
+    self.kind = kind
+    self.isLocal = isLocal
+    self.enabled = enabled
+    self.muted = muted
+    self.readyState = readyState
+  }
+}
+
+/// Observer invoked by `NitroWebRTCSPI` when audio or video tracks start, update, or end.
+public protocol NitroTrackLifecycleListener: AnyObject {
+  func onTrackAdded(_ track: NitroTrackInfo)
+  func onTrackUpdated(_ track: NitroTrackInfo)
+  func onTrackRemoved(trackId: String, kind: NitroMediaKind)
+}
+
+public extension NitroTrackLifecycleListener {
+  func onTrackAdded(_ track: NitroTrackInfo) {}
+  func onTrackUpdated(_ track: NitroTrackInfo) {}
+  func onTrackRemoved(trackId: String, kind: NitroMediaKind) {}
+}
+
+/// Observer invoked by `NitroWebRTCSPI` when the number of active PeerConnections changes.
+public protocol NitroConnectionCountListener: AnyObject {
+  func onActivePeerConnectionCountChanged(_ count: Int)
 }
 
 /// Strongly typed provider interface implemented by `NitroWebRTC` core.
@@ -196,6 +259,27 @@ public protocol NitroWebRTCSPIProvider: AnyObject {
   func adjustActiveVideoViews(_ delta: Int)
   func registerCryptorBridge(_ rawPtr: Int64) -> Int64
   func unregisterCryptorBridge(_ token: Int64)
+
+  // Track & connection registry (for CallKit / Call Manager / PiP plugins)
+  func listAudioTracks() -> [NitroTrackInfo]
+  func listVideoTracks() -> [NitroTrackInfo]
+  var activePeerConnectionCount: Int { get }
+  func addTrackLifecycleListener(_ listener: NitroTrackLifecycleListener) -> NitroRegistrationToken
+  func addConnectionCountListener(_ listener: NitroConnectionCountListener) -> NitroRegistrationToken
+  func setTrackEnabled(trackId: String, enabled: Bool) -> Bool
+  func setAllLocalAudioEnabled(_ enabled: Bool)
+  func setAllLocalVideoEnabled(_ enabled: Bool)
+
+  // Audio processing bridge (NWA1)
+  var supportsNativeAudioProcessing: Bool { get }
+  func setNativeAudioBridge(token: Int64) throws
+
+  // Synchronous native audio session handoff (for CallKit providers)
+  #if os(iOS)
+  func notifyAudioSessionDidActivate(_ audioSession: AVAudioSession)
+  func notifyAudioSessionDidDeactivate(_ audioSession: AVAudioSession)
+  func setAudioPlayoutAndRecordingEnabled(_ enabled: Bool)
+  #endif
 }
 
 private final class NoOpRegistrationToken: NitroRegistrationToken {
@@ -348,4 +432,100 @@ public final class NitroWebRTCSPI {
   public func unregisterFrameTransformerBridge(_ token: Int64) {
     nitro_webrtc_unregister_frame_transformer_bridge(token)
   }
+
+  /// Registers a native `NitroAudioBridge*` (`NWA1`) pointer and returns an opaque handle token.
+  public func registerAudioBridge(_ rawPtr: Int64) -> Int64 {
+    return nitro_webrtc_register_audio_bridge(rawPtr)
+  }
+
+  /// Unregisters a previously registered opaque `NitroAudioBridge` (`NWA1`) handle token.
+  public func unregisterAudioBridge(_ token: Int64) {
+    nitro_webrtc_unregister_audio_bridge(token)
+  }
+
+  /// Returns `true` when the linked Chromium binary exposes `NitroAudioBridge` (`NWA1`) hooks.
+  public var supportsNativeAudioProcessing: Bool {
+    return resolveProvider()?.supportsNativeAudioProcessing ?? false
+  }
+
+  /// Attaches a registered opaque `NitroAudioBridge` (`NWA1`) token to Chromium's audio pipeline.
+  /// Pass `0` to detach.
+  public func setNativeAudioBridge(token: Int64) throws {
+    guard let provider = resolveProvider() else {
+      throw NitroWebRTCSPIError.providerUnavailable
+    }
+    try provider.setNativeAudioBridge(token: token)
+  }
+
+  /// Returns snapshots of all currently live audio tracks (local and remote).
+  public func listAudioTracks() -> [NitroTrackInfo] {
+    return resolveProvider()?.listAudioTracks() ?? []
+  }
+
+  /// Returns snapshots of all currently live video tracks (local and remote).
+  public func listVideoTracks() -> [NitroTrackInfo] {
+    return resolveProvider()?.listVideoTracks() ?? []
+  }
+
+  /// Returns the current number of active (non-closed) PeerConnections.
+  public var activePeerConnectionCount: Int {
+    return resolveProvider()?.activePeerConnectionCount ?? 0
+  }
+
+  /// Subscribes to live track addition, state update, and removal events.
+  /// The SPI holds `listener` weakly; callers must retain it for as long as desired.
+  public func addTrackLifecycleListener(
+    _ listener: NitroTrackLifecycleListener
+  ) -> NitroRegistrationToken {
+    guard let provider = resolveProvider() else {
+      return NoOpRegistrationToken()
+    }
+    return provider.addTrackLifecycleListener(listener)
+  }
+
+  /// Subscribes to changes in the active PeerConnection count.
+  /// The SPI holds `listener` weakly; callers must retain it for as long as desired.
+  public func addConnectionCountListener(
+    _ listener: NitroConnectionCountListener
+  ) -> NitroRegistrationToken {
+    guard let provider = resolveProvider() else {
+      return NoOpRegistrationToken()
+    }
+    return provider.addConnectionCountListener(listener)
+  }
+
+  /// Immediately enables or disables a live audio or video track by `trackId`.
+  /// Returns `true` if the track was found and updated.
+  @discardableResult
+  public func setTrackEnabled(trackId: String, enabled: Bool) -> Bool {
+    return resolveProvider()?.setTrackEnabled(trackId: trackId, enabled: enabled) ?? false
+  }
+
+  /// Immediately enables or disables all live local audio tracks (e.g., native mute action).
+  public func setAllLocalAudioEnabled(_ enabled: Bool) {
+    resolveProvider()?.setAllLocalAudioEnabled(enabled)
+  }
+
+  /// Immediately enables or disables all live local video tracks (e.g., native camera pause).
+  public func setAllLocalVideoEnabled(_ enabled: Bool) {
+    resolveProvider()?.setAllLocalVideoEnabled(enabled)
+  }
+
+  #if os(iOS)
+  /// Synchronously hands an activated `AVAudioSession` from CallKit (`provider(_:didActivate:)`)
+  /// directly to Chromium's `RTCAudioSession` without an async JS round-trip.
+  public func notifyAudioSessionDidActivate(_ audioSession: AVAudioSession) {
+    resolveProvider()?.notifyAudioSessionDidActivate(audioSession)
+  }
+
+  /// Synchronously notifies Chromium's `RTCAudioSession` that CallKit deactivated the audio session.
+  public func notifyAudioSessionDidDeactivate(_ audioSession: AVAudioSession) {
+    resolveProvider()?.notifyAudioSessionDidDeactivate(audioSession)
+  }
+
+  /// Synchronously toggles Chromium's `RTCAudioSession.isAudioEnabled`.
+  public func setAudioPlayoutAndRecordingEnabled(_ enabled: Bool) {
+    resolveProvider()?.setAudioPlayoutAndRecordingEnabled(enabled)
+  }
+  #endif
 }

@@ -187,6 +187,7 @@ namespace margelo::nitro::webrtc::swift_bridge {
   Promise<void> callAsync_Callback_void___NitroWebRTC__SwiftContainer_swift__Array___NitroWebRTC__AudioRoute_(const Callback_void___NitroWebRTC__SwiftContainer_swift__Array___NitroWebRTC__AudioRoute_& callback, const void* NON_NULL param0);
   void callAndForget_Callback_void___NitroWebRTC__SwiftContainer_swift__Array___NitroWebRTC__AudioRoute_(const Callback_void___NitroWebRTC__SwiftContainer_swift__Array___NitroWebRTC__AudioRoute_& callback, const void* NON_NULL param0);
   Callback_void___NitroWebRTC__SwiftContainer_swift__Array___NitroWebRTC__AudioRoute_ create_Callback_void___NitroWebRTC__SwiftContainer_swift__Array___NitroWebRTC__AudioRoute_(std::function<Result<void, margelo::nitro::webrtc::swift_bridge::ResultTag>(const void* NON_NULL param0)> closure);
+  using Result_bool = Result<bool, margelo::nitro::webrtc::swift_bridge::ResultTag>;
   using std__shared_ptr_margelo__nitro__webrtc__HybridMediaStreamTrackSpec_ = std::shared_ptr<margelo::nitro::webrtc::HybridMediaStreamTrackSpecSwift>;
   using std__weak_ptr_margelo__nitro__webrtc__HybridMediaStreamTrackSpec_ = std::weak_ptr<margelo::nitro::webrtc::HybridMediaStreamTrackSpecSwift>;
   inline std__weak_ptr_margelo__nitro__webrtc__HybridMediaStreamTrackSpec_ weakify_std__shared_ptr_margelo__nitro__webrtc__HybridMediaStreamTrackSpec_(const std__shared_ptr_margelo__nitro__webrtc__HybridMediaStreamTrackSpec_& value) {
@@ -230,7 +231,6 @@ namespace margelo::nitro::webrtc::swift_bridge {
   Promise<void> callAsync_Callback_void___NitroWebRTC__DataChannelState(const Callback_void___NitroWebRTC__DataChannelState& callback, const void* NON_NULL param0);
   void callAndForget_Callback_void___NitroWebRTC__DataChannelState(const Callback_void___NitroWebRTC__DataChannelState& callback, const void* NON_NULL param0);
   Callback_void___NitroWebRTC__DataChannelState create_Callback_void___NitroWebRTC__DataChannelState(std::function<Result<void, margelo::nitro::webrtc::swift_bridge::ResultTag>(const void* NON_NULL param0)> closure);
-  using Result_bool = Result<bool, margelo::nitro::webrtc::swift_bridge::ResultTag>;
   using std__shared_ptr_margelo__nitro__webrtc__HybridMediaDevicesSpec_ = std::shared_ptr<margelo::nitro::webrtc::HybridMediaDevicesSpecSwift>;
   using std__weak_ptr_margelo__nitro__webrtc__HybridMediaDevicesSpec_ = std::weak_ptr<margelo::nitro::webrtc::HybridMediaDevicesSpecSwift>;
   inline std__weak_ptr_margelo__nitro__webrtc__HybridMediaDevicesSpec_ weakify_std__shared_ptr_margelo__nitro__webrtc__HybridMediaDevicesSpec_(const std__shared_ptr_margelo__nitro__webrtc__HybridMediaDevicesSpec_& value) {

@@ -303,6 +303,14 @@ class HybridAudioSession : HybridAudioSessionSpec() {
       })
     }
 
+    override fun isNativeAudioProcessingSupported(): Boolean {
+      return WebRTCEngine.supportsNativeAudioProcessing
+    }
+
+    override fun setNativeAudioBridge(handle: Long) {
+      WebRTCEngine.setNativeAudioBridge(handle)
+    }
+
     private fun notifyRouteListeners(am: AudioManager) {
       val routes = computeRoutes(am)
       val listeners = synchronized(lock) { routeListeners.values.toList() }

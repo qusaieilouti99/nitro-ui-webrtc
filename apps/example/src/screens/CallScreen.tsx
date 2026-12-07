@@ -114,9 +114,8 @@ export function CallScreen() {
   const stats = useConnectionStats(call.connection, 1000)
   const { routes, activeRoute, refresh: refreshRoutes } = useAudioRoute()
 
-  // The view on the stage, for the two things only the native view can do: float and save a frame.
+  // The view on the stage, for saving a rendered frame as a PNG snapshot.
   const stageView = useRef<NativeRTCVideoView | null>(null)
-  const [pictureInPicture, setPictureInPicture] = useState(false)
   const [snapshot, setSnapshot] = useState<string | undefined>(undefined)
   const [saving, setSaving] = useState(false)
   const [pill, showPill] = usePill()
@@ -228,24 +227,6 @@ export function CallScreen() {
       .catch((error) => showPill(describe(error), true))
   }
 
-  const togglePictureInPicture = () => {
-    const view = stageView.current
-    if (view === null) return
-    if (pictureInPicture) {
-      setPictureInPicture(false)
-      view.stopPiP().catch(() => {})
-      return
-    }
-    view
-      .startPiP()
-      .then(() => {
-        // Android shrinks the whole app into the window, and the system closes it again.
-        setPictureInPicture(Platform.OS === 'ios')
-        showPill('Picture in picture')
-      })
-      .catch((error) => showPill(describe(error), true))
-  }
-
   const saveSnapshot = () => {
     const view = stageView.current
     if (view === null || saving) return
@@ -294,13 +275,11 @@ export function CallScreen() {
 
         <Stage>
         <View layout={{ flex: 1 }} gestureRecognizers={dismissKeyboard}>
-          {/* With `enablePiP`, iOS also floats the video by itself when the app is left mid-call. */}
           <RTCVideoView
             ref={stageView}
             track={showRemote ? remoteVideo : videoTrack}
             mirror={!showRemote && frontCamera}
             objectFit="cover"
-            enablePiP={call.phase === 'calling'}
             onVideoSizeChanged={showRemote ? setRemoteSize : undefined}
             layout={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
           />
@@ -473,8 +452,6 @@ export function CallScreen() {
             <OutputPanel
               routes={routes}
               onRoute={pickRoute}
-              pictureInPicture={pictureInPicture}
-              onPictureInPicture={togglePictureInPicture}
               snapshot={snapshot}
               saving={saving}
               onSnapshot={saveSnapshot}

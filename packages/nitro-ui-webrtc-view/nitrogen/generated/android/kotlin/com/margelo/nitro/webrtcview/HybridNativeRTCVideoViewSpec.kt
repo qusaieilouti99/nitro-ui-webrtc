@@ -58,12 +58,6 @@ abstract class HybridNativeRTCVideoViewSpec: com.margelo.nitro.renderer.HybridVi
   @get:Keep
   @set:DoNotStrip
   @set:Keep
-  abstract var enablePiP: Boolean
-
-  @get:DoNotStrip
-  @get:Keep
-  @set:DoNotStrip
-  @set:Keep
   abstract var onFirstFrameRendered: Callback<() -> Unit>?
 
   @get:DoNotStrip
@@ -73,14 +67,6 @@ abstract class HybridNativeRTCVideoViewSpec: com.margelo.nitro.renderer.HybridVi
   abstract var onVideoSizeChanged: Callback<(dimensions: VideoDimensions) -> Unit>?
 
   // Methods
-  @DoNotStrip
-  @Keep
-  abstract fun startPiP(): Promise<Unit>
-
-  @DoNotStrip
-  @Keep
-  abstract fun stopPiP(): Promise<Unit>
-
   @DoNotStrip
   @Keep
   abstract fun captureFrameToFile(): Promise<String>
