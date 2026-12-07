@@ -182,6 +182,7 @@ export class CallEnd {
   /** The channel under `messages`, and the far end's tracks, kept so `close()` can release them. */
   private messageChannel: DataChannel | undefined
   private readonly remoteTracks: TrackEvent['track'][] = []
+  private readonly subscriptions: { remove: () => void }[] = []
   private nextId = 1
   private closed = false
 
@@ -203,58 +204,70 @@ export class CallEnd {
 
     const connection = new PeerConnection(options.configuration)
     this.connection = connection
+    this.media = 'off'
 
-    connection.addOnIceCandidateListener((candidate) => {
-      if (candidate !== undefined && !this.closed) this.events.onIceCandidate(candidate)
-    })
-    connection.addOnTrackListener((event) => {
-      if (this.closed) return
-      this.receivers.push(event.receiver)
-      this.remoteTracks.push(event.track)
-      if (options.configuration.requireFrameEncryption) {
-        this.openReceivers()
-      }
-      if (this.sealAsked) this.answerSeal()
-      else if (this.openerOn) this.openReceivers()
-      this.events.onTrack(event)
-    })
-
-    if (options.video !== undefined) {
-      const videoSender = connection.addTrack(options.video, ['local'])
-      this.senders.push(videoSender)
-      // Prefer hardware H.264 when available so Android & iOS share H.264 Annex-B E2EE framing
-      // without needing generic frame packetization (and avoid VP8 packetizer header collisions).
-      if (!options.configuration.requireFrameEncryption) {
-        try {
-          const videoTx = connection.getTransceivers().find((tx) => tx.sender.id === videoSender.id)
-          const caps = RtpTransceiver.getCapabilities('video')
-          if (videoTx !== undefined && caps !== undefined) {
-            const ordered = prioritizeCodecs(caps, ['video/H264'])
-            if (ordered.length > 0) videoTx.setCodecPreferences(ordered)
+    try {
+      this.subscriptions.push(
+        connection.addOnIceCandidateListener((candidate) => {
+          if (candidate !== undefined && !this.closed) this.events.onIceCandidate(candidate)
+        })
+      )
+      this.subscriptions.push(
+        connection.addOnTrackListener((event) => {
+          if (this.closed) return
+          this.receivers.push(event.receiver)
+          this.remoteTracks.push(event.track)
+          if (options.configuration.requireFrameEncryption) {
+            this.openReceivers()
           }
-        } catch {
-          // Fall back to platform defaults if codec preference ordering is unavailable.
+          if (this.sealAsked) this.answerSeal()
+          else if (this.openerOn) this.openReceivers()
+          this.events.onTrack(event)
+        })
+      )
+
+      if (options.video !== undefined) {
+        const videoSender = connection.addTrack(options.video, ['local'])
+        this.senders.push(videoSender)
+        // Prefer hardware H.264 when available so Android & iOS share H.264 Annex-B E2EE framing
+        // without needing generic frame packetization (and avoid VP8 packetizer header collisions).
+        if (!options.configuration.requireFrameEncryption) {
+          try {
+            const videoTx = connection.getTransceivers().find((tx) => tx.sender.id === videoSender.id)
+            const caps = RtpTransceiver.getCapabilities('video')
+            if (videoTx !== undefined && caps !== undefined) {
+              const ordered = prioritizeCodecs(caps, ['video/H264'])
+              if (ordered.length > 0) videoTx.setCodecPreferences(ordered)
+            }
+          } catch {
+            // Fall back to platform defaults if codec preference ordering is unavailable.
+          }
         }
       }
-    }
-    if (options.audio !== undefined) {
-      this.senders.push(connection.addTrack(options.audio, ['local']))
-    }
-    if (options.configuration.requireFrameEncryption) {
-      this.attachSealing()
-    }
-    this.media = this.senders.length === 0 ? 'off' : this.senders.every(canSeal) ? 'asking' : 'unsupported'
+      if (options.audio !== undefined) {
+        this.senders.push(connection.addTrack(options.audio, ['local']))
+      }
+      if (options.configuration.requireFrameEncryption) {
+        this.attachSealing()
+      }
+      this.media = this.senders.length === 0 ? 'off' : this.senders.every(canSeal) ? 'asking' : 'unsupported'
 
-    if (role === 'caller') {
-      // Created before the offer, so the session description carries the data section.
-      this.adoptMessages(connection.createDataChannel('messages', { ordered: true }))
-      this.adoptControl(connection.createDataChannel('control', { ordered: true }))
-    } else {
-      connection.addOnDataChannelListener((channel) => {
-        if (this.closed) return
-        if (channel.label === 'messages') this.adoptMessages(channel)
-        else if (channel.label === 'control') this.adoptControl(channel)
-      })
+      if (role === 'caller') {
+        // Created before the offer, so the session description carries the data section.
+        this.adoptMessages(connection.createDataChannel('messages', { ordered: true }))
+        this.adoptControl(connection.createDataChannel('control', { ordered: true }))
+      } else {
+        this.subscriptions.push(
+          connection.addOnDataChannelListener((channel) => {
+            if (this.closed) return
+            if (channel.label === 'messages') this.adoptMessages(channel)
+            else if (channel.label === 'control') this.adoptControl(channel)
+          })
+        )
+      }
+    } catch (error) {
+      this.close()
+      throw error
     }
   }
 
@@ -338,9 +351,18 @@ export class CallEnd {
   close() {
     if (this.closed) return
     this.closed = true
+    for (const sub of this.subscriptions) {
+      try {
+        sub.remove()
+      } catch {}
+    }
+    this.subscriptions.length = 0
     // Detached first, so the media thread never calls into a cryptor that is going away.
     this.detach(this.sealingAttachments)
     this.detach(this.openingAttachments)
+    this.sealingAttachments = []
+    this.openingAttachments = []
+    this.openedReceivers.clear()
     // Every receiver has a track, including the ones that never received anything.
     try {
       for (const receiver of this.connection.getReceivers()) {
@@ -348,7 +370,9 @@ export class CallEnd {
         if (track !== undefined && !this.remoteTracks.includes(track)) this.remoteTracks.push(track)
       }
     } catch {}
-    this.connection.close()
+    try {
+      this.connection.close()
+    } catch {}
     // A closed connection ends its channels and tracks, but each one stays a live native
     // handle until it is released or garbage collected. Released here, the counts on the
     // Diagnostics screen are back to zero the moment a call ends.
@@ -357,11 +381,17 @@ export class CallEnd {
         channel?.close()
       } catch {}
     }
+    this.messageChannel = undefined
+    this.control = undefined
+    this.messages = undefined
     for (const track of this.remoteTracks) {
       try {
         track.stop()
       } catch {}
     }
+    this.remoteTracks.length = 0
+    this.senders.length = 0
+    this.receivers.length = 0
   }
 
   private adoptMessages(channel: DataChannel) {
@@ -372,23 +402,25 @@ export class CallEnd {
       { encryptor: this.messageSealing, decryptor: this.messageOpening },
       { enabled: this.sealMessages }
     )
-    this.messages.addOnMessageListener((event) => {
-      if (this.closed) return
-      if (event.wireEncrypted && event.verified && event.text === KEY_STEP) return
-      this.events.onMessage({ accepted: event.verified, text: event.text ?? '', sealed: event.wireEncrypted })
-    })
+    this.subscriptions.push(
+      this.messages.addOnMessageListener((event) => {
+        if (this.closed) return
+        if (event.wireEncrypted && event.verified && event.text === KEY_STEP) return
+        this.events.onMessage({ accepted: event.verified, text: event.text ?? '', sealed: event.wireEncrypted })
+      })
+    )
     const follow = (open: boolean) => {
       if (this.closed || this.messagesOpen === open) return
       this.messagesOpen = open
       this.events.onChange()
     }
     follow(channel.readyState === 'open')
-    channel.addOnStateChangeListener((state) => follow(state === 'open'))
+    this.subscriptions.push(channel.addOnStateChangeListener((state) => follow(state === 'open')))
   }
 
   private adoptControl(channel: DataChannel) {
     this.control = channel
-    channel.addOnTextMessageListener((word) => this.hear(word))
+    this.subscriptions.push(channel.addOnTextMessageListener((word) => this.hear(word)))
     // Nothing said before the channel opened was heard, so what still stands is said again now.
     const begin = () => {
       if (this.closed) return
@@ -396,9 +428,11 @@ export class CallEnd {
       if (!this.sealMessages) this.say('unseal-messages')
     }
     if (channel.readyState === 'open') begin()
-    channel.addOnStateChangeListener((state) => {
-      if (state === 'open') begin()
-    })
+    this.subscriptions.push(
+      channel.addOnStateChangeListener((state) => {
+        if (state === 'open') begin()
+      })
+    )
   }
 
   /** False when the word did not leave: `control` is not open yet, or the call is ending. */

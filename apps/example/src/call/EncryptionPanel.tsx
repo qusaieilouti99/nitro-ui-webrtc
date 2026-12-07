@@ -1,16 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react'
-import { Text, View } from 'nitro-ui-renderer'
-import { Body, Button, Label, Rule, Toggle } from '../ui/kit'
-import { color } from '../ui/theme'
+import { useEffect, useState } from 'react'
+import { View } from 'nitro-ui-renderer'
+import { Badge, Body, Button, Chain, Rule, SettingRow, Toggle } from '../ui/kit'
 import type { FrameStats } from './CallEnd'
 import type { CallSession, CallState } from './CallSession'
+import { grouped } from './stats'
 
 const NO_FRAMES: FrameStats = { sealed: 0, opened: 0, refused: 0 }
-
-/** 12345 becomes 12,345. */
-function grouped(count: number): string {
-  return String(Math.round(count)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
-}
 
 /** Reads the frame counters once a second while frames are being sealed. */
 function useFrameStats(session: CallSession, active: boolean): FrameStats {
@@ -37,48 +32,64 @@ export function EncryptionPanel({ call, session }: { call: CallState; session: C
 
   if (media === undefined) {
     return (
-      <Body size={13}>
-        Start a call to see what this build can seal. Messages are encrypted on every build. Audio and video also need the
-        Chromium build from engine/.
-      </Body>
+      <View layout={{ gap: 12 }}>
+        <Chain
+          stages={[
+            { name: 'Encoder', state: 'idle' },
+            { name: 'SFrame seal', state: 'idle' },
+            { name: 'SRTP', state: 'idle' },
+            { name: 'Network', state: 'idle' },
+          ]}
+        />
+        <Body size={13}>
+          Start a call to see what this build can seal. Messages are encrypted on every build. Audio and video also need the
+          Chromium build from engine/.
+        </Body>
+      </View>
     )
   }
 
+  const stock = media === 'unsupported' || media === 'peer-unsupported'
+
   return (
     <View>
-      {media === 'unsupported' || media === 'peer-unsupported' ? (
-        <Row
-          title="Audio and video"
-          note={
-            media === 'unsupported'
-              ? 'This app links stock Chromium, which has no hooks for sealing frames. Link the build from engine/ to turn this on.'
-              : 'The other phone links stock Chromium and cannot open sealed frames, so none are sent.'
-          }
-          tag="SRTP only"
+      <View layout={{ paddingBottom: 6 }}>
+        <Chain
+          stages={[
+            { name: 'Encoder', state: 'idle' },
+            { name: 'SFrame seal', state: media === 'sealed' ? 'on' : stock ? 'off' : 'idle' },
+            { name: 'SRTP', state: 'on' },
+            { name: 'Network', state: 'idle' },
+          ]}
         />
-      ) : (
-        <Row
-          title="Audio and video"
-          note={
-            media === 'sealed'
-              ? 'Sealed frame by frame with AES-256-GCM.'
-              : media === 'asking'
-                ? 'Checking that the other side can open sealed frames…'
-                : 'Off. Frames travel under SRTP alone.'
-          }
-          readout={
-            media === 'sealed'
-              ? frames.refused > 0
-                ? `${grouped(frames.sealed)} sealed · ${grouped(frames.opened)} opened · ${grouped(frames.refused)} refused`
-                : `${grouped(frames.sealed)} sealed · ${grouped(frames.opened)} opened`
-              : undefined
-          }
-        >
-          <Toggle value={media !== 'off'} onChange={(next) => session.setSealMedia(next)} />
-        </Row>
-      )}
+      </View>
+      <SettingRow
+        tight
+        title="Audio and video"
+        note={
+          media === 'unsupported'
+            ? 'This app links stock Chromium, which has no hooks for sealing frames. Link the build from engine/ to turn this on.'
+            : media === 'peer-unsupported'
+              ? 'The other phone links stock Chromium and cannot open sealed frames, so none are sent.'
+              : media === 'sealed'
+                ? 'Sealed frame by frame with AES-256-GCM.'
+                : media === 'asking'
+                  ? 'Checking that the other side can open sealed frames…'
+                  : 'Off. Frames travel under SRTP alone.'
+        }
+        readout={
+          media === 'sealed'
+            ? frames.refused > 0
+              ? `${grouped(frames.sealed)} sealed  ${grouped(frames.opened)} opened  ${grouped(frames.refused)} refused`
+              : `${grouped(frames.sealed)} sealed  ${grouped(frames.opened)} opened`
+            : undefined
+        }
+      >
+        {stock ? <Badge signal="off">SRTP only</Badge> : <Toggle value={media !== 'off'} onChange={(next) => session.setSealMedia(next)} />}
+      </SettingRow>
       <Rule />
-      <Row
+      <SettingRow
+        tight
         title="Messages"
         note={
           !call.channelOpen
@@ -89,43 +100,11 @@ export function EncryptionPanel({ call, session }: { call: CallState; session: C
         }
       >
         <Toggle value={call.sealMessages} onChange={(next) => session.setSealMessages(next)} />
-      </Row>
+      </SettingRow>
       <Rule />
-      <Row title={`Key generation ${call.keyGeneration}`} note="Rotating ratchets it forward.">
+      <SettingRow tight title={`Key generation ${call.keyGeneration}`} note="Rotating ratchets the key forward. The far end follows.">
         <Button compact kind="outline" label="Rotate" disabled={!call.channelOpen} onPress={() => session.rotateKey()} />
-      </Row>
-    </View>
-  )
-}
-
-function Row({
-  title,
-  note,
-  readout,
-  tag,
-  children,
-}: {
-  title: string
-  note: string
-  /** A live mono line under the note. */
-  readout?: string
-  /** A mono verdict beside the title, for a row with nothing to switch. */
-  tag?: string
-  children?: ReactNode
-}) {
-  return (
-    <View layout={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 16, paddingVertical: 6 }}>
-      <View layout={{ flex: 1, gap: 2 }}>
-        <View layout={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-          <Text fontSize={15} lineHeight={20} fontWeight="medium" color={color.ink}>
-            {title}
-          </Text>
-          {tag !== undefined ? <Label tone={color.accentText}>{tag}</Label> : null}
-        </View>
-        <Body size={13}>{note}</Body>
-        {readout !== undefined ? <Label>{readout}</Label> : null}
-      </View>
-      {children}
+      </SettingRow>
     </View>
   )
 }

@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react'
-import { ScrollView, ScrollViewContent, Text, View, useKeyboardInset } from 'nitro-ui-renderer'
+import { ScrollView, ScrollViewContent, View, useKeyboardInset } from 'nitro-ui-renderer'
 import { Compose, Leg } from '../messages/parts'
 import { useSecureLoop, type Exchange } from '../messages/SecureLoop'
-import { BackRow, Body, Button, Display, Mono, Rule, Toggle } from '../ui/kit'
+import { BackRow, Banner, Body, Button, Chain, Display, Mono, Rule, SettingRow, Toggle } from '../ui/kit'
 import { color, radius } from '../ui/theme'
 import { usePagePadding } from '../ui/usePagePadding'
 
@@ -23,28 +23,37 @@ export function MessagesScreen() {
           </Body>
         </View>
 
+        <Chain
+          stages={[
+            { name: 'Typed', state: 'idle' },
+            { name: 'SFrame seal', state: loop.encrypt ? 'on' : 'off' },
+            { name: 'DataChannel', state: loop.ready ? 'on' : 'idle' },
+            { name: 'Peer opens', state: !loop.encrypt ? 'off' : loop.peerHasKey ? 'on' : 'idle' },
+          ]}
+        />
+
         <Compose disabled={!loop.ready} onSend={(text) => controls?.send(text)} />
 
         <View>
           <Rule />
-          <Setting title="Encrypt messages" note={loop.encrypt ? 'AES-256-GCM, sealed before they leave.' : 'Sent as plain text.'}>
+          <SettingRow title="Encrypt messages" note={loop.encrypt ? 'AES-256-GCM, sealed before they leave.' : 'Sent as plain text.'}>
             <Toggle value={loop.encrypt} onChange={(next) => controls?.setEncrypt(next)} />
-          </Setting>
+          </SettingRow>
           <Rule />
-          <Setting
+          <SettingRow
             title="Peer holds the right key"
             note={loop.peerHasKey ? 'It can open what you send.' : 'It will refuse what it cannot verify.'}
           >
             <Toggle value={loop.peerHasKey} onChange={(next) => controls?.setPeerHasKey(next)} />
-          </Setting>
+          </SettingRow>
           <Rule />
-          <Setting title={`Key generation ${loop.keyGeneration}`} note="Rotating ratchets the key forward. The peer follows.">
-            <Button kind="outline" label="Rotate" onPress={() => controls?.rotateKey()} />
-          </Setting>
+          <SettingRow title={`Key generation ${loop.keyGeneration}`} note="Rotating ratchets the key forward. The peer follows.">
+            <Button compact kind="outline" label="Rotate" onPress={() => controls?.rotateKey()} />
+          </SettingRow>
           <Rule />
         </View>
 
-        {loop.problem !== undefined ? <Body tone={color.danger}>{`The channel did not open. ${loop.problem}`}</Body> : null}
+        {loop.problem !== undefined ? <Banner>{`The channel did not open. ${loop.problem}`}</Banner> : null}
 
         {loop.exchanges.length === 0 ? (
           <Body>
@@ -61,20 +70,6 @@ export function MessagesScreen() {
         )}
       </ScrollViewContent>
     </ScrollView>
-  )
-}
-
-function Setting({ title, note, children }: { title: string; note: string; children: ReactNode }) {
-  return (
-    <View layout={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 16, paddingVertical: 14 }}>
-      <View layout={{ flex: 1, gap: 2 }}>
-        <Text fontSize={16} lineHeight={22} fontWeight="medium" color={color.ink}>
-          {title}
-        </Text>
-        <Body size={13}>{note}</Body>
-      </View>
-      {children}
-    </View>
   )
 }
 

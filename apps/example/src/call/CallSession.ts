@@ -21,6 +21,13 @@ export interface CallState {
   /** The connection to read state and stats from while calling. */
   connection: PeerConnection | undefined
   remoteVideo: VideoTrack | undefined
+  /** The far end's voice. In a loopback it is this phone's own microphone, decoded. */
+  remoteAudio: AudioTrack | undefined
+  /**
+   * Whether the far end's audio is played. Always true between two phones. A
+   * loopback starts silent, because the far end is this phone's own voice a moment late.
+   */
+  monitor: boolean
   /** The other phone's name. Unset in a loopback. */
   peerName: string | undefined
   /** Why the last call could not start or ended early. */
@@ -43,6 +50,8 @@ const IDLE: CallState = {
   phase: 'idle',
   connection: undefined,
   remoteVideo: undefined,
+  remoteAudio: undefined,
+  monitor: true,
   peerName: undefined,
   problem: undefined,
   loopback: false,
@@ -136,9 +145,13 @@ export class CallSession {
             this.near?.connection.addIceCandidate(candidate).catch(() => {})
           },
           onTrack: (event) => {
-            if (event.track.kind === 'video') this.update({ remoteVideo: event.track as VideoTrack })
-            // The decoded audio is our own voice. Keep it silent.
-            else event.track.enabled = false
+            if (event.track.kind === 'video') {
+              this.update({ remoteVideo: event.track as VideoTrack })
+            } else {
+              // The decoded audio is our own voice. It stays silent until someone asks to hear it.
+              event.track.enabled = this.state.monitor
+              this.update({ remoteAudio: event.track as AudioTrack })
+            }
           },
           onMessage: (message) => this.arrive(message),
           onChange: () => {},
@@ -149,14 +162,19 @@ export class CallSession {
       this.fail(generation, describe(error))
       return
     }
-    this.update({ phase: 'calling', connection: caller.connection, loopback: true, media: caller.media })
+    this.update({ phase: 'calling', connection: caller.connection, loopback: true, monitor: false, media: caller.media })
 
     const negotiate = async () => {
       const offer = await caller.connection.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true })
+      if (generation !== this.generation) return
       await caller.connection.setLocalDescription(offer)
+      if (generation !== this.generation) return
       await callee.connection.setRemoteDescription(offer)
+      if (generation !== this.generation) return
       const answer = await callee.connection.createAnswer()
+      if (generation !== this.generation) return
       await callee.connection.setLocalDescription(answer)
+      if (generation !== this.generation) return
       await caller.connection.setRemoteDescription(answer)
     }
     negotiate().catch((error) => this.fail(generation, describe(error)))
@@ -210,6 +228,21 @@ export class CallSession {
     this.update({ lastSent: sent, lastReceived: this.state.loopback ? undefined : this.state.lastReceived })
   }
 
+  /**
+   * Plays or silences the far end. A silent track reports no level, so the
+   * loopback's meter only moves while this is on.
+   */
+  setMonitor(monitor: boolean) {
+    if (this.state.phase !== 'calling' || this.state.monitor === monitor) return
+    try {
+      const track = this.state.remoteAudio
+      if (track !== undefined) track.enabled = monitor
+    } catch {
+      return
+    }
+    this.update({ monitor })
+  }
+
   setSealMessages(seal: boolean) {
     this.near?.setSealMessages(seal)
   }
@@ -241,6 +274,7 @@ export class CallSession {
         onIceCandidate: (candidate) => this.room?.signal({ type: 'ice', candidate }),
         onTrack: (event: TrackEvent) => {
           if (event.track.kind === 'video') this.update({ remoteVideo: event.track as VideoTrack })
+          else this.update({ remoteAudio: event.track as AudioTrack })
         },
         onMessage: (message) => this.arrive(message),
         onChange: () => this.follow(),
@@ -252,14 +286,17 @@ export class CallSession {
 
     if (role === 'caller') {
       const offer = await end.connection.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true })
+      if (this.near !== end) return
       await end.connection.setLocalDescription(offer)
+      if (this.near !== end) return
       this.room?.signal({ type: 'offer', sdp: offer })
     }
   }
 
   private async receive(signal: PeerSignal) {
-    const connection = this.near?.connection
-    if (connection === undefined) return
+    const end = this.near
+    const connection = end?.connection
+    if (end === undefined || connection === undefined) return
 
     if (signal.type === 'ice') {
       // Candidates can arrive before the description they belong to.
@@ -269,14 +306,20 @@ export class CallSession {
     }
 
     await connection.setRemoteDescription(signal.sdp)
+    if (this.near !== end) return
     this.hasRemoteDescription = true
     const queued = this.pendingIce
     this.pendingIce = []
-    for (const candidate of queued) await connection.addIceCandidate(candidate).catch(() => {})
+    for (const candidate of queued) {
+      if (this.near !== end) return
+      await connection.addIceCandidate(candidate).catch(() => {})
+    }
 
     if (signal.type === 'offer') {
       const answer = await connection.createAnswer()
+      if (this.near !== end) return
       await connection.setLocalDescription(answer)
+      if (this.near !== end) return
       this.room?.signal({ type: 'answer', sdp: answer })
     }
   }
