@@ -22,6 +22,12 @@ public protocol HybridVideoProcessorSpec_protocol: HybridVideoProcessorSpec_base
 
 
   // Static Methods
+  static func setConfig(trackId: String, config: VideoProcessorConfig) throws -> Void
+  static func getConfig(trackId: String) throws -> VideoProcessorConfig
+  static func clearConfig(trackId: String) throws -> Void
+  static func getCapabilities() throws -> VideoProcessorCapabilities
+  static func getStats(trackId: String) throws -> VideoProcessorStats
+  static func resetStats(trackId: String) throws -> Void
   static func setFilter(trackId: String, filter: VideoFilterType, intensity: Double?) throws -> Void
   static func clearFilter(trackId: String) throws -> Void
   static func getActiveFilter(trackId: String) throws -> VideoFilterType

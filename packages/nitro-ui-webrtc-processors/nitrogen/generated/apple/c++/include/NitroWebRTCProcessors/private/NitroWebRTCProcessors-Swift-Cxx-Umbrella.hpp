@@ -28,8 +28,17 @@
 
 
 #include <NitroWebRTCProcessors/private/HybridVideoProcessorSpec_cxx-Swift.hpp>
-#include <NitroWebRTCProcessors/private/VideoFilterType-Swift.hpp>
+#include <NitroWebRTCProcessors/private/BackgroundMode-Swift.hpp>
+#include <NitroModules/JSIConverter+SwiftOptional.hpp>
 #include <NitroModules/NitroModules-Swift-Cxx-Umbrella.hpp>
 #include <NitroModules/JSIConverter+SwiftString.hpp>
-#include <NitroModules/JSIConverter+SwiftOptional.hpp>
+#include <NitroWebRTCProcessors/private/SegmentationQuality-Swift.hpp>
+#include <NitroWebRTCProcessors/private/BackgroundConfig-Swift.hpp>
+#include <NitroWebRTCProcessors/private/LightingConfig-Swift.hpp>
+#include <NitroWebRTCProcessors/private/BeautyConfig-Swift.hpp>
+#include <NitroWebRTCProcessors/private/VideoFilterType-Swift.hpp>
+#include <NitroWebRTCProcessors/private/VideoProcessorConfig-Swift.hpp>
+#include <NitroWebRTCProcessors/private/SegmentationBackend-Swift.hpp>
+#include <NitroWebRTCProcessors/private/VideoProcessorCapabilities-Swift.hpp>
+#include <NitroWebRTCProcessors/private/VideoProcessorStats-Swift.hpp>
 #include <NitroModules/Result.hpp>

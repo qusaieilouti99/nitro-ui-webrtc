@@ -198,7 +198,7 @@ Native plugins attach to the core through `NitroWebRTCSPI`, a small C ABI with S
 | --- | --- |
 | [`nitro-ui-webrtc-view`](https://www.npmjs.com/package/nitro-ui-webrtc-view) | `<RTCVideoView />` and snapshots |
 | [`nitro-ui-webrtc-web-compat`](https://www.npmjs.com/package/nitro-ui-webrtc-web-compat) | Browser-shaped `RTCPeerConnection` API for web SDKs |
-| [`nitro-ui-webrtc-processors`](https://www.npmjs.com/package/nitro-ui-webrtc-processors) | GPU camera filters applied before encoding |
+| [`nitro-ui-webrtc-processors`](https://www.npmjs.com/package/nitro-ui-webrtc-processors) | Background blur and replacement, low-light correction, touch-up and camera looks, applied before encoding |
 | [`nitro-ui-webrtc-screen`](https://www.npmjs.com/package/nitro-ui-webrtc-screen) | Screen sharing as a video track |
 | [`nitro-ui-webrtc-e2ee`](https://www.npmjs.com/package/nitro-ui-webrtc-e2ee) | SFrame end-to-end encryption |
 | [`nitro-ui-webrtc-noise-suppression`](https://www.npmjs.com/package/nitro-ui-webrtc-noise-suppression) | Neural noise suppression on the microphone (experimental) |

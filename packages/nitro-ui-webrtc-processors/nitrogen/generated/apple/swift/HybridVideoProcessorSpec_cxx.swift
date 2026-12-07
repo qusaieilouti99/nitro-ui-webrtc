@@ -132,6 +132,69 @@ public final class HybridVideoProcessorSpec_cxx {
 
   // Static methods
 
+  public class func setConfig(trackId: String, config: VideoProcessorConfig) -> bridge.Result_void {
+    do {
+      try HybridVideoProcessor.setConfig(trackId: trackId, config: config)
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
+
+  public class func getConfig(trackId: String, __onResult: UnsafeRawPointer) -> bridge.Result_void {
+    do {
+      let value = try HybridVideoProcessor.getConfig(trackId: trackId)
+      withUnsafePointer(to: value) { pointer in
+        margelo.nitro.SwiftResultConsumer.consume(__onResult, UnsafeRawPointer(pointer))
+      }
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
+
+  public class func clearConfig(trackId: String) -> bridge.Result_void {
+    do {
+      try HybridVideoProcessor.clearConfig(trackId: trackId)
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
+
+  public class func getCapabilities(__onResult: UnsafeRawPointer) -> bridge.Result_void {
+    do {
+      let value = try HybridVideoProcessor.getCapabilities()
+      withUnsafePointer(to: value) { pointer in
+        margelo.nitro.SwiftResultConsumer.consume(__onResult, UnsafeRawPointer(pointer))
+      }
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
+
+  public class func getStats(trackId: String, __onResult: UnsafeRawPointer) -> bridge.Result_void {
+    do {
+      let value = try HybridVideoProcessor.getStats(trackId: trackId)
+      withUnsafePointer(to: value) { pointer in
+        margelo.nitro.SwiftResultConsumer.consume(__onResult, UnsafeRawPointer(pointer))
+      }
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
+
+  public class func resetStats(trackId: String) -> bridge.Result_void {
+    do {
+      try HybridVideoProcessor.resetStats(trackId: trackId)
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
+
   public class func setFilter(trackId: String, filter: VideoFilterType, intensity: Double?) -> bridge.Result_void {
     do {
       try HybridVideoProcessor.setFilter(trackId: trackId, filter: filter, intensity: intensity)

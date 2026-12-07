@@ -58,6 +58,12 @@ namespace margelo::nitro::webrtcprocessors {
     // Properties
     // Methods
     // Static methods
+    static void setConfig(const swift::String& trackId, const ::NitroWebRTCProcessors::VideoProcessorConfig& config);
+    static ::NitroWebRTCProcessors::VideoProcessorConfig getConfig(const swift::String& trackId);
+    static void clearConfig(const swift::String& trackId);
+    static ::NitroWebRTCProcessors::VideoProcessorCapabilities getCapabilities();
+    static ::NitroWebRTCProcessors::VideoProcessorStats getStats(const swift::String& trackId);
+    static void resetStats(const swift::String& trackId);
     static void setFilter(const swift::String& trackId, ::NitroWebRTCProcessors::VideoFilterType filter, const swift::Optional<double>& intensity);
     static void clearFilter(const swift::String& trackId);
     static ::NitroWebRTCProcessors::VideoFilterType getActiveFilter(const swift::String& trackId);

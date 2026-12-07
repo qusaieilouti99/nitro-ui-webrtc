@@ -1,4 +1,22 @@
+def nitroProcessorsAndroidDir = (buildscript.sourceFile ?: file(".")).parentFile
+def nitroProcessorsProguard = new File(nitroProcessorsAndroidDir, "consumer-rules.pro")
+
+android {
+  defaultConfig {
+    if (nitroProcessorsProguard.isFile()) {
+      if (delegate.hasProperty("consumerProguardFiles")) {
+        consumerProguardFiles(nitroProcessorsProguard)
+      } else {
+        proguardFiles(nitroProcessorsProguard)
+      }
+    }
+  }
+}
+
 dependencies {
   // Upstream Chromium WebRTC AAR is provided by `nitro-ui-webrtc`.
   implementation("androidx.annotation:annotation:1.9.1")
+  implementation("androidx.exifinterface:exifinterface:1.4.2")
+  // Bundled offline ML Kit Selfie Segmentation (STREAM_MODE + raw 256x256 mask).
+  implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
 }

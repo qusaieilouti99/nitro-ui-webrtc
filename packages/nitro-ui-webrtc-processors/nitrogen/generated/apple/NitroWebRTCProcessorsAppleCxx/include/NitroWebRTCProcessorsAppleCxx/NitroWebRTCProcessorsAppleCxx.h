@@ -9,12 +9,30 @@
 
 // Forward declaration of `HybridVideoProcessorSpec_cxx` to properly resolve imports.
 namespace NitroWebRTCProcessors { class HybridVideoProcessorSpec_cxx; }
-// Forward declaration of `VideoFilterType` to properly resolve imports.
-namespace NitroWebRTCProcessors { class VideoFilterType; }
-namespace swift { class String; }
+// Forward declaration of `BackgroundMode` to properly resolve imports.
+namespace NitroWebRTCProcessors { class BackgroundMode; }
 #ifndef SWIFT_SWIFT_H
 namespace swift { template <class T> class Optional; }
 #endif
+namespace swift { class String; }
+// Forward declaration of `SegmentationQuality` to properly resolve imports.
+namespace NitroWebRTCProcessors { class SegmentationQuality; }
+// Forward declaration of `BackgroundConfig` to properly resolve imports.
+namespace NitroWebRTCProcessors { class BackgroundConfig; }
+// Forward declaration of `LightingConfig` to properly resolve imports.
+namespace NitroWebRTCProcessors { class LightingConfig; }
+// Forward declaration of `BeautyConfig` to properly resolve imports.
+namespace NitroWebRTCProcessors { class BeautyConfig; }
+// Forward declaration of `VideoFilterType` to properly resolve imports.
+namespace NitroWebRTCProcessors { class VideoFilterType; }
+// Forward declaration of `VideoProcessorConfig` to properly resolve imports.
+namespace NitroWebRTCProcessors { class VideoProcessorConfig; }
+// Forward declaration of `SegmentationBackend` to properly resolve imports.
+namespace NitroWebRTCProcessors { class SegmentationBackend; }
+// Forward declaration of `VideoProcessorCapabilities` to properly resolve imports.
+namespace NitroWebRTCProcessors { class VideoProcessorCapabilities; }
+// Forward declaration of `VideoProcessorStats` to properly resolve imports.
+namespace NitroWebRTCProcessors { class VideoProcessorStats; }
 #include <NitroModules/Result.hpp>
 #include <NitroModules/HybridObject.hpp>
 // Forward declaration of `HybridVideoProcessorSpecSwift` to properly resolve imports.

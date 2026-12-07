@@ -12,6 +12,9 @@
 #include <fbjni/fbjni.h>
 #include <stdexcept>
 #include <NitroWebRTCProcessors/private/JHybridVideoProcessorSpecJavaPart.hpp>
+#include <NitroWebRTCProcessors/private/JVideoProcessorConfig.hpp>
+#include <NitroWebRTCProcessors/private/JVideoProcessorCapabilities.hpp>
+#include <NitroWebRTCProcessors/private/JVideoProcessorStats.hpp>
 #include <NitroWebRTCProcessors/private/JVideoFilterType.hpp>
 #include <NitroModules/JNIConverter+String.hpp>
 #include <NitroModules/JSIConverter+JString.hpp>
@@ -73,6 +76,12 @@ namespace margelo::nitro::webrtcprocessors {
 
   public:
     // Constructor and static members
+    static void setConfig(const jni::local_ref<jni::JString>& trackId, const jni::local_ref<JVideoProcessorConfig>& config);
+    static jni::local_ref<JVideoProcessorConfig> getConfig(const jni::local_ref<jni::JString>& trackId);
+    static void clearConfig(const jni::local_ref<jni::JString>& trackId);
+    static jni::local_ref<JVideoProcessorCapabilities> getCapabilities();
+    static jni::local_ref<JVideoProcessorStats> getStats(const jni::local_ref<jni::JString>& trackId);
+    static void resetStats(const jni::local_ref<jni::JString>& trackId);
     static void setFilter(const jni::local_ref<jni::JString>& trackId, const jni::local_ref<JVideoFilterType>& filter, const jni::local_ref<JOptional<jni::JDouble>>& intensity);
     static void clearFilter(const jni::local_ref<jni::JString>& trackId);
     static jni::local_ref<JVideoFilterType> getActiveFilter(const jni::local_ref<jni::JString>& trackId);

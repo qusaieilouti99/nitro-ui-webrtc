@@ -13,8 +13,17 @@ target_include_directories(NitroWebRTCProcessors PRIVATE
 )
 target_sources(NitroWebRTCProcessors PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/NitroWebRTCProcessorsOnLoad.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JBackgroundConfig.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JBackgroundMode.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JBeautyConfig.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JHybridVideoProcessorSpec.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JLightingConfig.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JSegmentationBackend.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JSegmentationQuality.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JVideoFilterType.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JVideoProcessorCapabilities.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JVideoProcessorConfig.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/../android/c++/JVideoProcessorStats.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/../shared/c++/NitroWebRTCProcessorsCxxModule.cpp"
 )
 

@@ -14,6 +14,7 @@ Find your symptom below. Each entry says what is happening and what to change.
 - [Screen sharing on iOS](#screen-sharing-on-ios)
 - [Screen sharing on Android](#screen-sharing-on-android)
 - [End-to-end encryption](#end-to-end-encryption)
+- [Video effects](#video-effects)
 - [Noise suppression](#noise-suppression)
 - [Leaks](#leaks)
 
@@ -380,6 +381,70 @@ A handle was passed to `setNativeFrameEncryptor()` or `setNativeFrameTransformer
 ### An encrypted DataChannel message arrives with `verified: false`
 
 Read `event.error`. The message was plaintext while encryption was on, was tampered with, was a replay, or was sealed with a key the receiver does not have.
+
+## Video effects
+
+These entries are about `nitro-ui-webrtc-processors`. Start with `getVideoProcessorStats(track)`. It is the only place a problem on the capture thread shows up, because nothing there throws.
+
+### The video froze or went black when I turned an effect on
+
+The pipeline fails closed. A frame it cannot process is dropped, and the unprocessed frame is never sent instead. Read the stats twice, a second apart.
+
+| What you see | Cause |
+| --- | --- |
+| `droppedFrames` rises and `processedFrames` does not | Every frame is failing. With a background on, segmentation is not returning a mask. On Android a mask slower than 120 ms counts as none, so a slow or busy device can do this |
+| Both rise | Some frames are late or the output pool is full. The device is close to its limit. Turn a stage off |
+| `droppedFrames` jumps once, then stops | Most likely the segmentation model loading on cold start. On Android the first mask after a background is turned on can miss the 120 ms limit while ML Kit initializes |
+| Neither rises | No frames are reaching the pipeline. Check the track, and that the stats id matches the id you configured. A pipeline set on `'*'` reports under `'*'` |
+| It only happens on iOS, with an external video source | That source pushes frames that are not pixel-buffer backed. iOS drops them while a pipeline is active |
+
+To get video back, call `clearBackgroundEffect(track)` or `clearVideoProcessor(track)`.
+
+### The video is choppy with background blur on
+
+Segmentation runs on the capture thread, and its time is added to every frame. Compare `averageProcessTimeMs` with your frame budget, about 33 ms at 30 fps, and look at how much of it is `averageSegmentationTimeMs`.
+
+- On iOS, try `quality: 'fast'`. It has no effect on Android.
+- Capture at a lower resolution or frame rate.
+- Turn touch-up off, then lighting, and see which stage the time belongs to.
+
+There are no reference numbers for phones yet. Measure on the devices you support.
+
+### The video stutters while I drag a slider
+
+Config updates reuse the active segmenter (when `quality` is unchanged) and cached virtual background image (when `imagePath` is unchanged), so tweaking lighting, touch-up or blur does not reload the model. Still debounce rapid slider events, and avoid swapping `imagePath` or `quality` mid-drag.
+
+### `Failed to load virtual background image at '...'`
+
+The path must be a readable local file: an absolute path or a `file://` URI. `http(s)://` URLs, Android `content://` URIs and bundled asset names are not loaded. Copy the image into your app's storage and pass that path.
+
+If it worked earlier and now throws after you switch paths or re-enable the background, the file was moved or deleted. Keep the file in place while the background may be reloaded.
+
+### The background looks mirrored, stretched or cropped
+
+- **Mirrored.** `mirror` on `<RTCVideoView />` flips what the view draws, background included. The other side sees it the right way round.
+- **Cropped.** The image is scaled to fill the frame and center-cropped. Use an image with the aspect ratio you send.
+- **Soft.** On both iOS and Android, virtual background images are capped at 1920 px on their longest side.
+
+### My screen share is covered by the background
+
+You configured `'*'`, which applies one pipeline to every local video track, screen shares included. No person is found in a screen, so the background covers all of it. Configure the camera track instead of `'*'`.
+
+### The edge around me flickers or cuts into hair and hands
+
+Raise `edgeSoftness`. On iOS, use `quality: 'balanced'`. Beyond that it is the limit of the segmentation model. Android's mask is 256×256 whatever the video size.
+
+### `quality` changes nothing on Android
+
+That is expected. `'fast'` and `'balanced'` select Apple Vision's quality level on iOS. ML Kit bundles one selfie model, and Android ignores the setting.
+
+### The Android app grew by about 10 MB
+
+`nitro-ui-webrtc-processors` links ML Kit Selfie Segmentation, which ships its own native runtime (`libxeno_native.so`, about 10 MB per ABI) and a 249 KB model. It is linked whether or not you use a background effect. Ship per-ABI APKs or an App Bundle so each device downloads one ABI. Its keep rules ship as consumer rules, so a release build with R8 needs nothing added.
+
+### Memory stays elevated after a call while using `'*'`
+
+A `'*'` pipeline is not tied to one track, so its segmenter and cached background stay alive after a track stops (Android prunes dead capture-session GL renderers automatically on the next session). Call `clearVideoProcessor('*')` when the call ends, or configure the specific camera track, which cleans up automatically when the track stops.
 
 ## Noise suppression
 

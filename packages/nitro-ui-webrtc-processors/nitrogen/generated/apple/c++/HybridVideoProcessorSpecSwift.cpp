@@ -22,6 +22,57 @@ namespace margelo::nitro::webrtcprocessors {
 
   // Static methods
 
+  void HybridVideoProcessorSpecSwift::setConfig(const swift::String& trackId, const ::NitroWebRTCProcessors::VideoProcessorConfig& config) {
+    auto __result = ::NitroWebRTCProcessors::HybridVideoProcessorSpec_cxx::setConfig(trackId, config);
+    if (__result.hasError()) [[unlikely]] {
+      std::rethrow_exception(__result.error());
+    }
+  }
+
+  ::NitroWebRTCProcessors::VideoProcessorConfig HybridVideoProcessorSpecSwift::getConfig(const swift::String& trackId) {
+    auto __result = receiveSwiftResult<::NitroWebRTCProcessors::VideoProcessorConfig>([&](const void* __onResult) {
+      return ::NitroWebRTCProcessors::HybridVideoProcessorSpec_cxx::getConfig(trackId, __onResult);
+    });
+    if (__result.hasError()) [[unlikely]] {
+      std::rethrow_exception(__result.error());
+    }
+    return std::move(__result.value());
+  }
+
+  void HybridVideoProcessorSpecSwift::clearConfig(const swift::String& trackId) {
+    auto __result = ::NitroWebRTCProcessors::HybridVideoProcessorSpec_cxx::clearConfig(trackId);
+    if (__result.hasError()) [[unlikely]] {
+      std::rethrow_exception(__result.error());
+    }
+  }
+
+  ::NitroWebRTCProcessors::VideoProcessorCapabilities HybridVideoProcessorSpecSwift::getCapabilities() {
+    auto __result = receiveSwiftResult<::NitroWebRTCProcessors::VideoProcessorCapabilities>([&](const void* __onResult) {
+      return ::NitroWebRTCProcessors::HybridVideoProcessorSpec_cxx::getCapabilities(__onResult);
+    });
+    if (__result.hasError()) [[unlikely]] {
+      std::rethrow_exception(__result.error());
+    }
+    return std::move(__result.value());
+  }
+
+  ::NitroWebRTCProcessors::VideoProcessorStats HybridVideoProcessorSpecSwift::getStats(const swift::String& trackId) {
+    auto __result = receiveSwiftResult<::NitroWebRTCProcessors::VideoProcessorStats>([&](const void* __onResult) {
+      return ::NitroWebRTCProcessors::HybridVideoProcessorSpec_cxx::getStats(trackId, __onResult);
+    });
+    if (__result.hasError()) [[unlikely]] {
+      std::rethrow_exception(__result.error());
+    }
+    return std::move(__result.value());
+  }
+
+  void HybridVideoProcessorSpecSwift::resetStats(const swift::String& trackId) {
+    auto __result = ::NitroWebRTCProcessors::HybridVideoProcessorSpec_cxx::resetStats(trackId);
+    if (__result.hasError()) [[unlikely]] {
+      std::rethrow_exception(__result.error());
+    }
+  }
+
   void HybridVideoProcessorSpecSwift::setFilter(const swift::String& trackId, ::NitroWebRTCProcessors::VideoFilterType filter, const swift::Optional<double>& intensity) {
     auto __result = ::NitroWebRTCProcessors::HybridVideoProcessorSpec_cxx::setFilter(trackId, filter, intensity);
     if (__result.hasError()) [[unlikely]] {
@@ -48,6 +99,12 @@ namespace margelo::nitro::webrtcprocessors {
 
   const std::shared_ptr<const HybridClass>& HybridVideoProcessorSpecSwift::Class::get() {
     static const auto hybridClass = HybridClass::create<Class>([](HybridClass& clazz) {
+      clazz.registerStaticHybridMethod("setConfig", &HybridVideoProcessorSpecSwift::setConfig);
+      clazz.registerStaticHybridMethod("getConfig", &HybridVideoProcessorSpecSwift::getConfig);
+      clazz.registerStaticHybridMethod("clearConfig", &HybridVideoProcessorSpecSwift::clearConfig);
+      clazz.registerStaticHybridMethod("getCapabilities", &HybridVideoProcessorSpecSwift::getCapabilities);
+      clazz.registerStaticHybridMethod("getStats", &HybridVideoProcessorSpecSwift::getStats);
+      clazz.registerStaticHybridMethod("resetStats", &HybridVideoProcessorSpecSwift::resetStats);
       clazz.registerStaticHybridMethod("setFilter", &HybridVideoProcessorSpecSwift::setFilter);
       clazz.registerStaticHybridMethod("clearFilter", &HybridVideoProcessorSpecSwift::clearFilter);
       clazz.registerStaticHybridMethod("getActiveFilter", &HybridVideoProcessorSpecSwift::getActiveFilter);

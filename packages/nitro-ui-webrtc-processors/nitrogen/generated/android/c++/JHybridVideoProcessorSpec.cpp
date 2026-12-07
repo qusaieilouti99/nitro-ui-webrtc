@@ -6,6 +6,9 @@
 ///
 
 #include <NitroWebRTCProcessors/private/JHybridVideoProcessorSpec.hpp>
+#include <NitroWebRTCProcessors/private/JVideoProcessorConfig.hpp>
+#include <NitroWebRTCProcessors/private/JVideoProcessorCapabilities.hpp>
+#include <NitroWebRTCProcessors/private/JVideoProcessorStats.hpp>
 #include <NitroWebRTCProcessors/private/JVideoFilterType.hpp>
 #include <NitroModules/JNIConverter+String.hpp>
 #include <NitroModules/JSIConverter+JString.hpp>
@@ -17,6 +20,39 @@
 namespace margelo::nitro::webrtcprocessors {
 
   JHybridVideoProcessorSpec::~JHybridVideoProcessorSpec() = default;
+
+  void JHybridVideoProcessorSpec::setConfig(const jni::local_ref<jni::JString>& trackId, const jni::local_ref<JVideoProcessorConfig>& config) {
+    static const auto __method = JHybridVideoProcessorSpec::JavaPart::javaClassStatic()->getStaticMethod<void(jni::alias_ref<jni::JString> /* trackId */, jni::alias_ref<JVideoProcessorConfig> /* config */)>("setConfig_cxx");
+    __method(JHybridVideoProcessorSpec::JavaPart::javaClassStatic(), trackId, config);
+  }
+
+  jni::local_ref<JVideoProcessorConfig> JHybridVideoProcessorSpec::getConfig(const jni::local_ref<jni::JString>& trackId) {
+    static const auto __method = JHybridVideoProcessorSpec::JavaPart::javaClassStatic()->getStaticMethod<jni::local_ref<JVideoProcessorConfig>(jni::alias_ref<jni::JString> /* trackId */)>("getConfig_cxx");
+    auto __result = __method(JHybridVideoProcessorSpec::JavaPart::javaClassStatic(), trackId);
+    return __result;
+  }
+
+  void JHybridVideoProcessorSpec::clearConfig(const jni::local_ref<jni::JString>& trackId) {
+    static const auto __method = JHybridVideoProcessorSpec::JavaPart::javaClassStatic()->getStaticMethod<void(jni::alias_ref<jni::JString> /* trackId */)>("clearConfig_cxx");
+    __method(JHybridVideoProcessorSpec::JavaPart::javaClassStatic(), trackId);
+  }
+
+  jni::local_ref<JVideoProcessorCapabilities> JHybridVideoProcessorSpec::getCapabilities() {
+    static const auto __method = JHybridVideoProcessorSpec::JavaPart::javaClassStatic()->getStaticMethod<jni::local_ref<JVideoProcessorCapabilities>()>("getCapabilities_cxx");
+    auto __result = __method(JHybridVideoProcessorSpec::JavaPart::javaClassStatic());
+    return __result;
+  }
+
+  jni::local_ref<JVideoProcessorStats> JHybridVideoProcessorSpec::getStats(const jni::local_ref<jni::JString>& trackId) {
+    static const auto __method = JHybridVideoProcessorSpec::JavaPart::javaClassStatic()->getStaticMethod<jni::local_ref<JVideoProcessorStats>(jni::alias_ref<jni::JString> /* trackId */)>("getStats_cxx");
+    auto __result = __method(JHybridVideoProcessorSpec::JavaPart::javaClassStatic(), trackId);
+    return __result;
+  }
+
+  void JHybridVideoProcessorSpec::resetStats(const jni::local_ref<jni::JString>& trackId) {
+    static const auto __method = JHybridVideoProcessorSpec::JavaPart::javaClassStatic()->getStaticMethod<void(jni::alias_ref<jni::JString> /* trackId */)>("resetStats_cxx");
+    __method(JHybridVideoProcessorSpec::JavaPart::javaClassStatic(), trackId);
+  }
 
   void JHybridVideoProcessorSpec::setFilter(const jni::local_ref<jni::JString>& trackId, const jni::local_ref<JVideoFilterType>& filter, const jni::local_ref<JOptional<jni::JDouble>>& intensity) {
     static const auto __method = JHybridVideoProcessorSpec::JavaPart::javaClassStatic()->getStaticMethod<void(jni::alias_ref<jni::JString> /* trackId */, jni::alias_ref<JVideoFilterType> /* filter */, jni::alias_ref<JOptional<jni::JDouble>> /* intensity */)>("setFilter_cxx");
@@ -36,6 +72,12 @@ namespace margelo::nitro::webrtcprocessors {
 
   const std::shared_ptr<const HybridClass>& JHybridVideoProcessorSpec::Class::get() {
     static const auto hybridClass = HybridClass::create<Class>([](HybridClass& clazz) {
+      clazz.registerStaticHybridMethod("setConfig", &JHybridVideoProcessorSpec::setConfig);
+      clazz.registerStaticHybridMethod("getConfig", &JHybridVideoProcessorSpec::getConfig);
+      clazz.registerStaticHybridMethod("clearConfig", &JHybridVideoProcessorSpec::clearConfig);
+      clazz.registerStaticHybridMethod("getCapabilities", &JHybridVideoProcessorSpec::getCapabilities);
+      clazz.registerStaticHybridMethod("getStats", &JHybridVideoProcessorSpec::getStats);
+      clazz.registerStaticHybridMethod("resetStats", &JHybridVideoProcessorSpec::resetStats);
       clazz.registerStaticHybridMethod("setFilter", &JHybridVideoProcessorSpec::setFilter);
       clazz.registerStaticHybridMethod("clearFilter", &JHybridVideoProcessorSpec::clearFilter);
       clazz.registerStaticHybridMethod("getActiveFilter", &JHybridVideoProcessorSpec::getActiveFilter);

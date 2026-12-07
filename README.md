@@ -127,7 +127,7 @@ The full walkthrough, with the answer side, ICE candidates and cleanup, is in [G
 | [`nitro-ui-webrtc`](./packages/nitro-ui-webrtc/README.md) | Peer connections, camera and microphone, DataChannels, audio routing, React hooks, and the plugin interface | **Beta** | Always. Everything else builds on it. |
 | [`nitro-ui-webrtc-view`](./packages/nitro-ui-webrtc-view/README.md) | `<RTCVideoView />` and snapshots | **Beta** | You show video. |
 | [`nitro-ui-webrtc-web-compat`](./packages/nitro-ui-webrtc-web-compat/README.md) | `RTCPeerConnection`, `MediaStream`, `navigator.mediaDevices` | Experimental | You use a web SDK or port browser code. |
-| [`nitro-ui-webrtc-processors`](./packages/nitro-ui-webrtc-processors/README.md) | GPU camera filters applied before encoding | Experimental | You want camera looks. |
+| [`nitro-ui-webrtc-processors`](./packages/nitro-ui-webrtc-processors/README.md) | Background blur and replacement, low-light correction, touch-up and camera looks, applied before encoding | Experimental | You want background blur or camera looks. |
 | [`nitro-ui-webrtc-screen`](./packages/nitro-ui-webrtc-screen/README.md) | The screen as a video track | Experimental | You share the screen. |
 | [`nitro-ui-webrtc-e2ee`](./packages/nitro-ui-webrtc-e2ee/README.md) | SFrame end-to-end encryption for media and messages | Experimental | Media passes through a server you do not want reading it. |
 | [`nitro-ui-webrtc-noise-suppression`](./packages/nitro-ui-webrtc-noise-suppression/README.md) | Neural noise suppression on the microphone, after echo cancellation | Experimental | Keyboards, dogs and cafés should stay out of the call. |
@@ -193,7 +193,7 @@ bun run harness:ios       # or: bun run harness:android
 | [Signaling and TURN](./docs/SIGNALING_AND_TURN.md) | Offer and answer, trickle ICE, glare, renegotiation, ICE restart |
 | [Integrations](./docs/INTEGRATIONS.md) | OpenAI Realtime, LiveKit, mediasoup and other web-first SDKs |
 | [E2EE threat model](./docs/E2EE_THREAT_MODEL.md) | What end-to-end encryption protects, and what it does not |
-| [Troubleshooting](./docs/TROUBLESHOOTING.md) | Simulator limits, build errors, audio, screen sharing, noise suppression, leaks |
+| [Troubleshooting](./docs/TROUBLESHOOTING.md) | Simulator limits, build errors, audio, screen sharing, video effects, noise suppression, leaks |
 | [Plugin guide](./docs/PLUGINS.md) | Writing a native plugin against `NitroWebRTCSPI` |
 | [Architecture](./ARCHITECTURE.md) | Packages, threads, object lifetimes and the engine bridge |
 | [Engine](./engine/README.md) | Where the Chromium binary comes from and how it is pinned |
@@ -203,6 +203,7 @@ bun run harness:ios       # or: bun run harness:android
 ## Honest limits
 
 - **Noise suppression is 48 kHz only and adds binary size.** `nitro-ui-webrtc-noise-suppression` downloads and links DeepFilterNet3 automatically on iOS and Android against engine `159.8154.2`, but capture at any sample rate other than 48 kHz (such as some Bluetooth headsets) passes through untouched, and the embedded neural model adds size to your app binary. See its [README](./packages/nitro-ui-webrtc-noise-suppression/README.md#limits).
+- **Background effects are unmeasured on devices and add Android binary size.** `nitro-ui-webrtc-processors` builds on both platforms, but its frame rate and CPU cost on phones have not been benchmarked. Person segmentation runs on the capture thread, so read `getVideoProcessorStats()` on your slowest device. Android bundles ML Kit Selfie Segmentation, about 10 MB of native code per ABI, while iOS uses the built-in Apple Vision and adds nothing. `quality: 'fast' | 'balanced'` selects Vision's quality level on iOS and has no effect on Android, where ML Kit ships one 256×256 model. See its [README](./packages/nitro-ui-webrtc-processors/README.md#limits).
 - **Audio levels need a connection on iOS.** `AudioTrack.addOnAudioLevelListener()` reports real levels for local and remote tracks on both platforms once the track is part of a `PeerConnection`. Before that, Android reports the local microphone and iOS reports `0`.
 - **No Picture-in-Picture.** The view draws a track and saves snapshots. Picture-in-Picture belongs to the call, not to one view, and is left to a call-level plugin built on `NitroWebRTCSPI`. No such plugin ships yet.
 - **Screen sharing is video only.** Screen audio is not captured.

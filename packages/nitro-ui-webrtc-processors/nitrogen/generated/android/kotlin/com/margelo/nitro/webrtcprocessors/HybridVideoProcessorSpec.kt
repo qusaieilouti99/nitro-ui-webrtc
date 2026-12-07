@@ -61,6 +61,18 @@ abstract class HybridVideoProcessorSpec: HybridObject() {
 
 
     // Static Methods
+    fun setConfig(trackId: String, config: VideoProcessorConfig): Unit
+
+    fun getConfig(trackId: String): VideoProcessorConfig
+
+    fun clearConfig(trackId: String): Unit
+
+    fun getCapabilities(): VideoProcessorCapabilities
+
+    fun getStats(trackId: String): VideoProcessorStats
+
+    fun resetStats(trackId: String): Unit
+
     fun setFilter(trackId: String, filter: VideoFilterType, intensity: Double?): Unit
 
     fun clearFilter(trackId: String): Unit
@@ -75,6 +87,48 @@ abstract class HybridVideoProcessorSpec: HybridObject() {
       get() = HybridVideoProcessor
 
     // Static methods
+    @JvmStatic
+    @DoNotStrip
+    @Keep
+    private fun setConfig_cxx(trackId: String, config: VideoProcessorConfig): Unit {
+      HybridVideoProcessor.setConfig(trackId, config)
+    }
+
+    @JvmStatic
+    @DoNotStrip
+    @Keep
+    private fun getConfig_cxx(trackId: String): VideoProcessorConfig {
+      return HybridVideoProcessor.getConfig(trackId)
+    }
+
+    @JvmStatic
+    @DoNotStrip
+    @Keep
+    private fun clearConfig_cxx(trackId: String): Unit {
+      HybridVideoProcessor.clearConfig(trackId)
+    }
+
+    @JvmStatic
+    @DoNotStrip
+    @Keep
+    private fun getCapabilities_cxx(): VideoProcessorCapabilities {
+      return HybridVideoProcessor.getCapabilities()
+    }
+
+    @JvmStatic
+    @DoNotStrip
+    @Keep
+    private fun getStats_cxx(trackId: String): VideoProcessorStats {
+      return HybridVideoProcessor.getStats(trackId)
+    }
+
+    @JvmStatic
+    @DoNotStrip
+    @Keep
+    private fun resetStats_cxx(trackId: String): Unit {
+      HybridVideoProcessor.resetStats(trackId)
+    }
+
     @JvmStatic
     @DoNotStrip
     @Keep

@@ -15,6 +15,7 @@ Each package also keeps its own changelog, which is what the GitHub Release for 
 ## Unreleased
 
 - **New package: `nitro-ui-webrtc-noise-suppression`** (Experimental). DeepFilterNet3 neural noise suppression on the microphone, after echo cancellation, with prebuilt `deepfilternet-0.5.7-dfn3.1` binaries downloaded and SHA-256 verified automatically on iOS and Android.
+- **`nitro-ui-webrtc-processors` becomes a composable pipeline.** Background blur, virtual backgrounds and solid backdrops behind a segmented person, automatic low-light lift with manual grading, and touch-up, all combinable with the existing looks and applied before the encoder. iOS uses Apple Vision and adds no binary size. Android bundles ML Kit Selfie Segmentation `16.0.0-beta6`, about 10 MB of native code per ABI. `getVideoProcessorStats()` reports the per-frame cost. It builds on both platforms and has not been benchmarked on physical devices yet.
 - **Engine bumped to `159.8154.2`.** Adds the `NitroAudioBridge` (`NWA1`) audio processing hooks on both iOS and Android.
 - **Audio levels on both platforms.** Local and remote tracks report real levels on iOS and Android once they are part of a connection.
 - **`NitroWebRTCSPI` grows two extension points:** an audio processing bridge, and native access to live tracks, connections and the audio session for CallKit, Telecom and Picture-in-Picture plugins.
