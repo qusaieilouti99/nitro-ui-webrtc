@@ -16,9 +16,12 @@ export * from '#nitro/ScreenCapture'
 @Android({ language: 'kotlin', implementation: { className: 'HybridScreenCapture' } })
 export declare class ScreenCapture extends HybridObject {
   static isSupported(): boolean
+  static isAudioCaptureSupported(): boolean
   static getStatus(): ScreenCaptureStatus
   static startCapture(options: ScreenCaptureOptions): Promise<ScreenCaptureStatus>
   static stopCapture(): Promise<void>
+  static setAudioGain(gain: number): void
+  static setAudioMuted(muted: boolean): void
   static addOnStatusChangeListener(
     listener: (status: ScreenCaptureStatus) => void
   ): ListenerSubscription

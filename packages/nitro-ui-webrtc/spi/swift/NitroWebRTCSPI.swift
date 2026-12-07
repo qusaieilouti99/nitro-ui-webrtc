@@ -136,6 +136,19 @@ public enum NitroVideoProcessorStage: Int, Comparable {
   }
 }
 
+/// Deterministic execution stage for composable native `NitroAudioBridge` (`NWA1`) chains.
+public enum NitroAudioStage: Int32, Comparable {
+  case preProcess = 100
+  case denoise = 200
+  case mix = 300
+  case postProcess = 400
+  case tap = 500
+
+  public static func < (lhs: NitroAudioStage, rhs: NitroAudioStage) -> Bool {
+    return lhs.rawValue < rhs.rawValue
+  }
+}
+
 /// Native video frame processor plugged into a local or external video track pipeline.
 public protocol NitroVideoFrameProcessor: AnyObject {
   func onAttach(trackId: String)
@@ -273,6 +286,8 @@ public protocol NitroWebRTCSPIProvider: AnyObject {
   // Audio processing bridge (NWA1)
   var supportsNativeAudioProcessing: Bool { get }
   func setNativeAudioBridge(token: Int64) throws
+  func attachAudioStage(id: String, stage: NitroAudioStage, handle: Int64) throws -> NitroRegistrationToken
+  func detachAudioStage(id: String)
 
   // Synchronous native audio session handoff (for CallKit providers)
   #if os(iOS)
@@ -448,13 +463,34 @@ public final class NitroWebRTCSPI {
     return resolveProvider()?.supportsNativeAudioProcessing ?? false
   }
 
-  /// Attaches a registered opaque `NitroAudioBridge` (`NWA1`) token to Chromium's audio pipeline.
-  /// Pass `0` to detach.
+  /// Attaches a registered opaque `NitroAudioBridge` (`NWA1`) token to stage `"default"` at
+  /// `.denoise` (200) in Chromium's composite audio pipeline. Pass `0` to detach stage `"default"`
+  /// while preserving other attached stages.
   public func setNativeAudioBridge(token: Int64) throws {
     guard let provider = resolveProvider() else {
       throw NitroWebRTCSPIError.providerUnavailable
     }
     try provider.setNativeAudioBridge(token: token)
+  }
+
+  /// Attaches a registered opaque `NitroAudioBridge` (`NWA1`) handle to the ordered multi-stage
+  /// composite audio pipeline under `id` at `stage`.
+  /// Replacing an existing `id` atomically swaps the stage without disturbing other stages.
+  /// Calling `cancel()` on the returned token detaches this specific registration.
+  public func attachAudioStage(
+    id: String,
+    stage: NitroAudioStage,
+    handle: Int64
+  ) throws -> NitroRegistrationToken {
+    guard let provider = resolveProvider() else {
+      throw NitroWebRTCSPIError.providerUnavailable
+    }
+    return try provider.attachAudioStage(id: id, stage: stage, handle: handle)
+  }
+
+  /// Detaches the audio bridge stage registered under `id`, preserving all other stages.
+  public func detachAudioStage(id: String) {
+    resolveProvider()?.detachAudioStage(id: id)
   }
 
   /// Returns snapshots of all currently live audio tracks (local and remote).

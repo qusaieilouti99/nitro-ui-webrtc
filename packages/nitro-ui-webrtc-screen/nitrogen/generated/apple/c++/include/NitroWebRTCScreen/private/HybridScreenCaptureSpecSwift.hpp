@@ -59,9 +59,12 @@ namespace margelo::nitro::webrtcscreen {
     // Methods
     // Static methods
     static bool isSupported();
+    static bool isAudioCaptureSupported();
     static ::NitroWebRTCScreen::ScreenCaptureStatus getStatus();
     static Promise<::NitroWebRTCScreen::ScreenCaptureStatus> startCapture(const ::NitroWebRTCScreen::ScreenCaptureOptions& options);
     static Promise<void> stopCapture();
+    static void setAudioGain(double gain);
+    static void setAudioMuted(bool muted);
     static ::NitroWebRTCScreen::ListenerSubscription addOnStatusChangeListener(const Callback<void(const ::NitroWebRTCScreen::ScreenCaptureStatus&)>& listener);
 
   protected:

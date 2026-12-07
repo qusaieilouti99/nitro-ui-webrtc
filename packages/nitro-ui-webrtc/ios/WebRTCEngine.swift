@@ -1,5 +1,6 @@
 internal import Foundation
 internal import NitroWebRTCSPI
+internal import NitroWebRTCSPIC
 internal import WebRTC
 
 /// Process-wide singleton managing the upstream Chromium WebRTC factory, dedicated
@@ -38,10 +39,16 @@ final class WebRTCEngine {
   let renderQueue = DispatchQueue(label: "com.nitroui.webrtc.render", qos: .userInteractive)
   private let spiEventQueue = DispatchQueue(label: "com.nitroui.webrtc.spi-events", qos: .userInitiated)
 
+  private static let defaultAudioStageId = "default"
+
   private let lock = NSLock()
   private let factoryLock = NSLock()
+  private let audioBridgeLock = NSLock()
   private var _factory: RTCPeerConnectionFactory?
   private var _hasScheduledWarmUp = false
+  private var attachedCompositeAudioBridgePtr: Int64 = 0
+  private var nextAudioStageGeneration: UInt64 = 1
+  private var audioStageGenerations: [String: UInt64] = [:]
 
   private var _activePeerConnections = 0
   private var _activeVideoTracks = 0
@@ -109,31 +116,90 @@ final class WebRTCEngine {
     )
   }
 
-  func setNativeAudioBridge(token: Int64) throws {
-    let selector = NSSelectorFromString("setNitroAudioBridgePointer:")
-    if token == 0 {
-      factoryLock.lock()
-      let existingFactory = _factory
-      factoryLock.unlock()
-      if let existingFactory, RTCPeerConnectionFactory.instancesRespond(to: selector) {
-        _ = existingFactory.perform(selector, with: NSNumber(value: 0))
-      }
-      return
+  func attachAudioStage(
+    id: String,
+    stage: NitroAudioStage,
+    handle: Int64
+  ) throws -> NitroRegistrationToken {
+    guard !id.isEmpty else {
+      throw NitroWebRTCSPIError.invalidBridgeHandle("Audio stage id must not be empty.")
     }
+    let selector = NSSelectorFromString("setNitroAudioBridgePointer:")
     guard RTCPeerConnectionFactory.instancesRespond(to: selector) else {
       throw NitroWebRTCSPIError.unsupported(
         "Native AudioBridge attachment requires a Chromium build with NitroAudioBridge (NWA1) hooks enabled."
       )
     }
     let activeFactory = factory
-    let attached = try NitroWebRTCTrackRegistry.withRetainedAudioBridge(token: token) { verifiedPtr in
-      _ = activeFactory.perform(selector, with: NSNumber(value: verifiedPtr))
+    audioBridgeLock.lock()
+    let attached = id.withCString { cId in
+      nitro_webrtc_attach_audio_stage(cId, stage.rawValue, handle)
     }
-    if attached == nil {
+    guard attached != 0 else {
+      audioBridgeLock.unlock()
       throw NitroWebRTCSPIError.invalidBridgeHandle(
-        "Invalid or unregistered NitroAudioBridge handle. Register a NitroAudioBridge (NWA1) via nitro_webrtc_register_audio_bridge()."
+        "Invalid or unregistered NitroAudioBridge handle (or audio stage table full). Register a NitroAudioBridge (NWA1) via nitro_webrtc_register_audio_bridge()."
       )
     }
+    let compositePtr = nitro_webrtc_get_composite_audio_bridge_ptr()
+    if compositePtr != attachedCompositeAudioBridgePtr {
+      _ = activeFactory.perform(selector, with: NSNumber(value: compositePtr))
+      attachedCompositeAudioBridgePtr = compositePtr
+    }
+    let generation = nextAudioStageGeneration
+    nextAudioStageGeneration &+= 1
+    audioStageGenerations[id] = generation
+    audioBridgeLock.unlock()
+
+    return ClosureRegistrationToken { [weak self] in
+      self?.detachAudioStageIfMatching(id: id, generation: generation)
+    }
+  }
+
+  func detachAudioStage(id: String) {
+    guard !id.isEmpty else { return }
+    audioBridgeLock.lock()
+    audioStageGenerations.removeValue(forKey: id)
+    id.withCString { cId in
+      nitro_webrtc_detach_audio_stage(cId)
+    }
+    syncCompositeAudioBridgeOnDetachLocked()
+    audioBridgeLock.unlock()
+  }
+
+  private func detachAudioStageIfMatching(id: String, generation: UInt64) {
+    audioBridgeLock.lock()
+    guard audioStageGenerations[id] == generation else {
+      audioBridgeLock.unlock()
+      return
+    }
+    audioStageGenerations.removeValue(forKey: id)
+    id.withCString { cId in
+      nitro_webrtc_detach_audio_stage(cId)
+    }
+    syncCompositeAudioBridgeOnDetachLocked()
+    audioBridgeLock.unlock()
+  }
+
+  private func syncCompositeAudioBridgeOnDetachLocked() {
+    let compositePtr = nitro_webrtc_get_composite_audio_bridge_ptr()
+    guard compositePtr != attachedCompositeAudioBridgePtr else { return }
+    let selector = NSSelectorFromString("setNitroAudioBridgePointer:")
+    factoryLock.lock()
+    let existingFactory = _factory
+    factoryLock.unlock()
+    if let existingFactory, RTCPeerConnectionFactory.instancesRespond(to: selector) {
+      _ = existingFactory.perform(selector, with: NSNumber(value: compositePtr))
+    }
+    attachedCompositeAudioBridgePtr = compositePtr
+  }
+
+  func setNativeAudioBridge(token: Int64) throws {
+    if token == 0 {
+      detachAudioStage(id: Self.defaultAudioStageId)
+      return
+    }
+    _ = try attachAudioStage(id: Self.defaultAudioStageId, stage: .denoise, handle: token)
   }
 
   // MARK: - Live PeerConnection & Track Registries

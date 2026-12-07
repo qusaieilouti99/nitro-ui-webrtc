@@ -105,6 +105,20 @@ jobs:
             packages/nitro-ui-webrtc-noise-suppression/test/cpp/noise_suppressor_test.cpp \
             -pthread -o /tmp/noise_suppressor_test
           /tmp/noise_suppressor_test
+
+          clang -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -c packages/nitro-ui-webrtc-screen/c/ScreenAudioMixer.c \
+            -Ipackages/nitro-ui-webrtc-screen/c/include \
+            -Ipackages/nitro-ui-webrtc/spi/c/include \
+            -o /tmp/ScreenAudioMixer.o
+          clang++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Ipackages/nitro-ui-webrtc-screen/c/include \
+            -Ipackages/nitro-ui-webrtc/spi/c/include \
+            /tmp/NitroWebRTCSPIC.o \
+            /tmp/ScreenAudioMixer.o \
+            packages/nitro-ui-webrtc-screen/test/cpp/screen_audio_mixer_test.cpp \
+            -pthread -o /tmp/screen_audio_mixer_test
+          /tmp/screen_audio_mixer_test
       - name: Compile and run Apple CryptoKit E2EE backend tests (macOS, ASan + UBSan)
         if: runner.os == 'macOS'
         run: |
@@ -162,6 +176,20 @@ jobs:
             packages/nitro-ui-webrtc-noise-suppression/test/cpp/noise_suppressor_test.cpp \
             -pthread -o /tmp/noise_suppressor_tsan_test
           /tmp/noise_suppressor_tsan_test
+
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
+            -c packages/nitro-ui-webrtc-screen/c/ScreenAudioMixer.c \
+            -Ipackages/nitro-ui-webrtc-screen/c/include \
+            -Ipackages/nitro-ui-webrtc/spi/c/include \
+            -o /tmp/ScreenAudioMixer_tsan.o
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
+            -Ipackages/nitro-ui-webrtc-screen/c/include \
+            -Ipackages/nitro-ui-webrtc/spi/c/include \
+            /tmp/NitroWebRTCSPIC_tsan.o \
+            /tmp/ScreenAudioMixer_tsan.o \
+            packages/nitro-ui-webrtc-screen/test/cpp/screen_audio_mixer_test.cpp \
+            -pthread -o /tmp/screen_audio_mixer_tsan_test
+          /tmp/screen_audio_mixer_tsan_test
 
   android-native-build:
     runs-on: ubuntu-latest

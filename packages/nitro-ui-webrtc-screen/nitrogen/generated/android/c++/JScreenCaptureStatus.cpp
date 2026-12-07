@@ -20,7 +20,7 @@ namespace margelo::nitro {
 
   jni::local_ref<margelo::nitro::webrtcscreen::JScreenCaptureStatus> JSIConverter<jni::local_ref<margelo::nitro::webrtcscreen::JScreenCaptureStatus>>::fromJSI(jsi::Runtime& runtime, const jsi::Value& value) {
     auto object = value.asObject(runtime);
-    return margelo::nitro::webrtcscreen::JScreenCaptureStatus::create(JSIConverter<jni::local_ref<margelo::nitro::webrtcscreen::JScreenCaptureState>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "state"))), JSIConverter<jboolean>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "isSupported"))), JSIConverter<jni::local_ref<JOptional<jni::JString>>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "activeTrackId"))), JSIConverter<jni::local_ref<JOptional<jni::JString>>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "errorMessage"))));
+    return margelo::nitro::webrtcscreen::JScreenCaptureStatus::create(JSIConverter<jni::local_ref<margelo::nitro::webrtcscreen::JScreenCaptureState>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "state"))), JSIConverter<jboolean>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "isSupported"))), JSIConverter<jni::local_ref<JOptional<jni::JString>>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "activeTrackId"))), JSIConverter<jni::local_ref<JOptional<jni::JString>>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "errorMessage"))), JSIConverter<jni::local_ref<JOptional<jni::JBoolean>>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "audioCaptured"))), JSIConverter<jni::local_ref<JOptional<jni::JString>>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "audioWarning"))));
   }
 
   jsi::Value JSIConverter<jni::local_ref<margelo::nitro::webrtcscreen::JScreenCaptureStatus>>::toJSI(jsi::Runtime& runtime, jni::alias_ref<margelo::nitro::webrtcscreen::JScreenCaptureStatus> value) {
@@ -29,6 +29,8 @@ namespace margelo::nitro {
     object.setProperty(runtime, PropNameIDCache::get(runtime, "isSupported"), JSIConverter<jboolean>::toJSI(runtime, value->getIsSupported()));
     object.setProperty(runtime, PropNameIDCache::get(runtime, "activeTrackId"), JSIConverter<jni::local_ref<JOptional<jni::JString>>>::toJSI(runtime, value->getActiveTrackId()));
     object.setProperty(runtime, PropNameIDCache::get(runtime, "errorMessage"), JSIConverter<jni::local_ref<JOptional<jni::JString>>>::toJSI(runtime, value->getErrorMessage()));
+    object.setProperty(runtime, PropNameIDCache::get(runtime, "audioCaptured"), JSIConverter<jni::local_ref<JOptional<jni::JBoolean>>>::toJSI(runtime, value->getAudioCaptured()));
+    object.setProperty(runtime, PropNameIDCache::get(runtime, "audioWarning"), JSIConverter<jni::local_ref<JOptional<jni::JString>>>::toJSI(runtime, value->getAudioWarning()));
     return object;
   }
 
@@ -36,7 +38,7 @@ namespace margelo::nitro {
     if (!value.isObject()) return false;
     auto object = value.getObject(runtime);
     if (!isPlainObject(runtime, object)) return false;
-    return JSIConverter<jni::local_ref<margelo::nitro::webrtcscreen::JScreenCaptureState>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "state"))) && JSIConverter<jboolean>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "isSupported"))) && JSIConverter<jni::local_ref<JOptional<jni::JString>>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "activeTrackId"))) && JSIConverter<jni::local_ref<JOptional<jni::JString>>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "errorMessage")));
+    return JSIConverter<jni::local_ref<margelo::nitro::webrtcscreen::JScreenCaptureState>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "state"))) && JSIConverter<jboolean>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "isSupported"))) && JSIConverter<jni::local_ref<JOptional<jni::JString>>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "activeTrackId"))) && JSIConverter<jni::local_ref<JOptional<jni::JString>>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "errorMessage"))) && JSIConverter<jni::local_ref<JOptional<jni::JBoolean>>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "audioCaptured"))) && JSIConverter<jni::local_ref<JOptional<jni::JString>>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "audioWarning")));
   }
 
 } // namespace margelo::nitro

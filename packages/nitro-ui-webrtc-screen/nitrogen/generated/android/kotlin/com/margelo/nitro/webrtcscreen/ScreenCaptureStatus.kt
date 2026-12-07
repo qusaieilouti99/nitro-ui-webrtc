@@ -28,7 +28,13 @@ data class ScreenCaptureStatus(
   val activeTrackId: String?,
   @DoNotStrip
   @Keep
-  val errorMessage: String?
+  val errorMessage: String?,
+  @DoNotStrip
+  @Keep
+  val audioCaptured: Boolean?,
+  @DoNotStrip
+  @Keep
+  val audioWarning: String?
 ) {
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -37,6 +43,8 @@ data class ScreenCaptureStatus(
       && this.isSupported == other.isSupported
       && (this.activeTrackId == null && other.activeTrackId == null || this.activeTrackId != null && other.activeTrackId != null && this.activeTrackId == other.activeTrackId)
       && (this.errorMessage == null && other.errorMessage == null || this.errorMessage != null && other.errorMessage != null && this.errorMessage == other.errorMessage)
+      && (this.audioCaptured == null && other.audioCaptured == null || this.audioCaptured != null && other.audioCaptured != null && this.audioCaptured == other.audioCaptured)
+      && (this.audioWarning == null && other.audioWarning == null || this.audioWarning != null && other.audioWarning != null && this.audioWarning == other.audioWarning)
   }
 
   override fun hashCode(): Int {
@@ -44,6 +52,8 @@ data class ScreenCaptureStatus(
     result = 31 * result + this.isSupported.hashCode()
     result = 31 * result + (if (this.activeTrackId != null) this.activeTrackId.hashCode() else 0)
     result = 31 * result + (if (this.errorMessage != null) this.errorMessage.hashCode() else 0)
+    result = 31 * result + (if (this.audioCaptured != null) this.audioCaptured.hashCode() else 0)
+    result = 31 * result + (if (this.audioWarning != null) this.audioWarning.hashCode() else 0)
     return result
   }
 
@@ -55,8 +65,8 @@ data class ScreenCaptureStatus(
     @Keep
     @Suppress("unused")
     @JvmStatic
-    private fun fromCpp(state: ScreenCaptureState, isSupported: Boolean, activeTrackId: String?, errorMessage: String?): ScreenCaptureStatus {
-      return ScreenCaptureStatus(state, isSupported, activeTrackId, errorMessage)
+    private fun fromCpp(state: ScreenCaptureState, isSupported: Boolean, activeTrackId: String?, errorMessage: String?, audioCaptured: Boolean?, audioWarning: String?): ScreenCaptureStatus {
+      return ScreenCaptureStatus(state, isSupported, activeTrackId, errorMessage, audioCaptured, audioWarning)
     }
   }
 }

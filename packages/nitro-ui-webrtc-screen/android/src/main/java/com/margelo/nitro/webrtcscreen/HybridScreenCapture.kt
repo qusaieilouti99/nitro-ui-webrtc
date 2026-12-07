@@ -28,9 +28,12 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
     private var currentState: ScreenCaptureState = ScreenCaptureState.IDLE
     private var activeTrackId: String? = null
     private var lastError: String? = null
+    private var activeAudioCaptured: Boolean = false
+    private var activeAudioWarning: String? = null
     private var capturer: ScreenCapturerAndroid? = null
     private var helper: SurfaceTextureHelper? = null
     private var externalSource: NitroExternalVideoSource? = null
+    private var audioCapturer: ScreenAudioController? = null
     private var nextListenerId = 1L
     private val listeners = LinkedHashMap<Long, Callback<(ScreenCaptureStatus) -> Unit>>()
 
@@ -56,7 +59,23 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
       return Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP
     }
 
+    override fun isAudioCaptureSupported(): Boolean {
+      return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+        NitroWebRTCSPI.supportsNativeAudioProcessing
+    }
+
     override fun getStatus(): ScreenCaptureStatus = snapshotStatus()
+
+    override fun setAudioGain(gain: Double) {
+      val clamped = ScreenAudioSupport.clampGain(gain)
+      val activeAudio = synchronized(lock) { audioCapturer }
+      activeAudio?.setGain(clamped)
+    }
+
+    override fun setAudioMuted(muted: Boolean) {
+      val activeAudio = synchronized(lock) { audioCapturer }
+      activeAudio?.setMuted(muted)
+    }
 
     override fun startCapture(options: ScreenCaptureOptions): Promise<ScreenCaptureStatus> {
       val ctx = NitroWebRTCSPI.appContext
@@ -149,6 +168,7 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
       var localCapturer: ScreenCapturerAndroid? = null
       var localHelper: SurfaceTextureHelper? = null
       var localExternalSource: NitroExternalVideoSource? = null
+      var localAudioCapturer: ScreenAudioController? = null
       var foregroundStarted = false
 
       try {
@@ -228,15 +248,28 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
         screenCapturer.initialize(surfaceHelper, ctx, observer)
         screenCapturer.startCapture(width, height, fps)
 
+        // ScreenCapturerAndroid.startCapture initializes mediaProjection synchronously.
+        // Audio playback capture failures are non-fatal: video sharing still succeeds cleanly.
+        val audioResult = ScreenAudioSupport.tryStart(
+          ctx = ctx,
+          mediaProjection = screenCapturer.mediaProjection,
+          options = options,
+        )
+        localAudioCapturer = audioResult.capturer
+
         synchronized(lock) {
           capturer = screenCapturer
           helper = surfaceHelper
           externalSource = source
+          audioCapturer = audioResult.capturer
+          activeAudioCaptured = audioResult.audioCaptured
+          activeAudioWarning = audioResult.audioWarning
         }
 
         updateStatus(ScreenCaptureState.CAPTURING, trackId, null)
         promise.resolve(snapshotStatus())
       } catch (error: Throwable) {
+        try { localAudioCapturer?.stop() } catch (_: Throwable) {}
         try { localExternalSource?.end() } catch (_: Throwable) {}
         try { localCapturer?.stopCapture() } catch (_: Throwable) {}
         try { localCapturer?.dispose() } catch (_: Throwable) {}
@@ -257,6 +290,7 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
       val oldCapturer: ScreenCapturerAndroid?
       val oldHelper: SurfaceTextureHelper?
       val oldExternalSource: NitroExternalVideoSource?
+      val oldAudioCapturer: ScreenAudioController?
 
       synchronized(lock) {
         if (expectedSource != null && externalSource !== expectedSource) {
@@ -265,11 +299,17 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
         oldCapturer = capturer
         oldHelper = helper
         oldExternalSource = externalSource
+        oldAudioCapturer = audioCapturer
         capturer = null
         helper = null
         externalSource = null
+        audioCapturer = null
+        activeAudioCaptured = false
+        activeAudioWarning = null
       }
 
+      // Stop AudioPlaybackCapture BEFORE disposing ScreenCapturerAndroid (which stops MediaProjection).
+      try { oldAudioCapturer?.stop() } catch (_: Throwable) {}
       try { oldExternalSource?.end() } catch (_: Throwable) {}
       try { oldCapturer?.stopCapture() } catch (_: Throwable) {}
       try { oldCapturer?.dispose() } catch (_: Throwable) {}
@@ -287,7 +327,9 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
           state = currentState,
           isSupported = isSupported(),
           activeTrackId = activeTrackId,
-          errorMessage = lastError
+          errorMessage = lastError,
+          audioCaptured = activeAudioCaptured,
+          audioWarning = activeAudioWarning,
         )
       }
     }
@@ -299,11 +341,19 @@ class HybridScreenCapture : HybridScreenCaptureSpec() {
         currentState = state
         activeTrackId = trackId
         lastError = error
+        if (state == ScreenCaptureState.IDLE ||
+            state == ScreenCaptureState.STOPPED ||
+            state == ScreenCaptureState.ERROR) {
+          activeAudioCaptured = false
+          activeAudioWarning = null
+        }
         status = ScreenCaptureStatus(
           state = currentState,
           isSupported = isSupported(),
           activeTrackId = activeTrackId,
-          errorMessage = lastError
+          errorMessage = lastError,
+          audioCaptured = activeAudioCaptured,
+          audioWarning = activeAudioWarning,
         )
         activeListeners = listeners.values.toList()
       }

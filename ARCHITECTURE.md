@@ -51,7 +51,7 @@ graph TD
 | `nitro-ui-webrtc` | Swift, Kotlin, C11 | Owns the engine. Peer connections, tracks, DataChannels, audio session, and the SPI implementation. |
 | `nitro-ui-webrtc-view` | Swift, Kotlin | Draws a track and saves snapshots. Attaches a video sink through the SPI. |
 | `nitro-ui-webrtc-processors` | Swift, Kotlin | Filters frames before encoding. Registers a frame processor through the SPI. |
-| `nitro-ui-webrtc-screen` | Swift, Kotlin | Captures the screen. Pushes frames into an external video source created through the SPI. |
+| `nitro-ui-webrtc-screen` | Swift, Kotlin | Captures the screen. Pushes frames into an external video source created through the SPI. Optionally captures device audio and mixes it into the call through an audio stage. |
 | `nitro-ui-webrtc-e2ee` | C++20, plus a Swift CryptoKit shim | Encrypts frames. Registers cryptor and transformer bridges through the SPI. |
 | `nitro-ui-webrtc-noise-suppression` | C++20 | Cleans microphone audio with a neural model. Registers an audio bridge through the SPI. |
 | `nitro-ui-webrtc-web-compat` | None | Browser-shaped classes that wrap the core's JavaScript API. |
@@ -301,7 +301,7 @@ There are three bridge shapes:
 
 The E2EE package prefers the transformer bridge, because exact codec metadata lets it handle each codec correctly, and falls back to the cryptor bridge on an engine that only has that one.
 
-The audio bridge differs from the other two in scope. A cryptor or transformer is attached to one sender or receiver. The audio bridge is attached to the engine: there is one slot for the whole app, set with `AudioSession.setNativeAudioBridge(handle)`, and it covers the microphone path of every call.
+The audio bridge differs from the other two in scope. A cryptor or transformer is attached to one sender or receiver. The audio bridge is attached to the engine, and it covers the microphone path of every call. The engine sees one bridge. Behind it the core keeps an ordered chain of stages, so several plugins can run on the same audio: noise suppression at `DENOISE`, then screen audio at `MIX`. `AudioSession.setNativeAudioBridge(handle)` fills one stage of that chain, and native plugins add their own with `NitroWebRTCSPI.attachAudioStage`.
 
 Details of how the engine is built, pinned and verified are in [`engine/README.md`](./engine/README.md).
 

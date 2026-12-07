@@ -141,6 +141,15 @@ public final class HybridScreenCaptureSpec_cxx {
     }
   }
 
+  public class func isAudioCaptureSupported() -> bridge.Result_bool {
+    do {
+      let value = try HybridScreenCapture.isAudioCaptureSupported()
+      return bridge.Result_bool.withValue(value)
+    } catch {
+      return bridge.Result_bool.withError(error.toCpp())
+    }
+  }
+
   public class func getStatus(__onResult: UnsafeRawPointer) -> bridge.Result_void {
     do {
       let value = try HybridScreenCapture.getStatus()
@@ -167,6 +176,24 @@ public final class HybridScreenCaptureSpec_cxx {
     do {
       let value = try HybridScreenCapture.stopCapture()
       __outResult.initializeMemory(as: margelo.nitro.webrtcscreen.swift_bridge.Promise_void.self, repeating: value.toCpp(), count: 1)
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
+
+  public class func setAudioGain(gain: Double) -> bridge.Result_void {
+    do {
+      try HybridScreenCapture.setAudioGain(gain: gain)
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
+
+  public class func setAudioMuted(muted: Bool) -> bridge.Result_void {
+    do {
+      try HybridScreenCapture.setAudioMuted(muted: muted)
       return bridge.Result_void.withValue()
     } catch {
       return bridge.Result_void.withError(error.toCpp())

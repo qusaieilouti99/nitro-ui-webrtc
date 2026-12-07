@@ -24,10 +24,10 @@ namespace margelo::nitro::webrtcscreen {
   struct JScreenCaptureOptions final : public jni::JavaClass<JScreenCaptureOptions> {
     static constexpr auto kJavaDescriptor = "Lcom/margelo/nitro/webrtcscreen/ScreenCaptureOptions;";
 
-    static jni::local_ref<JScreenCaptureOptions> create(jni::alias_ref<JOptional<jni::JDouble>> width, jni::alias_ref<JOptional<jni::JDouble>> height, jni::alias_ref<JOptional<jni::JDouble>> fps, jni::alias_ref<JOptional<jni::JString>> appGroupId, jni::alias_ref<JOptional<jni::JString>> broadcastExtensionBundleId) {
+    static jni::local_ref<JScreenCaptureOptions> create(jni::alias_ref<JOptional<jni::JDouble>> width, jni::alias_ref<JOptional<jni::JDouble>> height, jni::alias_ref<JOptional<jni::JDouble>> fps, jni::alias_ref<JOptional<jni::JString>> appGroupId, jni::alias_ref<JOptional<jni::JString>> broadcastExtensionBundleId, jni::alias_ref<JOptional<jni::JBoolean>> captureAudio, jni::alias_ref<JOptional<jni::JDouble>> audioGain) {
       static const auto clazz = javaClassStatic();
-      static const auto create = clazz->getStaticMethod<JScreenCaptureOptions(jni::alias_ref<JOptional<jni::JDouble>>, jni::alias_ref<JOptional<jni::JDouble>>, jni::alias_ref<JOptional<jni::JDouble>>, jni::alias_ref<JOptional<jni::JString>>, jni::alias_ref<JOptional<jni::JString>>)>("fromCpp");
-      return create(clazz, width, height, fps, appGroupId, broadcastExtensionBundleId);
+      static const auto create = clazz->getStaticMethod<JScreenCaptureOptions(jni::alias_ref<JOptional<jni::JDouble>>, jni::alias_ref<JOptional<jni::JDouble>>, jni::alias_ref<JOptional<jni::JDouble>>, jni::alias_ref<JOptional<jni::JString>>, jni::alias_ref<JOptional<jni::JString>>, jni::alias_ref<JOptional<jni::JBoolean>>, jni::alias_ref<JOptional<jni::JDouble>>)>("fromCpp");
+      return create(clazz, width, height, fps, appGroupId, broadcastExtensionBundleId, captureAudio, audioGain);
     }
 
     jni::local_ref<JOptional<jni::JDouble>> getWidth() const {
@@ -52,6 +52,16 @@ namespace margelo::nitro::webrtcscreen {
 
     jni::local_ref<JOptional<jni::JString>> getBroadcastExtensionBundleId() const {
       static const auto field = javaClassStatic()->getField<JOptional<jni::JString>>("broadcastExtensionBundleId");
+      return getFieldValue(field);
+    }
+
+    jni::local_ref<JOptional<jni::JBoolean>> getCaptureAudio() const {
+      static const auto field = javaClassStatic()->getField<JOptional<jni::JBoolean>>("captureAudio");
+      return getFieldValue(field);
+    }
+
+    jni::local_ref<JOptional<jni::JDouble>> getAudioGain() const {
+      static const auto field = javaClassStatic()->getField<JOptional<jni::JDouble>>("audioGain");
       return getFieldValue(field);
     }
   };

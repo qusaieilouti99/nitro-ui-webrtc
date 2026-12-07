@@ -26,7 +26,7 @@ Read [ARCHITECTURE.md](../ARCHITECTURE.md) first. It explains the threads your c
 | **Frame processor** | Sees each local frame before encoding, and may replace or drop it | On the capture path, per frame | `nitro-ui-webrtc-processors` |
 | **External video source** | Creates a track and pushes frames into it | You call it | `nitro-ui-webrtc-screen` |
 | **Encoded frame bridge** | Transforms frames after encoding and before decoding | On engine threads, per frame | `nitro-ui-webrtc-e2ee` |
-| **Audio processing bridge** | Changes captured audio after echo cancellation, or observes capture and playout | On the engine's audio threads, every 10 ms | `nitro-ui-webrtc-noise-suppression` |
+| **Audio processing bridge** | Changes captured audio after echo cancellation, or observes capture and playout | On the engine's audio threads, every 10 ms | `nitro-ui-webrtc-noise-suppression`, and screen audio in `nitro-ui-webrtc-screen` |
 | **Tracks, connections and the audio session** | Lists and toggles live tracks, counts connections, hands the system audio session to the engine | You call it, and it calls your listeners | Nothing yet. Meant for CallKit, Telecom and Picture-in-Picture plugins |
 
 The first three work with raw frames and have Swift and Kotlin APIs. The two bridges work with encoded bytes and audio samples and are C ABIs, so each can be implemented once in C or C++ for both platforms. The last one is a Swift and Kotlin API.
@@ -611,13 +611,15 @@ That is what `attachFrameCryptor()` in `nitro-ui-webrtc-e2ee` does. Its implemen
 
 ## Audio processing bridge
 
-An audio bridge puts your code inside the engine's audio pipeline. It can change the microphone signal before it is encoded, and it can listen to what is captured and what is played. Use it for noise suppression, voice effects, a voice activity detector, or feeding audio to a speech model.
+An audio bridge puts your code inside the engine's audio pipeline. It can change the microphone signal before it is encoded, and it can listen to what is captured and what is played. Use it for noise suppression, voice effects, mixing another sound into the call, a voice activity detector, or feeding audio to a speech model.
+
+Several bridges can be attached at once. Each one is a **stage** in an ordered chain, described in [Audio stages](#audio-stages).
 
 > The bridge needs engine release `159.8154.2` or newer, which `nitro-ui-webrtc` pins by default. Still check `AudioSession.isNativeAudioProcessingSupported()` at runtime and treat a missing hook as a normal case, in case a host app supplies an older or custom engine binary.
 
 ```
-microphone → echo cancellation and Chromium's capture processing → your bridge → Opus encoder
-far end    → decoder → mixer → your playout tap (read only) → speaker
+microphone → echo cancellation and Chromium's capture processing → audio stages, in order → Opus encoder
+far end    → decoder → mixer → playout taps (read only) → speaker
 ```
 
 ### The audio struct
@@ -632,7 +634,7 @@ The layout is in [`NitroAudioBridge.h`](../packages/nitro-ui-webrtc/spi/c/includ
 | `try_retain` | Recommended | Like `retain`, but returns `0` when your object is already being torn down |
 | `process_capture_float_in_place` | No | Change the captured audio. Planar `float` samples |
 | `process_capture_in_place` | No | The same with interleaved 16-bit samples. Called only when the float callback is `NULL` |
-| `on_capture_tap` | No | Read the captured audio after processing |
+| `on_capture_tap` | No | Read the captured audio after every stage has processed it |
 | `on_playout_tap` | No | Read the mixed audio about to be played |
 
 What the callbacks receive:
@@ -749,19 +751,83 @@ AudioSession.setNativeAudioBridge(0n)
 
 Native code can attach without JavaScript: `try NitroWebRTCSPI.shared.setNativeAudioBridge(token:)` in Swift, and `NitroWebRTCSPI.setNativeAudioBridge(token)` in Kotlin. Both throw for an engine without the hook and for a token that is not a registered audio bridge. `supportsNativeAudioProcessing` on the same objects is the flag to check first.
 
+`setNativeAudioBridge` is the short form. It attaches your bridge as the stage named `default`, and `0` detaches that stage. A plugin that should run next to other audio plugins attaches its own stage.
+
+### Audio stages
+
+The engine has one hook for audio. The core fills it with a chain, and each attached bridge is one stage in it. A stage has an **id**, which is yours, and a **`NitroAudioStage`**, which decides where it runs:
+
+| Stage | Order | Meant for |
+| --- | --- | --- |
+| `PRE_PROCESS` | 100 | Cleaning up or measuring the signal before anything else touches it |
+| `DENOISE` | 200 | Noise suppression. `setNativeAudioBridge` attaches here, as `default` |
+| `MIX` | 300 | Adding sound that must not be denoised, such as screen audio |
+| `POST_PROCESS` | 400 | Effects on the final mix, such as a limiter |
+| `TAP` | 500 | Read-only stages that should see the signal as it is sent |
+
+Stages run in ascending order on every 10 ms block, and each one receives the output of the one before it. Two stages with the same order run in the order they were attached.
+
+Swift:
+
+```swift
+import NitroWebRTCSPI
+
+// `token` is what nitro_webrtc_register_audio_bridge() returned.
+let registration = try NitroWebRTCSPI.shared.attachAudioStage(
+  id: "com.example.music-mixer",
+  stage: .mix,
+  handle: token
+)
+
+// Later, either of these:
+registration.cancel()
+NitroWebRTCSPI.shared.detachAudioStage(id: "com.example.music-mixer")
+```
+
+Kotlin:
+
+```kotlin
+import com.margelo.nitro.webrtc.spi.NitroAudioStage
+import com.margelo.nitro.webrtc.spi.NitroWebRTCSPI
+
+val registration = NitroWebRTCSPI.attachAudioStage(
+  id = "com.example.music-mixer",
+  stage = NitroAudioStage.MIX,
+  handle = token,
+)
+
+registration.cancel()
+NitroWebRTCSPI.detachAudioStage("com.example.music-mixer")
+```
+
+How attaching behaves:
+
+- **The id is the identity.** Attaching with an id that is already in the chain replaces that stage and releases the old bridge. Nothing else in the chain moves. Use a reverse-DNS id so two plugins cannot collide. `default` belongs to `setNativeAudioBridge`, and `com.nitroui.screen.audio` to `nitro-ui-webrtc-screen`.
+- **`cancel()` detaches the registration it came from, and only that one.** If the id has been attached again since, an old token does nothing. Dropping a token without cancelling it leaves the stage attached.
+- **It throws when it cannot attach.** That is an engine without the hook, an empty id, an id of 256 bytes or more, a handle that is not a registered audio bridge, a bridge without `release` and one of `retain` or `try_retain`, or a chain that already has 16 stages. `detachAudioStage` never throws, and does nothing for an id that is not attached.
+- **Mixed sample formats are converted.** A stage with only `process_capture_in_place` is given 16-bit samples converted from the engine's float buffer, and its output is converted back. That rounds the audio to 16 bits for every stage after it, so prefer the float callback.
+- **Taps do not follow the stage order.** `on_capture_tap` and `on_playout_tap` are called on every stage that has one, whatever its `NitroAudioStage`. The capture tap always sees the audio after the whole chain has processed it. To observe the signal part way through, read it in a processing callback and leave it unchanged.
+- **A stage's return value is not checked.** If your callback fails, leave the samples as you found them. The next stage runs either way.
+
+The same calls exist in C as `nitro_webrtc_attach_audio_stage()` and `nitro_webrtc_detach_audio_stage()`, with `NITRO_AUDIO_STAGE_*` constants. They change the chain but do not connect it to the engine, so a stage attached only through C can sit in a chain the engine never calls. Attach through Swift or Kotlin, which does both. There is no JavaScript API for stages: JavaScript reaches the chain through `AudioSession.setNativeAudioBridge()`.
+
 ### Rules for audio bridges
 
 The [rules for bridges](#rules-for-bridges) all apply. These are specific to audio:
 
-- **There is one slot.** The bridge belongs to the engine, not to a track or a connection. Attaching replaces the bridge that was there, and passing `0` clears the slot whoever filled it. Two plugins that both want the slot have to be combined by the app.
-- **It can be attached at any time**, before a call or in the middle of one. No renegotiation is involved.
+- **The chain belongs to the engine, not to a track or a connection.** Every stage sees the microphone path of every call.
+- **`setNativeAudioBridge` is one shared stage.** Whoever calls it replaces the `default` stage, and passing `0` clears it whoever filled it. Two plugins that both attach that way still replace each other. Give a plugin its own stage id when it has to coexist.
+- **A stage can be attached at any time**, before a call or in the middle of one. No renegotiation is involved.
+- **Detaching does not wait for the audio thread.** A block that is already running can still call you after `detachAudioStage` or `cancel()` returns. Free your object in the last `release`, not after the detach call, and expect that last `release` to arrive on an audio thread.
+- **The chain never blocks the audio threads.** Atomic counters skip callbacks with no matching stages without touching a lock, and active callbacks read the stage list with a non-blocking `trylock` (letting a 10 ms block pass through unchanged if `attachAudioStage` or `detachAudioStage` holds the mutex at that instant). Your callbacks run outside that mutex; `retain` and `try_retain` run inside it, so keep them to an atomic operation.
 - **You are on a real-time thread.** A callback that takes longer than a few milliseconds is heard as a glitch. Do not allocate, log, take a lock that another thread holds for long, or call into JavaScript.
 - **Capture and playout run on different threads.** A tap can run at the same time as a processing callback.
 - **Processing comes after Chromium's own.** Echo cancellation, gain control and the built-in noise suppressor have already run. If your bridge replaces one of them, turn the built-in one off in `getUserMedia()` constraints, as in `audio: { noiseSuppression: false }`.
 - **The playout tap is read only**, and it sees the mix of every remote track, not one track.
-- **Implement `try_retain`.** The engine takes a reference around every block. With `try_retain`, a block that arrives while your object is being disposed is skipped cleanly.
+- **Implement `try_retain`.** The chain takes a reference on every stage around every block. With `try_retain`, a block that arrives while your object is being disposed skips your stage cleanly and still runs the others.
+- **Capture callbacks only run while the microphone is capturing.** The engine runs the capture pipeline only while a local audio track is being sent. A stage that mixes sound in has nothing to mix into before that, and a disabled audio track (`enabled = false`) is silenced after your stage, mix included.
 
-[`nitro-ui-webrtc-noise-suppression`](../packages/nitro-ui-webrtc-noise-suppression/cpp) is the reference for a production audio bridge.
+[`nitro-ui-webrtc-noise-suppression`](../packages/nitro-ui-webrtc-noise-suppression/cpp) is the reference for a production audio bridge at `DENOISE`. The screen audio mixer in [`nitro-ui-webrtc-screen`](../packages/nitro-ui-webrtc-screen/c/ScreenAudioMixer.c) is the reference for a `MIX` stage fed from another thread.
 
 ## Tracks, connections and the audio session
 
@@ -869,7 +935,7 @@ class CallMedia : NitroTrackLifecycleListener {
 - **Tracks are tracked per native wrapper.** Loopback calls where local and remote tracks share an id keep both tracks listed and distinct; `setTrackEnabled(trackId, enabled)` updates every live track matching `trackId`.
 - **The iOS handoff is for manual audio sessions.** Call `AudioSession.configure({ manualAudioSession: true })` first, so the engine waits for CallKit instead of activating the session itself.
 - **Android mute calls remember pre-start state.** Calling `setMicrophoneMute` or `setSpeakerMute` before the engine starts stores the desired state and applies it as soon as the audio device module initializes.
-- **On iOS, everything returns empty without the core.** If the core is not linked, lists are empty, counts are `0`, listeners are never called, and `setNativeAudioBridge(token:)` throws.
+- **On iOS, everything returns empty without the core.** If the core is not linked, lists are empty, counts are `0`, listeners are never called, and `setNativeAudioBridge(token:)` and `attachAudioStage(id:stage:handle:)` throw.
 
 ## Connecting a plugin to JavaScript
 
@@ -887,7 +953,7 @@ export function applyMyEffect(track: VideoTrackOrId, strength: number): void {
 
 **Return a track id, let the core adopt it.** A source plugin returns the id of the track it created, and the app calls `MediaDevices.getVideoTrack(id)`.
 
-**Return a token as `Int64`.** A bridge plugin exposes its token from a HybridObject method, and the app passes it to `setNativeFrameTransformer`, or to `AudioSession.setNativeAudioBridge` for an audio bridge.
+**Return a token as `Int64`.** A bridge plugin exposes its token from a HybridObject method, and the app passes it to `setNativeFrameTransformer`, or to `AudioSession.setNativeAudioBridge` for an audio bridge. An audio plugin that attaches its own stage natively does not need to expose the token at all.
 
 **Stay off the main thread.** NitroUI runs JavaScript on the UI thread. A synchronous method on your HybridObject must only set state or read a cached value. Anything slower returns a promise.
 

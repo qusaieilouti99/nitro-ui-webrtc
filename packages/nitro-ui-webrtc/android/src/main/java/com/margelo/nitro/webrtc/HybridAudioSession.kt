@@ -308,6 +308,7 @@ class HybridAudioSession : HybridAudioSessionSpec() {
     }
 
     override fun setNativeAudioBridge(handle: Long) {
+      // Attaches/detaches stage "default" at NitroAudioStage.DENOISE (200), preserving other stages.
       WebRTCEngine.setNativeAudioBridge(handle)
     }
 

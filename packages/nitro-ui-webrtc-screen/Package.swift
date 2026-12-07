@@ -20,13 +20,21 @@ let package = Package(
   name: name,
   platforms: [.iOS(.v16), .macOS(.v13)],
   products: [
-    .library(name: name, targets: ["\(name)Cxx", name, "\(name)SwiftBridge"])
+    .library(name: name, targets: ["\(name)AudioC", "\(name)Cxx", name, "\(name)SwiftBridge"])
   ],
   dependencies: [
     .package(path: "../nitro-core"),
     .package(path: "../app-nitrowebrtc"),
   ],
   targets: [
+    .target(
+      name: "\(name)AudioC",
+      dependencies: [
+        .product(name: "NitroWebRTCSPI", package: "app-nitrowebrtc"),
+      ],
+      path: "c",
+      publicHeadersPath: "include"
+    ),
     .target(
       name: "\(name)Cxx",
       dependencies: nitroDependencies,
@@ -45,6 +53,7 @@ let package = Package(
       name: name,
       dependencies: [
         .target(name: "\(name)AppleCxx"),
+        .target(name: "\(name)AudioC"),
         .product(name: "NitroWebRTCSPI", package: "app-nitrowebrtc"),
       ] + nitroDependencies,
       path: ".",

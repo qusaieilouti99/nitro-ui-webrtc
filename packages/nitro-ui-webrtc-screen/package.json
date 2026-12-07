@@ -23,6 +23,7 @@
   ],
   "files": [
     "src",
+    "c",
     "ios",
     "android",
     "templates",

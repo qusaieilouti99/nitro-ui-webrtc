@@ -13,7 +13,7 @@ namespace margelo::nitro {
 
   ::NitroWebRTCScreen::ScreenCaptureOptions JSIConverter<::NitroWebRTCScreen::ScreenCaptureOptions>::fromJSI(jsi::Runtime& runtime, const jsi::Value& value) {
     auto object = value.asObject(runtime);
-    return ::NitroWebRTCScreen::ScreenCaptureOptions::init_cxx(JSIConverter<swift::Optional<double>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "width"))), JSIConverter<swift::Optional<double>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "height"))), JSIConverter<swift::Optional<double>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "fps"))), JSIConverter<swift::Optional<swift::String>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "appGroupId"))), JSIConverter<swift::Optional<swift::String>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "broadcastExtensionBundleId"))));
+    return ::NitroWebRTCScreen::ScreenCaptureOptions::init_cxx(JSIConverter<swift::Optional<double>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "width"))), JSIConverter<swift::Optional<double>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "height"))), JSIConverter<swift::Optional<double>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "fps"))), JSIConverter<swift::Optional<swift::String>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "appGroupId"))), JSIConverter<swift::Optional<swift::String>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "broadcastExtensionBundleId"))), JSIConverter<swift::Optional<bool>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "captureAudio"))), JSIConverter<swift::Optional<double>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "audioGain"))));
   }
 
   jsi::Value JSIConverter<::NitroWebRTCScreen::ScreenCaptureOptions>::toJSI(jsi::Runtime& runtime, const ::NitroWebRTCScreen::ScreenCaptureOptions& value) {
@@ -23,6 +23,8 @@ namespace margelo::nitro {
     object.setProperty(runtime, PropNameIDCache::get(runtime, "fps"), JSIConverter<swift::Optional<double>>::toJSI(runtime, value.getFps_cxx()));
     object.setProperty(runtime, PropNameIDCache::get(runtime, "appGroupId"), JSIConverter<swift::Optional<swift::String>>::toJSI(runtime, value.getAppGroupId_cxx()));
     object.setProperty(runtime, PropNameIDCache::get(runtime, "broadcastExtensionBundleId"), JSIConverter<swift::Optional<swift::String>>::toJSI(runtime, value.getBroadcastExtensionBundleId_cxx()));
+    object.setProperty(runtime, PropNameIDCache::get(runtime, "captureAudio"), JSIConverter<swift::Optional<bool>>::toJSI(runtime, value.getCaptureAudio_cxx()));
+    object.setProperty(runtime, PropNameIDCache::get(runtime, "audioGain"), JSIConverter<swift::Optional<double>>::toJSI(runtime, value.getAudioGain_cxx()));
     return object;
   }
 
@@ -30,7 +32,7 @@ namespace margelo::nitro {
     if (!value.isObject()) return false;
     auto object = value.getObject(runtime);
     if (!isPlainObject(runtime, object)) return false;
-    return JSIConverter<swift::Optional<double>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "width"))) && JSIConverter<swift::Optional<double>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "height"))) && JSIConverter<swift::Optional<double>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "fps"))) && JSIConverter<swift::Optional<swift::String>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "appGroupId"))) && JSIConverter<swift::Optional<swift::String>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "broadcastExtensionBundleId")));
+    return JSIConverter<swift::Optional<double>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "width"))) && JSIConverter<swift::Optional<double>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "height"))) && JSIConverter<swift::Optional<double>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "fps"))) && JSIConverter<swift::Optional<swift::String>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "appGroupId"))) && JSIConverter<swift::Optional<swift::String>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "broadcastExtensionBundleId"))) && JSIConverter<swift::Optional<bool>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "captureAudio"))) && JSIConverter<swift::Optional<double>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "audioGain")));
   }
 
 } // namespace margelo::nitro

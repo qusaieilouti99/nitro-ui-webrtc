@@ -31,7 +31,13 @@ data class ScreenCaptureOptions(
   val appGroupId: String?,
   @DoNotStrip
   @Keep
-  val broadcastExtensionBundleId: String?
+  val broadcastExtensionBundleId: String?,
+  @DoNotStrip
+  @Keep
+  val captureAudio: Boolean?,
+  @DoNotStrip
+  @Keep
+  val audioGain: Double?
 ) {
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -41,6 +47,8 @@ data class ScreenCaptureOptions(
       && (this.fps == null && other.fps == null || this.fps != null && other.fps != null && this.fps.toBits() == other.fps.toBits())
       && (this.appGroupId == null && other.appGroupId == null || this.appGroupId != null && other.appGroupId != null && this.appGroupId == other.appGroupId)
       && (this.broadcastExtensionBundleId == null && other.broadcastExtensionBundleId == null || this.broadcastExtensionBundleId != null && other.broadcastExtensionBundleId != null && this.broadcastExtensionBundleId == other.broadcastExtensionBundleId)
+      && (this.captureAudio == null && other.captureAudio == null || this.captureAudio != null && other.captureAudio != null && this.captureAudio == other.captureAudio)
+      && (this.audioGain == null && other.audioGain == null || this.audioGain != null && other.audioGain != null && this.audioGain.toBits() == other.audioGain.toBits())
   }
 
   override fun hashCode(): Int {
@@ -49,6 +57,8 @@ data class ScreenCaptureOptions(
     result = 31 * result + (if (this.fps != null) this.fps.hashCode() else 0)
     result = 31 * result + (if (this.appGroupId != null) this.appGroupId.hashCode() else 0)
     result = 31 * result + (if (this.broadcastExtensionBundleId != null) this.broadcastExtensionBundleId.hashCode() else 0)
+    result = 31 * result + (if (this.captureAudio != null) this.captureAudio.hashCode() else 0)
+    result = 31 * result + (if (this.audioGain != null) this.audioGain.hashCode() else 0)
     return result
   }
 
@@ -60,8 +70,8 @@ data class ScreenCaptureOptions(
     @Keep
     @Suppress("unused")
     @JvmStatic
-    private fun fromCpp(width: Double?, height: Double?, fps: Double?, appGroupId: String?, broadcastExtensionBundleId: String?): ScreenCaptureOptions {
-      return ScreenCaptureOptions(width, height, fps, appGroupId, broadcastExtensionBundleId)
+    private fun fromCpp(width: Double?, height: Double?, fps: Double?, appGroupId: String?, broadcastExtensionBundleId: String?, captureAudio: Boolean?, audioGain: Double?): ScreenCaptureOptions {
+      return ScreenCaptureOptions(width, height, fps, appGroupId, broadcastExtensionBundleId, captureAudio, audioGain)
     }
   }
 }

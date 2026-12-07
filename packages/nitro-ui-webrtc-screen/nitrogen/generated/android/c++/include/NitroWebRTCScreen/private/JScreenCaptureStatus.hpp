@@ -25,10 +25,10 @@ namespace margelo::nitro::webrtcscreen {
   struct JScreenCaptureStatus final : public jni::JavaClass<JScreenCaptureStatus> {
     static constexpr auto kJavaDescriptor = "Lcom/margelo/nitro/webrtcscreen/ScreenCaptureStatus;";
 
-    static jni::local_ref<JScreenCaptureStatus> create(jni::alias_ref<JScreenCaptureState> state, jboolean isSupported, jni::alias_ref<JOptional<jni::JString>> activeTrackId, jni::alias_ref<JOptional<jni::JString>> errorMessage) {
+    static jni::local_ref<JScreenCaptureStatus> create(jni::alias_ref<JScreenCaptureState> state, jboolean isSupported, jni::alias_ref<JOptional<jni::JString>> activeTrackId, jni::alias_ref<JOptional<jni::JString>> errorMessage, jni::alias_ref<JOptional<jni::JBoolean>> audioCaptured, jni::alias_ref<JOptional<jni::JString>> audioWarning) {
       static const auto clazz = javaClassStatic();
-      static const auto create = clazz->getStaticMethod<JScreenCaptureStatus(jni::alias_ref<JScreenCaptureState>, jboolean, jni::alias_ref<JOptional<jni::JString>>, jni::alias_ref<JOptional<jni::JString>>)>("fromCpp");
-      return create(clazz, state, isSupported, activeTrackId, errorMessage);
+      static const auto create = clazz->getStaticMethod<JScreenCaptureStatus(jni::alias_ref<JScreenCaptureState>, jboolean, jni::alias_ref<JOptional<jni::JString>>, jni::alias_ref<JOptional<jni::JString>>, jni::alias_ref<JOptional<jni::JBoolean>>, jni::alias_ref<JOptional<jni::JString>>)>("fromCpp");
+      return create(clazz, state, isSupported, activeTrackId, errorMessage, audioCaptured, audioWarning);
     }
 
     jni::local_ref<JScreenCaptureState> getState() const {
@@ -48,6 +48,16 @@ namespace margelo::nitro::webrtcscreen {
 
     jni::local_ref<JOptional<jni::JString>> getErrorMessage() const {
       static const auto field = javaClassStatic()->getField<JOptional<jni::JString>>("errorMessage");
+      return getFieldValue(field);
+    }
+
+    jni::local_ref<JOptional<jni::JBoolean>> getAudioCaptured() const {
+      static const auto field = javaClassStatic()->getField<JOptional<jni::JBoolean>>("audioCaptured");
+      return getFieldValue(field);
+    }
+
+    jni::local_ref<JOptional<jni::JString>> getAudioWarning() const {
+      static const auto field = javaClassStatic()->getField<JOptional<jni::JString>>("audioWarning");
       return getFieldValue(field);
     }
   };

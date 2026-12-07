@@ -65,11 +65,17 @@ abstract class HybridScreenCaptureSpec: HybridObject() {
     // Static Methods
     fun isSupported(): Boolean
 
+    fun isAudioCaptureSupported(): Boolean
+
     fun getStatus(): ScreenCaptureStatus
 
     fun startCapture(options: ScreenCaptureOptions): Promise<ScreenCaptureStatus>
 
     fun stopCapture(): Promise<Unit>
+
+    fun setAudioGain(gain: Double): Unit
+
+    fun setAudioMuted(muted: Boolean): Unit
 
     fun addOnStatusChangeListener(listener: Callback<(status: ScreenCaptureStatus) -> Unit>): ListenerSubscription
   }
@@ -91,6 +97,13 @@ abstract class HybridScreenCaptureSpec: HybridObject() {
     @JvmStatic
     @DoNotStrip
     @Keep
+    private fun isAudioCaptureSupported_cxx(): Boolean {
+      return HybridScreenCapture.isAudioCaptureSupported()
+    }
+
+    @JvmStatic
+    @DoNotStrip
+    @Keep
     private fun getStatus_cxx(): ScreenCaptureStatus {
       return HybridScreenCapture.getStatus()
     }
@@ -107,6 +120,20 @@ abstract class HybridScreenCaptureSpec: HybridObject() {
     @Keep
     private fun stopCapture_cxx(): Promise<Unit> {
       return HybridScreenCapture.stopCapture()
+    }
+
+    @JvmStatic
+    @DoNotStrip
+    @Keep
+    private fun setAudioGain_cxx(gain: Double): Unit {
+      HybridScreenCapture.setAudioGain(gain)
+    }
+
+    @JvmStatic
+    @DoNotStrip
+    @Keep
+    private fun setAudioMuted_cxx(muted: Boolean): Unit {
+      HybridScreenCapture.setAudioMuted(muted)
     }
 
     @JvmStatic

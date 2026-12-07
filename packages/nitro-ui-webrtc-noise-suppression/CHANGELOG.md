@@ -17,4 +17,4 @@ Neural noise suppression for `nitro-ui-webrtc` calls: DeepFilterNet3 on the micr
 ### Known limits
 
 - Processes 48 kHz audio only. Capture at any other rate passes through untouched.
-- One audio bridge can be attached per app.
+- One audio bridge can be attached through `AudioSession.setNativeAudioBridge()` per app. The suppressor runs at the `DENOISE` stage of the engine's audio chain, so native plugins at other stages, such as screen audio, run alongside it.

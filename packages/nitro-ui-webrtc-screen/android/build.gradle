@@ -1,3 +1,18 @@
+def nitroScreenAndroidDir = (buildscript.sourceFile ?: file(".")).parentFile
+def nitroScreenProguard = new File(nitroScreenAndroidDir, "consumer-rules.pro")
+
+android {
+  defaultConfig {
+    if (nitroScreenProguard.isFile()) {
+      if (delegate.hasProperty("consumerProguardFiles")) {
+        consumerProguardFiles(nitroScreenProguard)
+      } else {
+        proguardFiles(nitroScreenProguard)
+      }
+    }
+  }
+}
+
 dependencies {
   // Upstream Chromium WebRTC AAR is provided by `nitro-ui-webrtc`.
   implementation("androidx.annotation:annotation:1.9.1")

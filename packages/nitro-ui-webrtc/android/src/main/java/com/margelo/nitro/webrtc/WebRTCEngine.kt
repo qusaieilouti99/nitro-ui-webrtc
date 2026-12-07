@@ -2,6 +2,7 @@ package com.margelo.nitro.webrtc
 
 import android.content.Context
 import android.os.SystemClock
+import com.margelo.nitro.webrtc.spi.NitroAudioStage
 import com.margelo.nitro.webrtc.spi.NitroConnectionCountListener
 import com.margelo.nitro.webrtc.spi.NitroExternalVideoSource
 import com.margelo.nitro.webrtc.spi.NitroMediaKind
@@ -45,6 +46,7 @@ import kotlin.math.sqrt
 object WebRTCEngine {
   const val CHROMIUM_MILESTONE = "M159"
   private const val DEFAULT_PROCESSOR_KEY = "__default__"
+  private const val DEFAULT_AUDIO_STAGE_ID = "default"
   private const val LOCAL_AUDIO_STALE_MS = 300L
 
   internal data class ExternalTrackMetadata(
@@ -318,6 +320,10 @@ object WebRTCEngine {
     private set
 
   private val audioObserverLock = Any()
+  private val audioBridgeLock = Any()
+  private var attachedCompositeAudioBridgePtr: Long = 0L
+  private var nextAudioStageGeneration: Long = 1L
+  private val audioStageGenerations = HashMap<String, Long>()
   @Volatile
   private var localAudioLevelListenerCount = 0
   @Volatile
@@ -429,6 +435,15 @@ object WebRTCEngine {
   @JvmStatic
   private external fun nativeReleaseAudioBridge(rawPtr: Long, wasRetained: Boolean)
 
+  @JvmStatic
+  private external fun nativeAttachAudioStage(stageId: String, stageOrder: Int, bridgeToken: Long): Boolean
+
+  @JvmStatic
+  private external fun nativeDetachAudioStage(stageId: String)
+
+  @JvmStatic
+  private external fun nativeGetCompositeAudioBridgePtr(): Long
+
   fun registerAudioBridge(rawPtr: Long): Long = nativeRegisterAudioBridge(rawPtr)
 
   fun unregisterAudioBridge(token: Long) = nativeUnregisterAudioBridge(token)
@@ -445,28 +460,89 @@ object WebRTCEngine {
     }
   }
 
-  fun setNativeAudioBridge(token: Long) {
-    val method = setAudioBridgeMethod
-    if (token == 0L) {
-      if (method != null && _factory != null) {
-        method.invoke(factory, 0L)
-      }
-      return
+  fun attachAudioStage(
+    id: String,
+    stage: NitroAudioStage,
+    handle: Long,
+  ): NitroRegistrationToken {
+    if (id.isEmpty()) {
+      throw IllegalArgumentException("Audio stage id must not be empty.")
     }
-    if (method == null) {
-      throw UnsupportedOperationException(
+    val method = setAudioBridgeMethod
+      ?: throw UnsupportedOperationException(
         "Native AudioBridge attachment requires a Chromium build with NitroAudioBridge (NWA1) hooks enabled."
       )
-    }
     val activeFactory = factory
-    val attached = withRetainedAudioBridge(token) { verifiedPtr ->
-      method.invoke(activeFactory, verifiedPtr)
+    val generation: Long
+    synchronized(audioBridgeLock) {
+      val attached = nativeAttachAudioStage(id, stage.order, handle)
+      if (!attached) {
+        throw IllegalArgumentException(
+          "Invalid or unregistered NitroAudioBridge handle (or audio stage table full). Register a NitroAudioBridge (NWA1) via nitro_webrtc_register_audio_bridge()."
+        )
+      }
+      val compositePtr = nativeGetCompositeAudioBridgePtr()
+      if (compositePtr != attachedCompositeAudioBridgePtr) {
+        try {
+          method.invoke(activeFactory, compositePtr)
+          attachedCompositeAudioBridgePtr = compositePtr
+        } catch (t: Throwable) {
+          if (attachedCompositeAudioBridgePtr == 0L) {
+            nativeDetachAudioStage(id)
+          }
+          throw t
+        }
+      }
+      generation = nextAudioStageGeneration++
+      audioStageGenerations[id] = generation
     }
-    if (attached == null) {
-      throw IllegalArgumentException(
-        "Invalid or unregistered NitroAudioBridge handle. Register a NitroAudioBridge (NWA1) via nitro_webrtc_register_audio_bridge()."
-      )
+    return object : NitroRegistrationToken {
+      private val cancelled = AtomicBoolean(false)
+      override fun cancel() {
+        if (!cancelled.compareAndSet(false, true)) return
+        detachAudioStageIfMatching(id, generation)
+      }
     }
+  }
+
+  fun detachAudioStage(id: String) {
+    if (id.isEmpty()) return
+    synchronized(audioBridgeLock) {
+      audioStageGenerations.remove(id)
+      nativeDetachAudioStage(id)
+      syncCompositeAudioBridgeOnDetachLocked()
+    }
+  }
+
+  private fun detachAudioStageIfMatching(id: String, generation: Long) {
+    synchronized(audioBridgeLock) {
+      if (audioStageGenerations[id] != generation) return
+      audioStageGenerations.remove(id)
+      nativeDetachAudioStage(id)
+      syncCompositeAudioBridgeOnDetachLocked()
+    }
+  }
+
+  private fun syncCompositeAudioBridgeOnDetachLocked() {
+    val compositePtr = nativeGetCompositeAudioBridgePtr()
+    if (compositePtr == attachedCompositeAudioBridgePtr) return
+    val method = setAudioBridgeMethod
+    val existingFactory = _factory
+    if (method != null && existingFactory != null) {
+      try {
+        method.invoke(existingFactory, compositePtr)
+      } catch (_: Throwable) {
+      }
+    }
+    attachedCompositeAudioBridgePtr = compositePtr
+  }
+
+  fun setNativeAudioBridge(token: Long) {
+    if (token == 0L) {
+      detachAudioStage(DEFAULT_AUDIO_STAGE_ID)
+      return
+    }
+    attachAudioStage(DEFAULT_AUDIO_STAGE_ID, NitroAudioStage.DENOISE, token)
   }
 
   fun resolveCryptorBridge(token: Long): Long? {

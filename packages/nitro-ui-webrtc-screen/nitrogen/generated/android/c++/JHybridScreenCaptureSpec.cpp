@@ -26,6 +26,12 @@ namespace margelo::nitro::webrtcscreen {
     return __result;
   }
 
+  jboolean JHybridScreenCaptureSpec::isAudioCaptureSupported() {
+    static const auto __method = JHybridScreenCaptureSpec::JavaPart::javaClassStatic()->getStaticMethod<jboolean()>("isAudioCaptureSupported_cxx");
+    auto __result = __method(JHybridScreenCaptureSpec::JavaPart::javaClassStatic());
+    return __result;
+  }
+
   jni::local_ref<JScreenCaptureStatus> JHybridScreenCaptureSpec::getStatus() {
     static const auto __method = JHybridScreenCaptureSpec::JavaPart::javaClassStatic()->getStaticMethod<jni::local_ref<JScreenCaptureStatus>()>("getStatus_cxx");
     auto __result = __method(JHybridScreenCaptureSpec::JavaPart::javaClassStatic());
@@ -44,6 +50,16 @@ namespace margelo::nitro::webrtcscreen {
     return __result;
   }
 
+  void JHybridScreenCaptureSpec::setAudioGain(jdouble gain) {
+    static const auto __method = JHybridScreenCaptureSpec::JavaPart::javaClassStatic()->getStaticMethod<void(jdouble /* gain */)>("setAudioGain_cxx");
+    __method(JHybridScreenCaptureSpec::JavaPart::javaClassStatic(), gain);
+  }
+
+  void JHybridScreenCaptureSpec::setAudioMuted(jboolean muted) {
+    static const auto __method = JHybridScreenCaptureSpec::JavaPart::javaClassStatic()->getStaticMethod<void(jboolean /* muted */)>("setAudioMuted_cxx");
+    __method(JHybridScreenCaptureSpec::JavaPart::javaClassStatic(), muted);
+  }
+
   jni::local_ref<JListenerSubscription> JHybridScreenCaptureSpec::addOnStatusChangeListener(const jni::local_ref<JCallback<margelo::nitro::webrtcscreen::JCallback_void_ScreenCaptureStatus::JavaPart>>& listener) {
     static const auto __method = JHybridScreenCaptureSpec::JavaPart::javaClassStatic()->getStaticMethod<jni::local_ref<JListenerSubscription>(jni::alias_ref<JCallback<margelo::nitro::webrtcscreen::JCallback_void_ScreenCaptureStatus::JavaPart>> /* listener */)>("addOnStatusChangeListener_cxx");
     auto __result = __method(JHybridScreenCaptureSpec::JavaPart::javaClassStatic(), listener);
@@ -53,9 +69,12 @@ namespace margelo::nitro::webrtcscreen {
   const std::shared_ptr<const HybridClass>& JHybridScreenCaptureSpec::Class::get() {
     static const auto hybridClass = HybridClass::create<Class>([](HybridClass& clazz) {
       clazz.registerStaticHybridMethod("isSupported", &JHybridScreenCaptureSpec::isSupported);
+      clazz.registerStaticHybridMethod("isAudioCaptureSupported", &JHybridScreenCaptureSpec::isAudioCaptureSupported);
       clazz.registerStaticHybridMethod("getStatus", &JHybridScreenCaptureSpec::getStatus);
       clazz.registerStaticHybridMethod("startCapture", &JHybridScreenCaptureSpec::startCapture);
       clazz.registerStaticHybridMethod("stopCapture", &JHybridScreenCaptureSpec::stopCapture);
+      clazz.registerStaticHybridMethod("setAudioGain", &JHybridScreenCaptureSpec::setAudioGain);
+      clazz.registerStaticHybridMethod("setAudioMuted", &JHybridScreenCaptureSpec::setAudioMuted);
       clazz.registerStaticHybridMethod("addOnStatusChangeListener", &JHybridScreenCaptureSpec::addOnStatusChangeListener);
     });
     return hybridClass;

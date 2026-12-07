@@ -76,9 +76,12 @@ namespace margelo::nitro::webrtcscreen {
   public:
     // Constructor and static members
     static jboolean isSupported();
+    static jboolean isAudioCaptureSupported();
     static jni::local_ref<JScreenCaptureStatus> getStatus();
     static jni::local_ref<JTypedPromise<jni::local_ref<JScreenCaptureStatus>>> startCapture(const jni::local_ref<JScreenCaptureOptions>& options);
     static jni::local_ref<JTypedPromise<void>> stopCapture();
+    static void setAudioGain(jdouble gain);
+    static void setAudioMuted(jboolean muted);
     static jni::local_ref<JListenerSubscription> addOnStatusChangeListener(const jni::local_ref<JCallback<margelo::nitro::webrtcscreen::JCallback_void_ScreenCaptureStatus::JavaPart>>& listener);
 
   protected:

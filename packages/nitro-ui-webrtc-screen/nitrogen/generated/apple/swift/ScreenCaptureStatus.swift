@@ -14,17 +14,21 @@ public struct ScreenCaptureStatus: Equatable, Hashable, Sendable {
   public let isSupported: Bool
   public let activeTrackId: String?
   public let errorMessage: String?
+  public let audioCaptured: Bool?
+  public let audioWarning: String?
 
-  public init(state: ScreenCaptureState, isSupported: Bool, activeTrackId: String?, errorMessage: String?) {
+  public init(state: ScreenCaptureState, isSupported: Bool, activeTrackId: String?, errorMessage: String?, audioCaptured: Bool?, audioWarning: String?) {
     self.state = state
     self.isSupported = isSupported
     self.activeTrackId = activeTrackId
     self.errorMessage = errorMessage
+    self.audioCaptured = audioCaptured
+    self.audioWarning = audioWarning
   }
 
   @_spi(NitroCxx)
-  public static func init_cxx(_ state: ScreenCaptureState, _ isSupported: Bool, _ activeTrackId: String?, _ errorMessage: String?) -> Self {
-    return Self(state: state, isSupported: isSupported, activeTrackId: activeTrackId, errorMessage: errorMessage)
+  public static func init_cxx(_ state: ScreenCaptureState, _ isSupported: Bool, _ activeTrackId: String?, _ errorMessage: String?, _ audioCaptured: Bool?, _ audioWarning: String?) -> Self {
+    return Self(state: state, isSupported: isSupported, activeTrackId: activeTrackId, errorMessage: errorMessage, audioCaptured: audioCaptured, audioWarning: audioWarning)
   }
 
   @_spi(NitroCxx)
@@ -45,5 +49,15 @@ public struct ScreenCaptureStatus: Equatable, Hashable, Sendable {
   @_spi(NitroCxx)
   public borrowing func getErrorMessage_cxx() -> String? {
     return self.errorMessage
+  }
+
+  @_spi(NitroCxx)
+  public borrowing func getAudioCaptured_cxx() -> Bool? {
+    return self.audioCaptured
+  }
+
+  @_spi(NitroCxx)
+  public borrowing func getAudioWarning_cxx() -> String? {
+    return self.audioWarning
   }
 }

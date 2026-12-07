@@ -57,6 +57,15 @@ enum class NitroVideoProcessorStage(val order: Int) {
   POST_PROCESS(500),
 }
 
+/** Deterministic execution stage for composable native `NitroAudioBridge` (`NWA1`) chains. */
+enum class NitroAudioStage(val order: Int) {
+  PRE_PROCESS(100),
+  DENOISE(200),
+  MIX(300),
+  POST_PROCESS(400),
+  TAP(500),
+}
+
 /** Output action returned by a [NitroVideoFrameProcessor]. */
 sealed class NitroVideoProcessResult {
   data object PassThrough : NitroVideoProcessResult()
@@ -200,10 +209,30 @@ object NitroWebRTCSPI {
   fun unregisterAudioBridge(token: Long) = WebRTCEngine.unregisterAudioBridge(token)
 
   /**
-   * Attaches a registered opaque `NitroAudioBridge` (`NWA1`) token to Chromium's audio pipeline.
-   * Pass `0L` to detach.
+   * Attaches a registered opaque `NitroAudioBridge` (`NWA1`) token to stage `"default"` at
+   * [NitroAudioStage.DENOISE] (200) in Chromium's composite audio pipeline. Pass `0L` to detach
+   * stage `"default"` while preserving other attached stages.
    */
   fun setNativeAudioBridge(token: Long) = WebRTCEngine.setNativeAudioBridge(token)
+
+  /**
+   * Attaches a registered opaque `NitroAudioBridge` (`NWA1`) handle to the ordered multi-stage
+   * composite audio pipeline under [id] at [stage].
+   * Replacing an existing [id] atomically swaps the stage without disturbing other stages.
+   * Calling [NitroRegistrationToken.cancel] detaches this specific registration.
+   */
+  fun attachAudioStage(
+    id: String,
+    stage: NitroAudioStage,
+    handle: Long,
+  ): NitroRegistrationToken {
+    return WebRTCEngine.attachAudioStage(id, stage, handle)
+  }
+
+  /** Detaches the audio bridge stage registered under [id], preserving all other stages. */
+  fun detachAudioStage(id: String) {
+    WebRTCEngine.detachAudioStage(id)
+  }
 
   /** Returns snapshots of all currently live audio tracks (local and remote). */
   fun listAudioTracks(): List<NitroTrackInfo> = WebRTCEngine.listAudioTracks()

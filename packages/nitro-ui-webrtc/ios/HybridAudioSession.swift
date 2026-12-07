@@ -282,6 +282,7 @@ final class HybridAudioSession: HybridAudioSessionSpec {
   }
 
   static func setNativeAudioBridge(handle: Int64) throws {
+    // Attaches/detaches stage "default" at .denoise (200), preserving any other plugin stages.
     try WebRTCEngine.shared.setNativeAudioBridge(token: handle)
   }
 

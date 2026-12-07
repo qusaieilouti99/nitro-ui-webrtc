@@ -23,9 +23,12 @@ public protocol HybridScreenCaptureSpec_protocol: HybridScreenCaptureSpec_base, 
 
   // Static Methods
   static func isSupported() throws -> Bool
+  static func isAudioCaptureSupported() throws -> Bool
   static func getStatus() throws -> ScreenCaptureStatus
   static func startCapture(options: ScreenCaptureOptions) throws -> any Promise<ScreenCaptureStatus>
   static func stopCapture() throws -> any Promise<Void>
+  static func setAudioGain(gain: Double) throws -> Void
+  static func setAudioMuted(muted: Bool) throws -> Void
   static func addOnStatusChangeListener(listener: any Callback<(/* status */ ScreenCaptureStatus), Void>) throws -> ListenerSubscription
 }
 

@@ -15,18 +15,22 @@ public struct ScreenCaptureOptions: Equatable, Hashable, Sendable {
   public let fps: Double?
   public let appGroupId: String?
   public let broadcastExtensionBundleId: String?
+  public let captureAudio: Bool?
+  public let audioGain: Double?
 
-  public init(width: Double?, height: Double?, fps: Double?, appGroupId: String?, broadcastExtensionBundleId: String?) {
+  public init(width: Double?, height: Double?, fps: Double?, appGroupId: String?, broadcastExtensionBundleId: String?, captureAudio: Bool?, audioGain: Double?) {
     self.width = width
     self.height = height
     self.fps = fps
     self.appGroupId = appGroupId
     self.broadcastExtensionBundleId = broadcastExtensionBundleId
+    self.captureAudio = captureAudio
+    self.audioGain = audioGain
   }
 
   @_spi(NitroCxx)
-  public static func init_cxx(_ width: Double?, _ height: Double?, _ fps: Double?, _ appGroupId: String?, _ broadcastExtensionBundleId: String?) -> Self {
-    return Self(width: width, height: height, fps: fps, appGroupId: appGroupId, broadcastExtensionBundleId: broadcastExtensionBundleId)
+  public static func init_cxx(_ width: Double?, _ height: Double?, _ fps: Double?, _ appGroupId: String?, _ broadcastExtensionBundleId: String?, _ captureAudio: Bool?, _ audioGain: Double?) -> Self {
+    return Self(width: width, height: height, fps: fps, appGroupId: appGroupId, broadcastExtensionBundleId: broadcastExtensionBundleId, captureAudio: captureAudio, audioGain: audioGain)
   }
 
   @_spi(NitroCxx)
@@ -52,5 +56,15 @@ public struct ScreenCaptureOptions: Equatable, Hashable, Sendable {
   @_spi(NitroCxx)
   public borrowing func getBroadcastExtensionBundleId_cxx() -> String? {
     return self.broadcastExtensionBundleId
+  }
+
+  @_spi(NitroCxx)
+  public borrowing func getCaptureAudio_cxx() -> Bool? {
+    return self.captureAudio
+  }
+
+  @_spi(NitroCxx)
+  public borrowing func getAudioGain_cxx() -> Double? {
+    return self.audioGain
   }
 }

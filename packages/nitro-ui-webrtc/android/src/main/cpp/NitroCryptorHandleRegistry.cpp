@@ -127,4 +127,47 @@ Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeReleaseAudioBridge(
       static_cast<int64_t>(rawPtr), (wasRetained == JNI_TRUE) ? 1 : 0);
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeAttachAudioStage(
+    JNIEnv* env,
+    jclass,
+    jstring stageId,
+    jint stageOrder,
+    jlong bridgeToken) {
+  if (stageId == nullptr) {
+    return JNI_FALSE;
+  }
+  const char* utf = env->GetStringUTFChars(stageId, nullptr);
+  if (utf == nullptr) {
+    return JNI_FALSE;
+  }
+  const int attached = nitro_webrtc_attach_audio_stage(
+      utf, static_cast<int32_t>(stageOrder), static_cast<int64_t>(bridgeToken));
+  env->ReleaseStringUTFChars(stageId, utf);
+  return (attached != 0) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeDetachAudioStage(
+    JNIEnv* env,
+    jclass,
+    jstring stageId) {
+  if (stageId == nullptr) {
+    return;
+  }
+  const char* utf = env->GetStringUTFChars(stageId, nullptr);
+  if (utf == nullptr) {
+    return;
+  }
+  nitro_webrtc_detach_audio_stage(utf);
+  env->ReleaseStringUTFChars(stageId, utf);
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeGetCompositeAudioBridgePtr(
+    JNIEnv*,
+    jclass) {
+  return static_cast<jlong>(nitro_webrtc_get_composite_audio_bridge_ptr());
+}
+
 } // extern "C"

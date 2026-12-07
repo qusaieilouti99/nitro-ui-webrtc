@@ -13,6 +13,7 @@ Find your symptom below. Each entry says what is happening and what to change.
 - [Picture-in-Picture](#picture-in-picture)
 - [Screen sharing on iOS](#screen-sharing-on-ios)
 - [Screen sharing on Android](#screen-sharing-on-android)
+- [Screen audio](#screen-audio)
 - [End-to-end encryption](#end-to-end-encryption)
 - [Video effects](#video-effects)
 - [Noise suppression](#noise-suppression)
@@ -346,6 +347,59 @@ The user dismissed the system dialog. Android asks every time a capture starts, 
 
 That is the foreground service, and Android requires it. It disappears when you call `stopCapture()`.
 
+## Screen audio
+
+Screen audio is `startCapture({ captureAudio: true })`. It is mixed into the audio your call already sends, not sent as its own track. It has not been tested end-to-end on physical devices yet, so treat a problem that is not listed here as a possible bug and report it.
+
+### `audioCaptured` is `false`
+
+Audio never stops the video capture. When it cannot start, the status carries the reason in `audioWarning`:
+
+| `audioWarning` | What to change |
+| --- | --- |
+| `Android screen audio capture requires Android 10 (API 29) or newer.` | Nothing. Older Android cannot capture playback. Check `ScreenCapture.isAudioCaptureSupported()` and hide the option. |
+| `RECORD_AUDIO permission is required to capture screen audio on Android.` | Declare `RECORD_AUDIO` and get it granted before `startCapture()`, for example with `MediaDevices.requestPermissions(false, true)`. The screen package does not ask for it. |
+| `Audio processing hooks (NWA1) are not available in this engine build.` | The engine is older than `159.8154.2`. See [`isNativeAudioProcessingSupported()` returns `false`](#audiosessionisnativeaudioprocessingsupported-returns-false). |
+| `appGroupId is required to receive audio from a ReplayKit Broadcast Upload Extension.` | Pass `appGroupId` together with `broadcastExtensionBundleId`. The audio travels through the App Group. |
+| `Failed to initialize Android AudioPlaybackCapture AudioRecord.`, or `Failed to start Android screen audio capture: ...` | The system refused the recorder. Stop the capture and start it again. If it repeats on one device, report it with the device model. |
+
+### `audioCaptured` is `true`, but the far end hears no shared sound
+
+`audioCaptured` means the mixer is attached to the engine. It does not mean sound is flowing. In order of likelihood:
+
+- **No microphone track is being sent.** The mix rides on the outgoing microphone audio, and the engine only processes that while a local audio track is in the call. Add an audio track from `getUserMedia({ audio: true })` to the connection. A screen-only call with no audio track carries no screen audio.
+- **The microphone track is disabled.** See the next entry.
+- **`setAudioMuted(true)` is still set, or the gain is `0`.**
+- **On iOS with a broadcast extension, the extension was built from an older template.** Copy `templates/ios-broadcast-extension/SampleHandler.swift` from the current package into the extension again and rebuild it. The older one sends video only.
+- **On iOS without an extension, the sound comes from another app.** In-app capture only hears your own app.
+- **On Android, the app that is playing does not allow capture.** See [A video or music app is silent on Android](#a-video-or-music-app-is-silent-on-android).
+
+### The shared sound stops when I mute the microphone
+
+`audioTrack.enabled = false` silences everything that track sends, and the screen audio is part of it. There is no separate track to keep running. Until there is, a "mute me but keep sharing sound" button cannot be built on `enabled`. `ScreenCapture.setAudioMuted()` works the other way round: it mutes the shared sound and leaves the voice.
+
+### A video or music app is silent on Android
+
+Android lets every app decide whether its audio may be captured. An app opts out with `android:allowAudioPlaybackCapture="false"` in its manifest, and apps that target API 28 or lower opt out by default. Streaming apps with DRM content usually do. Their audio arrives as silence, with no error and no warning, and there is nothing the capturing app can do about it.
+
+Only audio marked as media, game or unknown is captured. Phone calls, VoIP calls, alarms and notification sounds are not.
+
+If it is your own app that is silent, check that its manifest does not set `android:allowAudioPlaybackCapture="false"` and that the player uses a media or game usage.
+
+### The far end hears the shared sound twice, or with an echo
+
+The device is playing the sound through its speaker, the microphone picks it up, and the same sound is also mixed in directly. Echo cancellation removes what the call plays, not always what other players play. Use headphones while sharing audio, or lower the speaker.
+
+### The shared sound clicks, has gaps or is out of sync with the picture
+
+The mixer keeps at most about 120 ms of audio and drops the oldest when the engine falls behind. Sound and picture travel separately and are not synchronized. Both are expected to be audible under load, and this path has not been measured on devices yet.
+
+With an iOS broadcast extension, audio and video share one socket and the template never queues. If you changed the template, make sure sending a video frame cannot hold up audio for long.
+
+### The shared sound is too loud or distorts over my voice
+
+Lower it with `audioGain` in `startCapture()` or `ScreenCapture.setAudioGain()` during the capture. `1` is unchanged. Voice and shared sound are added together and pass through a soft limiter near full scale, so two loud signals distort. A gain around `0.5` leaves room for the voice.
+
 ## End-to-end encryption
 
 ### Remote video is black or frozen, and audio is silent or noise
@@ -500,7 +554,9 @@ Also make sure nothing calls `suppressor.processFrame()` during a call. It brief
 
 ### Another audio plugin stopped working when I attached the suppressor
 
-The engine has one audio bridge slot for the whole app. Attaching replaces what was there, and `detach()` empties the slot. Only one audio bridge can be active at a time.
+`attachNoiseSuppressor()` uses `AudioSession.setNativeAudioBridge()`, which fills one stage of the engine's audio chain. Another plugin that attaches through the same call takes that stage, and the two replace each other: attaching one removes the other, and `detach()` empties the stage whoever filled it. Only one bridge can be attached that way at a time.
+
+A plugin that attaches its own native stage is not affected. Screen audio from `nitro-ui-webrtc-screen` is one, and keeps running with the suppressor attached. To make two of your own plugins coexist, give one of them its own stage. See [Audio stages](./PLUGINS.md#audio-stages).
 
 ## Leaks
 

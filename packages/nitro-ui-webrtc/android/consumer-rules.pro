@@ -27,6 +27,9 @@
   public void setNitroFrameDecryptorBridge(long);
   public void setNativeFrameTransformerPointer(long);
 }
+-keepclassmembers class org.webrtc.PeerConnectionFactory {
+  public void setNitroAudioBridgePointer(long);
+}
 -keepclassmembers class org.webrtc.RtpParameters$Encoding {
   public java.lang.String scalabilityMode;
 }
@@ -41,4 +44,12 @@
   private static native long nativeResolveTransformerBridge(long);
   private static native long nativeRetainTransformerBridge(long, boolean[]);
   private static native void nativeReleaseTransformerBridge(long, boolean);
+  private static native long nativeRegisterAudioBridge(long);
+  private static native void nativeUnregisterAudioBridge(long);
+  private static native long nativeResolveAudioBridge(long);
+  private static native long nativeRetainAudioBridge(long, boolean[]);
+  private static native void nativeReleaseAudioBridge(long, boolean);
+  private static native boolean nativeAttachAudioStage(java.lang.String, int, long);
+  private static native void nativeDetachAudioStage(java.lang.String);
+  private static native long nativeGetCompositeAudioBridgePtr();
 }

@@ -30,6 +30,14 @@ namespace margelo::nitro::webrtcscreen {
     return std::move(__result.value());
   }
 
+  bool HybridScreenCaptureSpecSwift::isAudioCaptureSupported() {
+    auto __result = ::NitroWebRTCScreen::HybridScreenCaptureSpec_cxx::isAudioCaptureSupported();
+    if (__result.hasError()) [[unlikely]] {
+      std::rethrow_exception(__result.error());
+    }
+    return std::move(__result.value());
+  }
+
   ::NitroWebRTCScreen::ScreenCaptureStatus HybridScreenCaptureSpecSwift::getStatus() {
     auto __result = receiveSwiftResult<::NitroWebRTCScreen::ScreenCaptureStatus>([&](const void* __onResult) {
       return ::NitroWebRTCScreen::HybridScreenCaptureSpec_cxx::getStatus(__onResult);
@@ -60,6 +68,20 @@ namespace margelo::nitro::webrtcscreen {
     return std::move(__result.value());
   }
 
+  void HybridScreenCaptureSpecSwift::setAudioGain(double gain) {
+    auto __result = ::NitroWebRTCScreen::HybridScreenCaptureSpec_cxx::setAudioGain(gain);
+    if (__result.hasError()) [[unlikely]] {
+      std::rethrow_exception(__result.error());
+    }
+  }
+
+  void HybridScreenCaptureSpecSwift::setAudioMuted(bool muted) {
+    auto __result = ::NitroWebRTCScreen::HybridScreenCaptureSpec_cxx::setAudioMuted(muted);
+    if (__result.hasError()) [[unlikely]] {
+      std::rethrow_exception(__result.error());
+    }
+  }
+
   ::NitroWebRTCScreen::ListenerSubscription HybridScreenCaptureSpecSwift::addOnStatusChangeListener(const Callback<void(const ::NitroWebRTCScreen::ScreenCaptureStatus&)>& listener) {
     auto __result = ([&](const void* listener) {
       return receiveSwiftResult<::NitroWebRTCScreen::ListenerSubscription>([&](const void* __onResult) {
@@ -75,9 +97,12 @@ namespace margelo::nitro::webrtcscreen {
   const std::shared_ptr<const HybridClass>& HybridScreenCaptureSpecSwift::Class::get() {
     static const auto hybridClass = HybridClass::create<Class>([](HybridClass& clazz) {
       clazz.registerStaticHybridMethod("isSupported", &HybridScreenCaptureSpecSwift::isSupported);
+      clazz.registerStaticHybridMethod("isAudioCaptureSupported", &HybridScreenCaptureSpecSwift::isAudioCaptureSupported);
       clazz.registerStaticHybridMethod("getStatus", &HybridScreenCaptureSpecSwift::getStatus);
       clazz.registerStaticHybridMethod("startCapture", &HybridScreenCaptureSpecSwift::startCapture);
       clazz.registerStaticHybridMethod("stopCapture", &HybridScreenCaptureSpecSwift::stopCapture);
+      clazz.registerStaticHybridMethod("setAudioGain", &HybridScreenCaptureSpecSwift::setAudioGain);
+      clazz.registerStaticHybridMethod("setAudioMuted", &HybridScreenCaptureSpecSwift::setAudioMuted);
       clazz.registerStaticHybridMethod("addOnStatusChangeListener", &HybridScreenCaptureSpecSwift::addOnStatusChangeListener);
     });
     return hybridClass;

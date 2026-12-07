@@ -148,12 +148,14 @@ The suppressor is one C++20 implementation shared by iOS and Android. It fills i
 microphone → echo cancellation and Chromium's capture processing → NoiseSuppressor → Opus encoder → network
 ```
 
+The engine runs audio plugins as an ordered chain of stages, and the suppressor sits at the `DENOISE` stage. A plugin at a later stage is not replaced by it and is not denoised by it. Screen audio from [`nitro-ui-webrtc-screen`](https://www.npmjs.com/package/nitro-ui-webrtc-screen) is mixed in at the `MIX` stage, after the suppressor, so shared music is not treated as noise.
+
 The bridge is described in the [plugin guide](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/docs/PLUGINS.md#audio-processing-bridge), and you can use it to write a different audio processor.
 
 ## Limits
 
 - **48 kHz, 10 ms frames, one or two channels.** DeepFilterNet3 is a 48 kHz model. When the engine processes capture at another rate, which can happen on some Bluetooth headsets and devices, frames pass through untouched and are counted in `bypassedFrames`. There is no resampling yet.
-- **One audio bridge at a time.** The engine has a single slot, shared by the whole app. Attaching a suppressor replaces whatever was attached, and `detach()` clears the slot even if something else has taken it since.
+- **One bridge through `setNativeAudioBridge()` at a time.** The suppressor attaches with `AudioSession.setNativeAudioBridge()`, which fills a single stage of the engine's audio chain: `default`, at `DENOISE`. Attaching a suppressor replaces whatever another JavaScript caller put there, and `detach()` clears that stage even if something else has taken it since. Plugins that attach their own native stage, such as screen audio in `nitro-ui-webrtc-screen`, are not affected and keep running.
 - **It runs on the audio thread.** A frame that takes longer than 10 ms to process causes audible glitches. Watch `averageProcessTimeUs` on your slowest target device.
 - **It adds delay.** The model looks ahead, so the processed audio is slightly later than the input. The `ll` model reduces this.
 - **`processFrame()` is synchronous on the JS thread.** It uses its own lazily allocated offline model state so it does not disturb a live call, but calling it still runs inference synchronously on the caller's thread and adds a separate model instance in memory.

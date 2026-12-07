@@ -13,7 +13,7 @@ namespace margelo::nitro {
 
   ::NitroWebRTCScreen::ScreenCaptureStatus JSIConverter<::NitroWebRTCScreen::ScreenCaptureStatus>::fromJSI(jsi::Runtime& runtime, const jsi::Value& value) {
     auto object = value.asObject(runtime);
-    return ::NitroWebRTCScreen::ScreenCaptureStatus::init_cxx(JSIConverter<::NitroWebRTCScreen::ScreenCaptureState>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "state"))), JSIConverter<bool>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "isSupported"))), JSIConverter<swift::Optional<swift::String>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "activeTrackId"))), JSIConverter<swift::Optional<swift::String>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "errorMessage"))));
+    return ::NitroWebRTCScreen::ScreenCaptureStatus::init_cxx(JSIConverter<::NitroWebRTCScreen::ScreenCaptureState>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "state"))), JSIConverter<bool>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "isSupported"))), JSIConverter<swift::Optional<swift::String>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "activeTrackId"))), JSIConverter<swift::Optional<swift::String>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "errorMessage"))), JSIConverter<swift::Optional<bool>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "audioCaptured"))), JSIConverter<swift::Optional<swift::String>>::fromJSI(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "audioWarning"))));
   }
 
   jsi::Value JSIConverter<::NitroWebRTCScreen::ScreenCaptureStatus>::toJSI(jsi::Runtime& runtime, const ::NitroWebRTCScreen::ScreenCaptureStatus& value) {
@@ -22,6 +22,8 @@ namespace margelo::nitro {
     object.setProperty(runtime, PropNameIDCache::get(runtime, "isSupported"), JSIConverter<bool>::toJSI(runtime, value.getIsSupported_cxx()));
     object.setProperty(runtime, PropNameIDCache::get(runtime, "activeTrackId"), JSIConverter<swift::Optional<swift::String>>::toJSI(runtime, value.getActiveTrackId_cxx()));
     object.setProperty(runtime, PropNameIDCache::get(runtime, "errorMessage"), JSIConverter<swift::Optional<swift::String>>::toJSI(runtime, value.getErrorMessage_cxx()));
+    object.setProperty(runtime, PropNameIDCache::get(runtime, "audioCaptured"), JSIConverter<swift::Optional<bool>>::toJSI(runtime, value.getAudioCaptured_cxx()));
+    object.setProperty(runtime, PropNameIDCache::get(runtime, "audioWarning"), JSIConverter<swift::Optional<swift::String>>::toJSI(runtime, value.getAudioWarning_cxx()));
     return object;
   }
 
@@ -29,7 +31,7 @@ namespace margelo::nitro {
     if (!value.isObject()) return false;
     auto object = value.getObject(runtime);
     if (!isPlainObject(runtime, object)) return false;
-    return JSIConverter<::NitroWebRTCScreen::ScreenCaptureState>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "state"))) && JSIConverter<bool>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "isSupported"))) && JSIConverter<swift::Optional<swift::String>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "activeTrackId"))) && JSIConverter<swift::Optional<swift::String>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "errorMessage")));
+    return JSIConverter<::NitroWebRTCScreen::ScreenCaptureState>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "state"))) && JSIConverter<bool>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "isSupported"))) && JSIConverter<swift::Optional<swift::String>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "activeTrackId"))) && JSIConverter<swift::Optional<swift::String>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "errorMessage"))) && JSIConverter<swift::Optional<bool>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "audioCaptured"))) && JSIConverter<swift::Optional<swift::String>>::canConvert(runtime, object.getProperty(runtime, PropNameIDCache::get(runtime, "audioWarning")));
   }
 
 } // namespace margelo::nitro

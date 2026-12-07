@@ -502,6 +502,18 @@ final class NitroWebRTCSPIImpl: NitroWebRTCSPIProvider {
     try WebRTCEngine.shared.setNativeAudioBridge(token: token)
   }
 
+  func attachAudioStage(
+    id: String,
+    stage: NitroAudioStage,
+    handle: Int64
+  ) throws -> NitroRegistrationToken {
+    return try WebRTCEngine.shared.attachAudioStage(id: id, stage: stage, handle: handle)
+  }
+
+  func detachAudioStage(id: String) {
+    WebRTCEngine.shared.detachAudioStage(id: id)
+  }
+
   #if os(iOS)
   func notifyAudioSessionDidActivate(_ audioSession: AVAudioSession) {
     HybridAudioSession.handleCallKitAudioSessionDidActivate(audioSession)

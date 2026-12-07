@@ -52,6 +52,10 @@ let package = Package(
           "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_resolve_audio_bridge",
           "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_retain_audio_bridge",
           "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_release_audio_bridge",
+          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_attach_audio_stage",
+          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_detach_audio_stage",
+          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_audio_stage_count",
+          "-Xlinker", "-u", "-Xlinker", "_nitro_webrtc_get_composite_audio_bridge_ptr",
         ]),
       ]
     ),

@@ -1,3 +1,4 @@
+internal import CoreAudioTypes
 internal import CoreFoundation
 internal import CoreMedia
 internal import CoreVideo
@@ -5,6 +6,7 @@ internal import Darwin
 internal import Foundation
 internal import ImageIO
 internal import NitroModules
+internal import NitroWebRTCScreenAudioC
 internal import NitroWebRTCSPI
 internal import ReplayKit
 internal import UIKit
@@ -13,12 +15,17 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
   private static let socketFileName = "nw.sock"
   private static let broadcastStartedNotification = "com.nitroui.webrtc.broadcast.started"
   private static let broadcastFinishedNotification = "com.nitroui.webrtc.broadcast.finished"
+  private static let screenAudioStageId = "com.nitroui.screen.audio"
   private static let darwinObserverToken = NSObject()
 
   private static let lock = NSLock()
   private static var currentState: ScreenCaptureState = .idle
   private static var activeTrackId: String?
   private static var activeSource: NitroExternalVideoSource?
+  private static var activeAudioMixer: ScreenAudioMixerBox?
+  private static var activeAudioStageToken: NitroRegistrationToken?
+  private static var activeAudioCaptured = false
+  private static var activeAudioWarning: String?
   private static var broadcastReceiver: BroadcastSocketReceiver?
   private static var broadcastSessionObservedActive = false
   private static var isObservingBroadcastNotifications = false
@@ -30,8 +37,27 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
     return RPScreenRecorder.shared().isAvailable
   }
 
+  static func isAudioCaptureSupported() throws -> Bool {
+    return RPScreenRecorder.shared().isAvailable && NitroWebRTCSPI.shared.supportsNativeAudioProcessing
+  }
+
   static func getStatus() throws -> ScreenCaptureStatus {
     return snapshotStatus()
+  }
+
+  static func setAudioGain(gain: Double) throws {
+    let clamped = clampAudioGain(gain)
+    lock.lock()
+    let mixer = activeAudioMixer
+    lock.unlock()
+    mixer?.setGain(clamped)
+  }
+
+  static func setAudioMuted(muted: Bool) throws {
+    lock.lock()
+    let mixer = activeAudioMixer
+    lock.unlock()
+    mixer?.setMuted(muted)
   }
 
   static func startCapture(options: ScreenCaptureOptions) throws -> any Promise<ScreenCaptureStatus> {
@@ -80,12 +106,17 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
       return promise
     }
 
+    let audioSetup = setupAudioCaptureIfRequested(options: options)
     let trackId = externalSource.trackId
 
     lock.lock()
     createdTrackId = trackId
     activeSource = externalSource
     activeTrackId = trackId
+    activeAudioMixer = audioSetup.mixer
+    activeAudioStageToken = audioSetup.stageToken
+    activeAudioCaptured = audioSetup.captured
+    activeAudioWarning = audioSetup.warning
     lock.unlock()
 
     recorder.startCapture(handler: { sampleBuffer, sampleBufferType, error in
@@ -99,6 +130,15 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
         }
         return
       }
+
+      if sampleBufferType == .audioApp {
+        lock.lock()
+        let mixer = (activeTrackId == trackId) ? activeAudioMixer : nil
+        lock.unlock()
+        mixer?.pushSampleBuffer(sampleBuffer)
+        return
+      }
+
       guard sampleBufferType == .video,
             let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
         return
@@ -140,7 +180,9 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
           state: currentState,
           isSupported: RPScreenRecorder.shared().isAvailable,
           activeTrackId: activeTrackId,
-          errorMessage: lastError
+          errorMessage: lastError,
+          audioCaptured: activeAudioCaptured,
+          audioWarning: activeAudioWarning
         )
         let activeListeners = Array(listeners.values)
         lock.unlock()
@@ -247,6 +289,7 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
         return
       }
 
+      let audioSetup = setupAudioCaptureIfRequested(options: options)
       let trackId = externalSource.trackId
 
       let receiver = BroadcastSocketReceiver(
@@ -270,12 +313,25 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
             updateStatus(state: .capturing, trackId: trackId, error: nil)
           }
           externalSource.pushFrame(frame)
+        },
+        onAudio: { sampleRateHz, numChannels, pcmFlags, data, byteCount in
+          lock.lock()
+          let mixer = (activeTrackId == trackId) ? activeAudioMixer : nil
+          lock.unlock()
+          mixer?.pushPacket(
+            sampleRateHz: sampleRateHz,
+            numChannels: numChannels,
+            pcmFlags: pcmFlags,
+            data: data,
+            byteCount: byteCount
+          )
         }
       )
 
       do {
         try receiver.start()
       } catch {
+        audioSetup.stageToken?.cancel()
         externalSource.end()
         let err = "Failed to start broadcast socket receiver: \(error.localizedDescription)"
         updateStatus(state: .error, trackId: nil, error: err)
@@ -287,12 +343,22 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
       createdTrackId = trackId
       activeSource = externalSource
       activeTrackId = trackId
+      activeAudioMixer = audioSetup.mixer
+      activeAudioStageToken = audioSetup.stageToken
+      activeAudioCaptured = audioSetup.captured
+      activeAudioWarning = audioSetup.warning
       broadcastReceiver = receiver
       broadcastSessionObservedActive = false
       lock.unlock()
 
       registerBroadcastDarwinObservers()
       preparedTrackId = trackId
+    } else if options.captureAudio == true {
+      lock.lock()
+      activeAudioCaptured = false
+      activeAudioWarning =
+        "appGroupId is required to receive audio from a ReplayKit Broadcast Upload Extension."
+      lock.unlock()
     }
 
     DispatchQueue.main.async {
@@ -307,6 +373,50 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
         }
       }
       promise.resolve(result: snapshotStatus())
+    }
+  }
+
+  private static func setupAudioCaptureIfRequested(
+    options: ScreenCaptureOptions
+  ) -> (mixer: ScreenAudioMixerBox?, stageToken: NitroRegistrationToken?, captured: Bool, warning: String?) {
+    guard options.captureAudio == true else {
+      return (nil, nil, false, nil)
+    }
+
+    guard NitroWebRTCSPI.shared.supportsNativeAudioProcessing else {
+      return (
+        nil,
+        nil,
+        false,
+        "Audio processing hooks (NWA1) are not available in this engine build."
+      )
+    }
+
+    let initialGain = clampAudioGain(options.audioGain ?? 1.0)
+    guard let mixer = ScreenAudioMixerBox(initialGain: initialGain) else {
+      return (nil, nil, false, "Failed to initialize native screen audio mixer.")
+    }
+
+    do {
+      let token = try NitroWebRTCSPI.shared.attachAudioStage(
+        id: screenAudioStageId,
+        stage: .mix,
+        handle: mixer.bridgeToken
+      )
+      let hasLiveLocalAudio = NitroWebRTCSPI.shared.listAudioTracks().contains {
+        $0.kind == .audio && $0.isLocal && $0.readyState == .live
+      }
+      let warning: String? = hasLiveLocalAudio
+        ? nil
+        : "No active local microphone audio track detected yet; screen audio will mix once microphone capture is active."
+      return (mixer, token, true, warning)
+    } catch {
+      return (
+        nil,
+        nil,
+        false,
+        "Failed to attach screen audio mixer stage: \(error.localizedDescription)"
+      )
     }
   }
 
@@ -413,12 +523,20 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
     lock.lock()
     let oldSource = activeSource
     let oldReceiver = broadcastReceiver
+    let oldStageToken = activeAudioStageToken
+    let oldMixer = activeAudioMixer
     broadcastReceiver = nil
     broadcastSessionObservedActive = false
     activeSource = nil
     activeTrackId = nil
+    activeAudioStageToken = nil
+    activeAudioMixer = nil
+    activeAudioCaptured = false
+    activeAudioWarning = nil
     lock.unlock()
 
+    oldStageToken?.cancel()
+    oldMixer?.reset()
     oldReceiver?.stop()
     oldSource?.end()
 
@@ -428,6 +546,11 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
   }
 
   // MARK: - Helpers
+
+  private static func clampAudioGain(_ gain: Double) -> Float {
+    guard gain.isFinite else { return 1.0 }
+    return Float(min(max(gain, 0.0), 2.0))
+  }
 
   private static func buildSocketPath(containerURL: URL) -> String {
     // Normalize /private/var/ -> /var/ (saves 8 bytes) so the App Group socket path fits
@@ -475,7 +598,9 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
       state: currentState,
       isSupported: RPScreenRecorder.shared().isAvailable,
       activeTrackId: activeTrackId,
-      errorMessage: lastError
+      errorMessage: lastError,
+      audioCaptured: activeAudioCaptured,
+      audioWarning: activeAudioWarning
     )
   }
 
@@ -484,11 +609,17 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
     currentState = state
     activeTrackId = trackId
     lastError = error
+    if state == .idle || state == .stopped || state == .error {
+      activeAudioCaptured = false
+      activeAudioWarning = nil
+    }
     let status = ScreenCaptureStatus(
       state: currentState,
       isSupported: RPScreenRecorder.shared().isAvailable,
       activeTrackId: activeTrackId,
-      errorMessage: lastError
+      errorMessage: lastError,
+      audioCaptured: activeAudioCaptured,
+      audioWarning: activeAudioWarning
     )
     let activeListeners = Array(listeners.values)
     lock.unlock()
@@ -499,17 +630,341 @@ final class HybridScreenCapture: HybridScreenCaptureSpec {
   }
 }
 
+// MARK: - ARC-Managed Native ScreenAudioMixer Wrapper
+
+private final class ScreenAudioMixerBox {
+  private static let maxSupportedChannels = 8
+  private static let pcmFlagIsFloat32: UInt32 = 1 << 0
+  private static let pcmFlagIsBigEndian: UInt32 = 1 << 1
+  private static let pcmFlagIsNonInterleaved: UInt32 = 1 << 2
+
+  private let mixer: OpaquePointer
+  let bridgeToken: Int64
+
+  init?(initialGain: Float) {
+    guard let created = nitro_screen_audio_mixer_create(initialGain) else {
+      return nil
+    }
+    let token = nitro_screen_audio_mixer_register_bridge(created)
+    guard token != 0 else {
+      nitro_screen_audio_mixer_destroy(created)
+      return nil
+    }
+    self.mixer = created
+    self.bridgeToken = token
+  }
+
+  deinit {
+    nitro_screen_audio_mixer_destroy(mixer)
+  }
+
+  func setGain(_ gain: Float) {
+    nitro_screen_audio_mixer_set_gain(mixer, gain)
+  }
+
+  func setMuted(_ muted: Bool) {
+    nitro_screen_audio_mixer_set_muted(mixer, muted ? 1 : 0)
+  }
+
+  func reset() {
+    nitro_screen_audio_mixer_reset(mixer)
+  }
+
+  /// Extracts LPCM samples from a ReplayKit `.audioApp` `CMSampleBuffer` (handling Int16 or
+  /// Float32, Big-Endian or Little-Endian, Interleaved or Non-Interleaved layouts) and pushes
+  /// them into the real-time-safe C11 `ScreenAudioMixer`.
+  func pushSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
+    guard let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+          let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc) else {
+      return
+    }
+    let asbd = asbdPtr.pointee
+    guard asbd.mFormatID == kAudioFormatLinearPCM,
+          asbd.mSampleRate.isFinite,
+          asbd.mSampleRate >= 8000,
+          asbd.mSampleRate <= 192000,
+          asbd.mChannelsPerFrame >= 1,
+          asbd.mChannelsPerFrame <= UInt32(Self.maxSupportedChannels) else {
+      return
+    }
+
+    let numFrames = CMSampleBufferGetNumSamples(sampleBuffer)
+    guard numFrames > 0 else { return }
+
+    let sampleRateHz = Int32(asbd.mSampleRate.rounded())
+    let numChannels = Int32(asbd.mChannelsPerFrame)
+    let flags = asbd.mFormatFlags
+    let isFloat = (flags & kAudioFormatFlagIsFloat) != 0
+    let isSignedInt = (flags & kAudioFormatFlagIsSignedInteger) != 0
+    let isBigEndian = (flags & kAudioFormatFlagIsBigEndian) != 0
+    let isNonInterleaved = (flags & kAudioFormatFlagIsNonInterleaved) != 0
+    let bitsPerChannel = asbd.mBitsPerChannel
+
+    guard (isFloat && bitsPerChannel == 32) || (isSignedInt && bitsPerChannel == 16) else {
+      return
+    }
+
+    var neededSize = 0
+    let sizeStatus = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+      sampleBuffer,
+      bufferListSizeNeededOut: &neededSize,
+      bufferListOut: nil,
+      bufferListSize: 0,
+      blockBufferAllocator: nil,
+      blockBufferMemoryAllocator: nil,
+      flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+      blockBufferOut: nil
+    )
+    guard sizeStatus == noErr, neededSize >= MemoryLayout<AudioBufferList>.size else {
+      return
+    }
+
+    var blockBuffer: CMBlockBuffer?
+    withUnsafeTemporaryAllocation(
+      byteCount: neededSize,
+      alignment: MemoryLayout<AudioBufferList>.alignment
+    ) { rawBuf in
+      guard let base = rawBuf.baseAddress else { return }
+      let ablPtr = base.assumingMemoryBound(to: AudioBufferList.self)
+      let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+        sampleBuffer,
+        bufferListSizeNeededOut: nil,
+        bufferListOut: ablPtr,
+        bufferListSize: neededSize,
+        blockBufferAllocator: kCFAllocatorDefault,
+        blockBufferMemoryAllocator: kCFAllocatorDefault,
+        flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+        blockBufferOut: &blockBuffer
+      )
+      guard status == noErr else { return }
+
+      withExtendedLifetime(blockBuffer) {
+        let buffers = UnsafeMutableAudioBufferListPointer(ablPtr)
+        guard !buffers.isEmpty else { return }
+
+        if isNonInterleaved {
+          let chCount = min(Int(numChannels), min(buffers.count, Self.maxSupportedChannels))
+          guard chCount > 0 else { return }
+
+          if isFloat {
+            let bytesPerSample = MemoryLayout<Float>.size
+            var actualFrames = Int(numFrames)
+            for c in 0..<chCount {
+              guard buffers[c].mData != nil else { return }
+              actualFrames = min(actualFrames, Int(buffers[c].mDataByteSize) / bytesPerSample)
+            }
+            guard actualFrames > 0 else { return }
+
+            if !isBigEndian {
+              var ptrs = [UnsafePointer<Float>?](repeating: nil, count: chCount)
+              for c in 0..<chCount {
+                ptrs[c] = UnsafePointer(buffers[c].mData!.assumingMemoryBound(to: Float.self))
+              }
+              ptrs.withUnsafeBufferPointer { buf in
+                nitro_screen_audio_mixer_push_pcm_f32_planar(
+                  mixer,
+                  buf.baseAddress,
+                  actualFrames,
+                  sampleRateHz,
+                  Int32(chCount)
+                )
+              }
+            } else {
+              let totalSamples = actualFrames * chCount
+              withUnsafeTemporaryAllocation(of: Float.self, capacity: totalSamples) { swapped in
+                for c in 0..<chCount {
+                  let srcBytes = buffers[c].mData!.assumingMemoryBound(to: UInt8.self)
+                  let dstOffset = c * actualFrames
+                  for i in 0..<actualFrames {
+                    let b0 = UInt32(srcBytes[i * 4])
+                    let b1 = UInt32(srcBytes[i * 4 + 1])
+                    let b2 = UInt32(srcBytes[i * 4 + 2])
+                    let b3 = UInt32(srcBytes[i * 4 + 3])
+                    let bits = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+                    swapped[dstOffset + i] = Float(bitPattern: bits)
+                  }
+                }
+                nitro_screen_audio_mixer_push_pcm_f32(
+                  mixer,
+                  swapped.baseAddress,
+                  actualFrames,
+                  sampleRateHz,
+                  Int32(chCount),
+                  1
+                )
+              }
+            }
+          } else {
+            let bytesPerSample = MemoryLayout<Int16>.size
+            var actualFrames = Int(numFrames)
+            for c in 0..<chCount {
+              guard buffers[c].mData != nil else { return }
+              actualFrames = min(actualFrames, Int(buffers[c].mDataByteSize) / bytesPerSample)
+            }
+            guard actualFrames > 0 else { return }
+
+            var ptrs = [UnsafePointer<Int16>?](repeating: nil, count: chCount)
+            for c in 0..<chCount {
+              ptrs[c] = UnsafePointer(buffers[c].mData!.assumingMemoryBound(to: Int16.self))
+            }
+            ptrs.withUnsafeBufferPointer { buf in
+              nitro_screen_audio_mixer_push_pcm_i16_planar(
+                mixer,
+                buf.baseAddress,
+                actualFrames,
+                sampleRateHz,
+                Int32(chCount),
+                isBigEndian ? 1 : 0
+              )
+            }
+          }
+        } else {
+          let buf = buffers[0]
+          guard let data = buf.mData, buf.mDataByteSize > 0 else { return }
+
+          if isFloat {
+            let bytesPerFrame = Int(numChannels) * MemoryLayout<Float>.size
+            let actualFrames = min(Int(numFrames), Int(buf.mDataByteSize) / bytesPerFrame)
+            guard actualFrames > 0 else { return }
+
+            if !isBigEndian {
+              nitro_screen_audio_mixer_push_pcm_f32(
+                mixer,
+                data.assumingMemoryBound(to: Float.self),
+                actualFrames,
+                sampleRateHz,
+                numChannels,
+                0
+              )
+            } else {
+              let totalSamples = actualFrames * Int(numChannels)
+              withUnsafeTemporaryAllocation(of: Float.self, capacity: totalSamples) { swapped in
+                let srcBytes = data.assumingMemoryBound(to: UInt8.self)
+                for i in 0..<totalSamples {
+                  let b0 = UInt32(srcBytes[i * 4])
+                  let b1 = UInt32(srcBytes[i * 4 + 1])
+                  let b2 = UInt32(srcBytes[i * 4 + 2])
+                  let b3 = UInt32(srcBytes[i * 4 + 3])
+                  let bits = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+                  swapped[i] = Float(bitPattern: bits)
+                }
+                nitro_screen_audio_mixer_push_pcm_f32(
+                  mixer,
+                  swapped.baseAddress,
+                  actualFrames,
+                  sampleRateHz,
+                  numChannels,
+                  0
+                )
+              }
+            }
+          } else {
+            let bytesPerFrame = Int(numChannels) * MemoryLayout<Int16>.size
+            let actualFrames = min(Int(numFrames), Int(buf.mDataByteSize) / bytesPerFrame)
+            guard actualFrames > 0 else { return }
+
+            nitro_screen_audio_mixer_push_pcm_i16(
+              mixer,
+              data.assumingMemoryBound(to: Int16.self),
+              actualFrames,
+              sampleRateHz,
+              numChannels,
+              0,
+              isBigEndian ? 1 : 0
+            )
+          }
+        }
+      }
+    }
+  }
+
+  /// Pushes a decoded `'PCM1'` audio packet received from the Broadcast Upload Extension socket.
+  /// `data` must be at least 4-byte aligned.
+  func pushPacket(
+    sampleRateHz: Int32,
+    numChannels: Int32,
+    pcmFlags: UInt32,
+    data: UnsafeRawPointer,
+    byteCount: Int
+  ) {
+    guard sampleRateHz >= 8000, sampleRateHz <= 192000,
+          numChannels >= 1, numChannels <= Int32(Self.maxSupportedChannels),
+          byteCount > 0 else {
+      return
+    }
+
+    let isFloat = (pcmFlags & Self.pcmFlagIsFloat32) != 0
+    let isBigEndian = (pcmFlags & Self.pcmFlagIsBigEndian) != 0
+    let isNonInterleaved = (pcmFlags & Self.pcmFlagIsNonInterleaved) != 0
+
+    if isFloat {
+      let bytesPerFrame = Int(numChannels) * MemoryLayout<Float>.size
+      let frames = byteCount / bytesPerFrame
+      guard frames > 0 else { return }
+
+      if !isBigEndian {
+        nitro_screen_audio_mixer_push_pcm_f32(
+          mixer,
+          data.assumingMemoryBound(to: Float.self),
+          frames,
+          sampleRateHz,
+          numChannels,
+          isNonInterleaved ? 1 : 0
+        )
+      } else {
+        let totalSamples = frames * Int(numChannels)
+        withUnsafeTemporaryAllocation(of: Float.self, capacity: totalSamples) { swapped in
+          let srcBytes = data.assumingMemoryBound(to: UInt8.self)
+          for i in 0..<totalSamples {
+            let b0 = UInt32(srcBytes[i * 4])
+            let b1 = UInt32(srcBytes[i * 4 + 1])
+            let b2 = UInt32(srcBytes[i * 4 + 2])
+            let b3 = UInt32(srcBytes[i * 4 + 3])
+            let bits = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+            swapped[i] = Float(bitPattern: bits)
+          }
+          nitro_screen_audio_mixer_push_pcm_f32(
+            mixer,
+            swapped.baseAddress,
+            frames,
+            sampleRateHz,
+            numChannels,
+            isNonInterleaved ? 1 : 0
+          )
+        }
+      }
+    } else {
+      let bytesPerFrame = Int(numChannels) * MemoryLayout<Int16>.size
+      let frames = byteCount / bytesPerFrame
+      guard frames > 0 else { return }
+
+      nitro_screen_audio_mixer_push_pcm_i16(
+        mixer,
+        data.assumingMemoryBound(to: Int16.self),
+        frames,
+        sampleRateHz,
+        numChannels,
+        isNonInterleaved ? 1 : 0,
+        isBigEndian ? 1 : 0
+      )
+    }
+  }
+}
+
 // MARK: - App Group Unix Domain Socket Broadcast Receiver
 
 private final class BroadcastSocketReceiver {
   private static let headerByteCount = 28
   private static let maxPayloadBytes = 64 * 1024 * 1024
+  private static let maxAudioPayloadBytes = 256 * 1024
+  private static let audioPacketFormat: UInt32 = 0x50434D31 // 'PCM1'
   private static let maxPoolBufferCount = 6
   private static let stopControlByte: UInt8 = 0x01
 
   private let socketPath: String
   private let onClientConnected: (() -> Void)?
   private let onFrame: (NitroVideoFrame) -> Void
+  private let onAudio: ((Int32, Int32, UInt32, UnsafeRawPointer, Int) -> Void)?
   private let queue = DispatchQueue(
     label: "com.nitroui.webrtcscreen.broadcast.receiver",
     qos: .userInteractive
@@ -524,15 +979,19 @@ private final class BroadcastSocketReceiver {
   private var poolHeight: Int = 0
   private var poolFormat: OSType = 0
   private var payloadScratch = [UInt8]()
+  // 4-byte aligned backing store for incoming 'PCM1' audio packets.
+  private var audioPayloadWords = [UInt32]()
 
   init(
     socketPath: String,
     onClientConnected: (() -> Void)? = nil,
-    onFrame: @escaping (NitroVideoFrame) -> Void
+    onFrame: @escaping (NitroVideoFrame) -> Void,
+    onAudio: ((Int32, Int32, UInt32, UnsafeRawPointer, Int) -> Void)? = nil
   ) {
     self.socketPath = socketPath
     self.onClientConnected = onClientConnected
     self.onFrame = onFrame
+    self.onAudio = onAudio
   }
 
   func start() throws {
@@ -624,6 +1083,7 @@ private final class BroadcastSocketReceiver {
       }
       self.pixelBufferPool = nil
       self.payloadScratch.removeAll(keepingCapacity: false)
+      self.audioPayloadWords.removeAll(keepingCapacity: false)
     }
   }
 
@@ -675,12 +1135,45 @@ private final class BroadcastSocketReceiver {
         }
         guard headerOk else { return false }
 
-        let width = Int(readUInt32LE(headerBytes, offset: 0))
-        let height = Int(readUInt32LE(headerBytes, offset: 4))
-        let pixelFormat = OSType(readUInt32LE(headerBytes, offset: 8))
-        let rotationDeg = readUInt32LE(headerBytes, offset: 12)
+        let field0 = readUInt32LE(headerBytes, offset: 0)
+        let field1 = readUInt32LE(headerBytes, offset: 4)
+        let formatCode = readUInt32LE(headerBytes, offset: 8)
+        let field3 = readUInt32LE(headerBytes, offset: 12)
         let timestampNs = readInt64LE(headerBytes, offset: 16)
         let byteCount = Int(readUInt32LE(headerBytes, offset: 24))
+
+        // Handle 'PCM1' audio packets before checking video dimension bounds (sampleRate > 8192).
+        if formatCode == Self.audioPacketFormat {
+          guard field0 >= 8000, field0 <= 192000,
+                field1 >= 1, field1 <= 8,
+                byteCount > 0, byteCount <= Self.maxAudioPayloadBytes else {
+            return false
+          }
+
+          let requiredWords = (byteCount + 3) / 4
+          if audioPayloadWords.count < requiredWords {
+            audioPayloadWords = [UInt32](repeating: 0, count: requiredWords)
+          }
+
+          let audioOk = audioPayloadWords.withUnsafeMutableBytes { buf -> Bool in
+            guard let base = buf.baseAddress else { return false }
+            return readExact(fd, base, byteCount)
+          }
+          guard audioOk else { return false }
+
+          if let onAudio {
+            audioPayloadWords.withUnsafeBytes { raw in
+              guard let base = raw.baseAddress else { return }
+              onAudio(Int32(field0), Int32(field1), field3, base, byteCount)
+            }
+          }
+          return true
+        }
+
+        let width = Int(field0)
+        let height = Int(field1)
+        let pixelFormat = OSType(formatCode)
+        let rotationDeg = field3
 
         guard width > 0, height > 0, width <= 8192, height <= 8192,
               byteCount > 0, byteCount <= Self.maxPayloadBytes else {

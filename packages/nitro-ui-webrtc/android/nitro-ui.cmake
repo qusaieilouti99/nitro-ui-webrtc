@@ -28,6 +28,10 @@ target_link_options(NitroUIRuntime PRIVATE
   "-Wl,-u,nitro_webrtc_resolve_audio_bridge"
   "-Wl,-u,nitro_webrtc_retain_audio_bridge"
   "-Wl,-u,nitro_webrtc_release_audio_bridge"
+  "-Wl,-u,nitro_webrtc_attach_audio_stage"
+  "-Wl,-u,nitro_webrtc_detach_audio_stage"
+  "-Wl,-u,nitro_webrtc_audio_stage_count"
+  "-Wl,-u,nitro_webrtc_get_composite_audio_bridge_ptr"
   "-Wl,-u,Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeResolveCryptorBridge"
   "-Wl,-u,Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeRetainCryptorBridge"
   "-Wl,-u,Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeReleaseCryptorBridge"
@@ -39,4 +43,7 @@ target_link_options(NitroUIRuntime PRIVATE
   "-Wl,-u,Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeResolveAudioBridge"
   "-Wl,-u,Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeRetainAudioBridge"
   "-Wl,-u,Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeReleaseAudioBridge"
+  "-Wl,-u,Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeAttachAudioStage"
+  "-Wl,-u,Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeDetachAudioStage"
+  "-Wl,-u,Java_com_margelo_nitro_webrtc_WebRTCEngine_nativeGetCompositeAudioBridgePtr"
 )
