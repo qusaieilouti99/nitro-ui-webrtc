@@ -12,13 +12,13 @@ Keeping them there means installing the library never clones build scripts or la
 
 | | |
 | --- | --- |
-| Engine release | `159.8154.1` |
+| Engine release | `159.8154.2` |
 | Chromium milestone | M159 |
 | Chromium branch | `branch-heads/8154` |
 | iOS artifact | `WebRTC.xcframework.zip`, with `WebRTC.dSYMs.zip` for symbolication |
 | Android artifact | `libwebrtc.aar`, with `arm64-v8a`, `armeabi-v7a` and `x86_64` |
 
-Release versions read `<milestone>.<branch>.<patch>`. So `159.8154.1` is milestone 159, branch 8154, patch 1.
+Release versions read `<milestone>.<branch>.<patch>`. So `159.8154.2` is milestone 159, branch 8154, patch 2.
 
 Each release also carries a `.sha256` file per artifact, the exact Chromium commit, and `BUILD_INFO_IOS.txt` and `BUILD_INFO_ANDROID.txt` describing how it was built.
 
@@ -39,13 +39,13 @@ For the current pin they say:
 ```swift
 .package(
   url: "https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework.git",
-  exact: "159.8154.1"
+  exact: "159.8154.2"
 )
 ```
 
 ```groovy
-def nitroWebRtcVersion = "159.8154.1"
-def nitroWebRtcSha256 = "f95114b35e7a5d6ebe3f3e7e2845a69c55ad6dda0770ad892208fa93bbf97e2f"
+def nitroWebRtcVersion = "159.8154.2"
+def nitroWebRtcSha256 = "4d809cb3d739e77bfeea141bd02615e7d13f7e2129d418b4e3774db3290158e1"
 ```
 
 At runtime, `WebRTCDebug.getStats().chromiumMilestone` returns `"M159"`.
@@ -79,13 +79,13 @@ The R8 and ProGuard keep rules the engine needs ship with the core package and a
 Host the AAR in a Maven repository you control and pass its coordinate:
 
 ```bash
-./gradlew assembleRelease -PnitroWebRtcMavenCoord=com.yourcompany:libwebrtc:159.8154.1
+./gradlew assembleRelease -PnitroWebRtcMavenCoord=com.yourcompany:libwebrtc:159.8154.2
 ```
 
 Or set it once in `gradle.properties`:
 
 ```properties
-nitroWebRtcMavenCoord=com.yourcompany:libwebrtc:159.8154.1
+nitroWebRtcMavenCoord=com.yourcompany:libwebrtc:159.8154.2
 ```
 
 With this property set, the download step is skipped and Gradle resolves the engine like any other dependency. The engine repository includes the tooling used to package the AAR as a Maven artifact, in its `maven/` directory.
@@ -116,9 +116,9 @@ All three bridges are plain C structs with a magic number and a version. No C++ 
 
 The patches only add code. If you build against an engine without them, calls still work. Each sender and receiver reports `supportsNativeFrameEncryption: false`, and `AudioSession.isNativeAudioProcessingSupported()` returns `false`.
 
-### The audio hook is not in the pinned engine yet
+### How the audio hook works
 
-The audio bridge is the newest hook. It ships in engine release `159.8154.2`, and this repository pins `159.8154.1`. Until the pin moves, the audio bridge and the noise suppression package built on it report themselves as unsupported at runtime.
+Engine release `159.8154.2` includes the audio bridge hook on both iOS and Android, so `AudioSession.isNativeAudioProcessingSupported()` returns `true` out of the box.
 
 The hook installs two small processing steps on the audio processing module when the engine starts: one after capture processing, which calls the bridge to change the microphone signal, and one on the playout path, which lets the bridge observe what is played. With no bridge attached, both return after one atomic check. A copy of the patch script is kept here for review, in [`patches/apply-audio-bridge-hooks.py`](./patches/apply-audio-bridge-hooks.py). The engine repository's copy is the one that builds the binary.
 

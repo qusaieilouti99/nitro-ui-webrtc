@@ -385,17 +385,15 @@ Read `event.error`. The message was plaintext while encryption was on, was tampe
 
 ### `AudioSession.isNativeAudioProcessingSupported()` returns `false`
 
-The engine in your build has no audio bridge hooks. They arrive in engine release `159.8154.2`, and `nitro-ui-webrtc` still pins `159.8154.1`. `WebRTCDebug.getStats().supportsNativeAudioProcessing` reports the same flag. Nothing in your app can turn it on. It changes when the core moves to the newer engine.
+The engine in your build has no audio bridge hooks. `WebRTCDebug.getStats().supportsNativeAudioProcessing` reports the same flag. With the pinned `159.8154.2` engine this is `true` out of the box. If you see `false`, check that your app is not overriding the Android binary with an older `nitroWebRtcMavenCoord` build, and on iOS make sure SwiftPM resolved `nitro-ui-webrtc-xcframework` `159.8154.2` or newer.
 
 ### `suppressor.isReady` is `false`, or `backend` is `UNAVAILABLE`
 
-The DeepFilterNet3 library was not linked into this build. It does not come with the npm package. Build it and add it as described in [Add the model](../packages/nitro-ui-webrtc-noise-suppression/README.md#add-the-model), then run `bun run nitro-ui prepare` and rebuild.
+The DeepFilterNet3 library was not linked into this build, or the model failed to load. By default `nitro-ui-webrtc-noise-suppression` fetches and links the prebuilt `deepfilternet-0.5.7-dfn3.1` archive automatically on iOS and Android. Common causes:
 
-If you did add it:
-
-- **Android.** There must be a `libdf.a` for the ABI you are running, at `android/libs/<abi>/libdf.a` inside the package. An emulator is usually `x86_64` or `arm64-v8a`.
-- **iOS.** The folder must be exactly `apple/DeepFilterNet.xcframework` inside the package.
-- **A custom `modelPath`.** If the file is missing or is not a DeepFilterNet3 archive, the model fails to load and `isReady` stays `false`.
+- **Backend disabled at build time.** Check that `NITRO_DEEPFILTERNET_DISABLE=1` (iOS) or `-PnitroDeepFilterNetDisabled=true` (Android) is not set.
+- **Custom local path missing the active ABI.** If you passed `-PnitroDeepFilterNetLibDir` (Android) or `NITRO_DEEPFILTERNET_XCFRAMEWORK_PATH` (iOS), ensure the library exists for the ABI you are running. The prebuilt Android archive ships `arm64-v8a`, `armeabi-v7a` and `x86_64`.
+- **A custom `modelPath`.** If the file is missing or is not a DeepFilterNet3 `.tar.gz` archive, the model fails to load and `isReady` stays `false`.
 
 ### `attachNoiseSuppressor()` throws
 

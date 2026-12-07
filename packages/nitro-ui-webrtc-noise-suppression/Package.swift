@@ -13,18 +13,20 @@ let sources = [
   "\(generated)/apple/\(name)Autolinking.cpp",
 ]
 
-let envDeepFilterPath = ProcessInfo.processInfo.environment["NITRO_DEEPFILTERNET_XCFRAMEWORK_PATH"]?
+let deepFilterReleaseVersion = "deepfilternet-0.5.7-dfn3.1"
+let deepFilterRemoteUrl =
+  "https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/download/\(deepFilterReleaseVersion)/DeepFilterNet.xcframework.zip"
+let deepFilterRemoteChecksum =
+  "bbb890c9b38064389569586e0f1ef9f032ee7aaacf3398949b31d63d7d3116c2"
+
+let env = ProcessInfo.processInfo.environment
+let isDeepFilterDisabled = (env["NITRO_DEEPFILTERNET_DISABLE"] ?? "").trimmingCharacters(
+  in: .whitespacesAndNewlines) == "1"
+let envDeepFilterPath = env["NITRO_DEEPFILTERNET_XCFRAMEWORK_PATH"]?
   .trimmingCharacters(in: .whitespacesAndNewlines)
-let resolvedDeepFilterPath: String? = {
-  if let envPath = envDeepFilterPath, !envPath.isEmpty,
-     FileManager.default.fileExists(atPath: envPath) {
-    return envPath
-  }
-  let localRelative = "apple/DeepFilterNet.xcframework"
-  let localFull = URL(fileURLWithPath: Context.packageDirectory)
-    .appendingPathComponent(localRelative).path
-  return FileManager.default.fileExists(atPath: localFull) ? localRelative : nil
-}()
+let localRelativeXcframework = "apple/DeepFilterNet.xcframework"
+let localFullXcframework = URL(fileURLWithPath: Context.packageDirectory)
+  .appendingPathComponent(localRelativeXcframework).path
 
 var targetDependencies: [Target.Dependency] = [
   .product(name: "NitroModules", package: "nitro-core"),
@@ -39,10 +41,21 @@ var cxxSettings: [CXXSetting] = [
 ]
 var packageTargets: [Target] = []
 
-if let deepFilterPath = resolvedDeepFilterPath {
-  packageTargets.append(
-    .binaryTarget(name: "DeepFilterNet", path: deepFilterPath)
-  )
+if !isDeepFilterDisabled {
+  if let envPath = envDeepFilterPath, !envPath.isEmpty,
+     FileManager.default.fileExists(atPath: envPath) {
+    packageTargets.append(.binaryTarget(name: "DeepFilterNet", path: envPath))
+  } else if FileManager.default.fileExists(atPath: localFullXcframework) {
+    packageTargets.append(.binaryTarget(name: "DeepFilterNet", path: localRelativeXcframework))
+  } else {
+    packageTargets.append(
+      .binaryTarget(
+        name: "DeepFilterNet",
+        url: deepFilterRemoteUrl,
+        checksum: deepFilterRemoteChecksum
+      )
+    )
+  }
   targetDependencies.append(.target(name: "DeepFilterNet", condition: .when(platforms: [.iOS])))
   cxxSettings.append(.define("NITRO_NS_USE_DEEPFILTERNET", to: "1", .when(platforms: [.iOS])))
 }

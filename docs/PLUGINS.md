@@ -613,7 +613,7 @@ That is what `attachFrameCryptor()` in `nitro-ui-webrtc-e2ee` does. Its implemen
 
 An audio bridge puts your code inside the engine's audio pipeline. It can change the microphone signal before it is encoded, and it can listen to what is captured and what is played. Use it for noise suppression, voice effects, a voice activity detector, or feeding audio to a speech model.
 
-> The bridge needs engine release `159.8154.2` or newer. `nitro-ui-webrtc` still pins `159.8154.1`, where `AudioSession.isNativeAudioProcessingSupported()` returns `false` and attaching throws. Check the flag at runtime and treat a missing hook as a normal case.
+> The bridge needs engine release `159.8154.2` or newer, which `nitro-ui-webrtc` pins by default. Still check `AudioSession.isNativeAudioProcessingSupported()` at runtime and treat a missing hook as a normal case, in case a host app supplies an older or custom engine binary.
 
 ```
 microphone → echo cancellation and Chromium's capture processing → your bridge → Opus encoder

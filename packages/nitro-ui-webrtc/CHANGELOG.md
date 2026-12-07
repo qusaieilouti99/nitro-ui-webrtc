@@ -5,13 +5,14 @@
 ### Added
 
 - **Audio levels on both platforms.** `AudioTrack.addOnAudioLevelListener()` now reports real levels for local and remote tracks on iOS, and for remote tracks on Android, once the track is part of a `PeerConnection`. Levels are read from the engine's statistics, only while a listener is registered.
-- **Audio processing bridge.** `AudioSession.isNativeAudioProcessingSupported()` and `AudioSession.setNativeAudioBridge(handle)` attach a native audio plugin to the engine's capture pipeline, after echo cancellation. `WebRTCDebug.getStats()` gains `supportsNativeAudioProcessing`. The hooks need engine release `159.8154.2`; on the pinned `159.8154.1` the flag is `false`.
+- **Audio processing bridge.** `AudioSession.isNativeAudioProcessingSupported()` and `AudioSession.setNativeAudioBridge(handle)` attach a native audio plugin to the engine's capture pipeline, after echo cancellation. `WebRTCDebug.getStats()` gains `supportsNativeAudioProcessing`. Enabled out of the box with engine release `159.8154.2`.
 - **`NitroWebRTCSPI`: audio bridge registry.** `nitro_webrtc_register_audio_bridge()` and its companions in C, with Swift and Kotlin equivalents, using the `NitroAudioBridge` struct (`NWA1`).
 - **`NitroWebRTCSPI`: tracks, connections and the audio session.** Native plugins can list live tracks, listen for tracks being added, updated and removed, count open connections, and enable or disable tracks. On iOS they can pass CallKit's audio session activation straight to the engine. On Android they can mute the engine's microphone and speaker.
 - **Multitasking camera access on iOS.** Where the system supports it, the camera keeps running in Split View, Slide Over and Picture-in-Picture.
 
 ### Changed
 
+- **Engine bumped to `159.8154.2`.** Updates both iOS (`Package.swift`) and Android (`android/build.gradle`) to Chromium M159 release `159.8154.2`, which adds the `NitroAudioBridge` (`NWA1`) audio processing hooks.
 - The `NitroAudioBridge` struct in `NitroAudioBridge.h` has a new layout: `try_retain` and a planar `float` processing callback were added, and the taps now receive planar `float` samples. The earlier layout was never called by any engine, so nothing that worked before is affected.
 
 ### Platform notes

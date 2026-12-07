@@ -10,12 +10,11 @@ Neural noise suppression for `nitro-ui-webrtc` calls: DeepFilterNet3 on the micr
 
 - **`NoiseSuppressor`.** One C++20 implementation for iOS and Android, with a live `enabled` switch, `attenuationLimitDb`, `postFilterBeta`, and `getStats()` for processed, bypassed and failed frames and the time spent per frame.
 - **`attachNoiseSuppressor(AudioSession, suppressor)`.** Attaches the suppressor to the engine and returns a `detach()` handle. It can be attached and detached during a call.
-- **Honest when it cannot run.** Without the DeepFilterNet3 library the package still builds, `backend` is `UNAVAILABLE`, `isReady` is `false`, and attaching throws.
-- **Build tooling for the model.** `scripts/build-deepfilternet.sh` builds the DeepFilterNet3 library for iOS and Android with the default or the low-latency model embedded.
+- **Prebuilt DeepFilterNet3 binaries auto-linked.** On first build, SwiftPM (iOS) and Gradle (Android) automatically download, SHA-256 verify and link release `deepfilternet-0.5.7-dfn3.1` with the default ~8 MB `DeepFilterNet3_onnx` model embedded.
+- **Honest when disabled or unsupported.** With `NITRO_DEEPFILTERNET_DISABLE=1` / `-PnitroDeepFilterNetDisabled=true` or an older engine lacking `NWA1` hooks, the package still builds, `backend` is `UNAVAILABLE`, `isReady` is `false`, and attaching throws.
+- **Build tooling for custom models.** `scripts/build-deepfilternet.sh` builds the DeepFilterNet3 library from source for iOS and Android with the `default` or low-latency (`ll`) model embedded.
 
 ### Known limits
 
-- Needs engine release `159.8154.2` for the audio bridge hooks. `nitro-ui-webrtc` still pins `159.8154.1`, where `AudioSession.isNativeAudioProcessingSupported()` returns `false`.
-- The DeepFilterNet3 library is not on npm. You build it and add it to the package.
 - Processes 48 kHz audio only. Capture at any other rate passes through untouched.
 - One audio bridge can be attached per app.

@@ -5,20 +5,20 @@ Neural noise suppression for [`nitro-ui-webrtc`](https://www.npmjs.com/package/n
 ![stability: experimental](https://img.shields.io/badge/stability-experimental-f59e0b.svg)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/LICENSE)
 
-> **Stability: Experimental.** The API may change in any release, and two pieces do not come in the box yet. Read [What you need first](#what-you-need-first) before you install it.
+> **Stability: Experimental.** The API may change in any release.
 
 Chromium's built-in suppressor is classic signal processing. It handles a steady fan well and struggles with keyboards, dogs, dishes and a busy café. A neural model handles those. Running it after echo cancellation means the model never has to tell your voice from the far end's.
 
-## What you need first
+## How it is linked
 
-The package installs and compiles on its own, and reports honestly that it cannot do anything until both of these are in place:
+Everything works out of the box on iOS and Android:
 
-| Requirement | How to check it | Today |
+| Component | How your build gets it | Runtime check |
 | --- | --- | --- |
-| An engine with the audio bridge hooks (`NWA1`) | `AudioSession.isNativeAudioProcessingSupported()` returns `true` | The hooks arrive in engine release `159.8154.2`. `nitro-ui-webrtc` still pins `159.8154.1`, where this returns `false`. |
-| The DeepFilterNet3 native library (`libdf`) linked into your app | `suppressor.isReady` is `true` and `suppressor.backend` is `NoiseSuppressionBackend.DEEP_FILTER_NET_3` | Not shipped on npm. You build it once and add it to the package. See [Add the model](#add-the-model). |
+| Chromium audio bridge hooks (`NWA1`) | Included in `nitro-ui-webrtc` engine release `159.8154.2` | `AudioSession.isNativeAudioProcessingSupported()` is `true` |
+| DeepFilterNet3 static library (`libdf.a`) | Downloaded and SHA-256 verified automatically on first build from release `deepfilternet-0.5.7-dfn3.1` (SwiftPM on iOS, Gradle on Android), with the default ~8 MB `DeepFilterNet3_onnx` model embedded | `suppressor.isReady` is `true` and `suppressor.backend` is `NoiseSuppressionBackend.DEEP_FILTER_NET_3` |
 
-Without the library, `backend` is `NoiseSuppressionBackend.UNAVAILABLE`, `isReady` is `false`, and `attachNoiseSuppressor()` throws. Nothing pretends to suppress noise.
+If you disable the neural backend at build time or build against a custom engine without `NWA1` hooks, the package still compiles cleanly, `backend` is `NoiseSuppressionBackend.UNAVAILABLE`, `isReady` is `false`, and `attachNoiseSuppressor()` throws. Nothing pretends to suppress noise.
 
 ## Installation
 
@@ -86,11 +86,22 @@ const stats = suppressor.getStats()
 
 During a call, `processedFrames` should rise by about 100 per second. If `bypassedFrames` rises instead, the suppressor is disabled or the audio is not in a format it accepts. See [Limits](#limits). `averageProcessTimeUs` is the time spent per 10 ms frame, so it must stay well under `10000`.
 
-## Add the model
+## Custom models, offline builds and opting out
 
-The package links DeepFilterNet3 when it finds the library at build time, and builds without it otherwise.
+You do not need to install Rust or compile anything for the default setup. If you want the low-latency (`ll`) model, an offline/local artifact, or a stub build without the neural backend:
 
-**1. Build the library.** Run the script that ships in this package:
+### Overrides
+
+| Platform | Local binary override | Opt out (stub build) |
+| --- | --- | --- |
+| iOS (SwiftPM) | Place at `apple/DeepFilterNet.xcframework` or set `NITRO_DEEPFILTERNET_XCFRAMEWORK_PATH=/path/to/DeepFilterNet.xcframework` | `NITRO_DEEPFILTERNET_DISABLE=1` |
+| Android (Gradle) | Pass `-PnitroDeepFilterNetLibDir=/path/to/android-libs` (or unpack into `android/libs/<abi>/libdf.a`) | `-PnitroDeepFilterNetDisabled=true` |
+
+On Android, Gradle caches the downloaded archive under `<gradle user home>/caches/nitro-ui-webrtc-noise-suppression/` and reuses it in `--offline` mode after one online build.
+
+### Building the library from source
+
+Run the script that ships in this package:
 
 ```bash
 # Needs Rust and Python 3. iOS needs a Mac. Android needs ANDROID_NDK_HOME.
@@ -106,16 +117,10 @@ Each archive comes with a `.sha256` file, and `BUILD_INFO.txt` names the upstrea
 
 | `--model` | Embeds | Size | Choose it when |
 | --- | --- | --- | --- |
-| `default` | `DeepFilterNet3_onnx.tar.gz` | about 8 MB | You want the smaller binary. Recommended. |
+| `default` | `DeepFilterNet3_onnx.tar.gz` | about 8 MB | You want the smaller binary. Used by the prebuilt release. |
 | `ll` | `DeepFilterNet3_ll_onnx.tar.gz` | about 36 MB | You want the low-latency variant and can afford the size. |
 
-**2. Android.** Unpack the archive into this package so that each ABI has `android/libs/<abi>/libdf.a`. Or keep it elsewhere and pass `-DNITRO_DEEPFILTERNET_LIB_DIR=/path/to/android-libs` to CMake. An ABI without a library builds without the model.
-
-**3. iOS.** Unzip the framework to `apple/DeepFilterNet.xcframework` in this package, or point `NITRO_DEEPFILTERNET_XCFRAMEWORK_PATH` at it. `Package.swift` links it on iOS when found.
-
-**4. Prepare and rebuild.** Run `bun run nitro-ui prepare`, build the app, and check `suppressor.isReady`.
-
-To load a different model at runtime, pass `modelPath` with the path of a DeepFilterNet3 `.tar.gz` archive on the device. Without it, the suppressor uses the model embedded in the library.
+To load a different model at runtime without rebuilding, pass `modelPath` with the path of a DeepFilterNet3 `.tar.gz` archive on the device. Without it, the suppressor uses the model embedded in the library.
 
 ## API summary
 

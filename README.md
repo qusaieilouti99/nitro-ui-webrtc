@@ -130,7 +130,7 @@ The full walkthrough, with the answer side, ICE candidates and cleanup, is in [G
 | [`nitro-ui-webrtc-processors`](./packages/nitro-ui-webrtc-processors/README.md) | GPU camera filters applied before encoding | Experimental | You want camera looks. |
 | [`nitro-ui-webrtc-screen`](./packages/nitro-ui-webrtc-screen/README.md) | The screen as a video track | Experimental | You share the screen. |
 | [`nitro-ui-webrtc-e2ee`](./packages/nitro-ui-webrtc-e2ee/README.md) | SFrame end-to-end encryption for media and messages | Experimental | Media passes through a server you do not want reading it. |
-| [`nitro-ui-webrtc-noise-suppression`](./packages/nitro-ui-webrtc-noise-suppression/README.md) | Neural noise suppression on the microphone, after echo cancellation | Experimental | Keyboards, dogs and cafés should stay out of the call. [Not usable out of the box yet.](#honest-limits) |
+| [`nitro-ui-webrtc-noise-suppression`](./packages/nitro-ui-webrtc-noise-suppression/README.md) | Neural noise suppression on the microphone, after echo cancellation | Experimental | Keyboards, dogs and cafés should stay out of the call. |
 
 **Beta** means the API is settled for the `0.x` line, and a breaking change would be called out in the changelog. **Experimental** means the API may change in any release.
 
@@ -202,7 +202,7 @@ bun run harness:ios       # or: bun run harness:android
 
 ## Honest limits
 
-- **Noise suppression is not usable out of the box.** It needs engine release `159.8154.2`, which adds the audio hooks, and this repository still pins `159.8154.1`. It also needs the DeepFilterNet3 library, which you build yourself. Until both are in place the package reports itself as unavailable. See its [README](./packages/nitro-ui-webrtc-noise-suppression/README.md#what-you-need-first).
+- **Noise suppression is 48 kHz only and adds binary size.** `nitro-ui-webrtc-noise-suppression` downloads and links DeepFilterNet3 automatically on iOS and Android against engine `159.8154.2`, but capture at any sample rate other than 48 kHz (such as some Bluetooth headsets) passes through untouched, and the embedded neural model adds size to your app binary. See its [README](./packages/nitro-ui-webrtc-noise-suppression/README.md#limits).
 - **Audio levels need a connection on iOS.** `AudioTrack.addOnAudioLevelListener()` reports real levels for local and remote tracks on both platforms once the track is part of a `PeerConnection`. Before that, Android reports the local microphone and iOS reports `0`.
 - **No Picture-in-Picture.** The view draws a track and saves snapshots. Picture-in-Picture belongs to the call, not to one view, and is left to a call-level plugin built on `NitroWebRTCSPI`. No such plugin ships yet.
 - **Screen sharing is video only.** Screen audio is not captured.

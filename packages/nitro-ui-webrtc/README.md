@@ -15,7 +15,7 @@ This is the headless core. It has no UI and does not need React. Add [`nitro-ui-
 
 - **Your UI thread stays free.** NitroUI runs JavaScript on the main thread. Signaling, capture, audio and rendering each run on their own native thread, and state such as `pc.connectionState` is a cached read that never waits on them.
 - **Native objects, not strings.** A camera is a `VideoTrack` you pass to a view. Binary DataChannel messages are `ArrayBuffer`s. There are no stream URLs and no Base64.
-- **A current engine.** It ships Chromium WebRTC M159 (`159.8154.1`) as a prebuilt binary, so there is nothing to compile.
+- **A current engine.** It ships Chromium WebRTC M159 (`159.8154.2`) as a prebuilt binary, so there is nothing to compile.
 
 ## Installation
 
@@ -182,7 +182,7 @@ const pc = new PeerConnection({
 
 - **iOS Simulator.** There is no camera, so `getUserMedia()` returns a live video track that carries no frames. Use a device for video.
 - **Audio levels.** `addOnAudioLevelListener` reports real levels for local and remote tracks on both platforms once the track is part of a `PeerConnection`. Before that, Android reports the local microphone and iOS reports `0`. Levels are read from the engine's statistics about twelve times a second, and only while a listener is registered.
-- **Audio processing hooks.** `AudioSession.setNativeAudioBridge(handle)` attaches a native audio plugin, such as [`nitro-ui-webrtc-noise-suppression`](https://www.npmjs.com/package/nitro-ui-webrtc-noise-suppression). It needs engine release `159.8154.2`. On the `159.8154.1` engine this package pins today, `isNativeAudioProcessingSupported()` returns `false` and attaching throws. Passing `0n` detaches.
+- **Audio processing hooks.** `AudioSession.setNativeAudioBridge(handle)` attaches a native audio plugin, such as [`nitro-ui-webrtc-noise-suppression`](https://www.npmjs.com/package/nitro-ui-webrtc-noise-suppression), after echo cancellation. The pinned `159.8154.2` engine ships with these hooks enabled (`isNativeAudioProcessingSupported()` returns `true`). Passing `0n` detaches.
 - **The camera keeps running in multitasking on iOS.** Where the system supports it, capture continues in Split View, Slide Over and Picture-in-Picture instead of being interrupted.
 - **CallKit and Telecom.** Pass `manualAudioSession: true` to `AudioSession.configure()` when the system owns the audio session. A native CallKit plugin can then hand the activated session to the engine directly through `NitroWebRTCSPI`.
 - **Background audio on iOS.** Add `audio` (and `voip` if you use it) to `UIBackgroundModes` to keep a call alive in the background.

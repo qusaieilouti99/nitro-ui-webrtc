@@ -263,7 +263,7 @@ The engine is upstream Chromium WebRTC, built from the M159 release branch. Its 
 
 The core does not assume these exist. It checks at runtime, with `responds(to:)` on iOS and reflection on Android, and reports the result as `supportsNativeFrameEncryption` and `supportsNativeFrameTransform` on each sender and receiver, and as `AudioSession.isNativeAudioProcessingSupported()` for audio. A build against an engine without the hooks still makes calls. It just cannot encrypt frames or process audio.
 
-The audio hook is newer than the others. It arrives in engine release `159.8154.2`, and this repository still pins `159.8154.1`, so `isNativeAudioProcessingSupported()` returns `false` on the engine you get today.
+All four hooks ship in the pinned `159.8154.2` engine, so `supportsNativeFrameEncryption`, `supportsNativeFrameTransform` and `AudioSession.isNativeAudioProcessingSupported()` all return `true` out of the box.
 
 ### How a cryptor reaches the engine
 

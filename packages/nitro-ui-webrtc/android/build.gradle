@@ -3,16 +3,16 @@ import java.nio.channels.FileLock
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 
-// Pure upstream Chromium WebRTC M159 AAR with ABI-stable FrameCryptor v2 & FrameTransformer v1 bridge hooks.
+// Pure upstream Chromium WebRTC M159 AAR with ABI-stable FrameCryptor v2, FrameTransformer v1 & AudioBridge v1 hooks.
 // Downloaded once into Gradle's user cache, verified by SHA-256, and unpacked into
 // classes.jar + jniLibs so Android Gradle Plugin builds both :app APKs and :runtime AARs
 // cleanly under FAIL_ON_PROJECT_REPOS without triggering AGP's `hasLocalAarDeps` error.
 //
 // Enterprises and air-gapped CI mirrors can override the GitHub Releases download by setting:
 //   -PnitroWebRtcMavenCoord=com.example:libwebrtc:M159-e2ee
-def nitroWebRtcVersion = "159.8154.1"
+def nitroWebRtcVersion = "159.8154.2"
 def nitroWebRtcUrl = "https://github.com/qusaieilouti99/nitro-ui-webrtc-xcframework/releases/download/${nitroWebRtcVersion}/libwebrtc.aar"
-def nitroWebRtcSha256 = "f95114b35e7a5d6ebe3f3e7e2845a69c55ad6dda0770ad892208fa93bbf97e2f"
+def nitroWebRtcSha256 = "4d809cb3d739e77bfeea141bd02615e7d13f7e2129d418b4e3774db3290158e1"
 def nitroShortSha = nitroWebRtcSha256.take(12)
 
 def nitroWebRtcAndroidDir = (buildscript.sourceFile ?: file(".")).parentFile
@@ -158,6 +158,7 @@ if (nitroWebRtcMavenCoord.isEmpty()) {
                 "J/N.class",
                 "org/jni_zero/GEN_JNI.class",
                 "org/webrtc/PeerConnectionJni.class",
+                "org/webrtc/PeerConnectionFactoryJni.class",
                 "org/webrtc/RtpSenderJni.class",
                 "org/webrtc/RtpReceiverJni.class",
                 "org/webrtc/NativeLifecycleLock.class",
@@ -186,6 +187,12 @@ if (nitroWebRtcMavenCoord.isEmpty()) {
             if (!senderBytes.contains("setNitroFrameEncryptorBridge") || !senderBytes.contains("setNativeFrameTransformerPointer")) {
               throw new GradleException(
                 "libwebrtc.aar (${nitroWebRtcVersion}) RtpSender is missing Nitro bridge hooks."
+              )
+            }
+            def factoryBytes = new String(readClassBytes("org/webrtc/PeerConnectionFactory.class"), "ISO-8859-1")
+            if (!factoryBytes.contains("setNitroAudioBridgePointer")) {
+              throw new GradleException(
+                "libwebrtc.aar (${nitroWebRtcVersion}) PeerConnectionFactory is missing NitroAudioBridge hook."
               )
             }
           }

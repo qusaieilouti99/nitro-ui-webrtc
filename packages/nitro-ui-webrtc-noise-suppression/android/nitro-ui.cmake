@@ -31,6 +31,9 @@ if(NOT _NITRO_DF_STATIC STREQUAL "")
   set_target_properties(nitro_deep_filter PROPERTIES IMPORTED_LOCATION "${_NITRO_DF_STATIC}")
   target_compile_definitions(NitroWebRTCNoiseSuppression PRIVATE NITRO_NS_USE_DEEPFILTERNET=1)
   target_link_libraries(NitroWebRTCNoiseSuppression nitro_deep_filter m dl log)
+  # Keep Rust/tract internal symbols out of the shared library's dynamic symbol table
+  # (prevents ~20 MB of .dynstr/.dynsym bloat and avoids symbol collisions with other Rust libs).
+  target_link_options(NitroWebRTCNoiseSuppression INTERFACE "-Wl,--exclude-libs,libdf.a")
 elseif(NOT _NITRO_DF_SHARED STREQUAL "")
   add_library(nitro_deep_filter SHARED IMPORTED)
   set_target_properties(nitro_deep_filter PROPERTIES IMPORTED_LOCATION "${_NITRO_DF_SHARED}")
