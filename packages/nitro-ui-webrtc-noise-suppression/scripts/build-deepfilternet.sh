@@ -131,9 +131,9 @@ build_ios() {
   (
     cd "$DF_SRC"
     export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-16.0}"
-    cargo build --release --locked --manifest-path libDF/Cargo.toml --no-default-features --features "$CARGO_FEATURE" --target aarch64-apple-ios
-    cargo build --release --locked --manifest-path libDF/Cargo.toml --no-default-features --features "$CARGO_FEATURE" --target aarch64-apple-ios-sim
-    cargo build --release --locked --manifest-path libDF/Cargo.toml --no-default-features --features "$CARGO_FEATURE" --target x86_64-apple-ios
+    cargo build --release --manifest-path libDF/Cargo.toml --no-default-features --features "$CARGO_FEATURE" --target aarch64-apple-ios
+    cargo build --release --manifest-path libDF/Cargo.toml --no-default-features --features "$CARGO_FEATURE" --target aarch64-apple-ios-sim
+    cargo build --release --manifest-path libDF/Cargo.toml --no-default-features --features "$CARGO_FEATURE" --target x86_64-apple-ios
   )
 
   SIM_FAT_DIR="$WORK_DIR/ios-sim-fat"
@@ -196,17 +196,17 @@ build_android() {
     export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android${API}-clang"
     export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android${API}-clang"
     export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$TOOLCHAIN/llvm-ar"
-    cargo build --release --locked --manifest-path libDF/Cargo.toml --no-default-features --features "$CARGO_FEATURE" --target aarch64-linux-android
+    cargo build --release --manifest-path libDF/Cargo.toml --no-default-features --features "$CARGO_FEATURE" --target aarch64-linux-android
 
     export CC_armv7_linux_androideabi="$TOOLCHAIN/armv7a-linux-androideabi${API}-clang"
     export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$TOOLCHAIN/armv7a-linux-androideabi${API}-clang"
     export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_AR="$TOOLCHAIN/llvm-ar"
-    cargo build --release --locked --manifest-path libDF/Cargo.toml --no-default-features --features "$CARGO_FEATURE" --target armv7-linux-androideabi
+    cargo build --release --manifest-path libDF/Cargo.toml --no-default-features --features "$CARGO_FEATURE" --target armv7-linux-androideabi
 
     export CC_x86_64_linux_android="$TOOLCHAIN/x86_64-linux-android${API}-clang"
     export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$TOOLCHAIN/x86_64-linux-android${API}-clang"
     export CARGO_TARGET_X86_64_LINUX_ANDROID_AR="$TOOLCHAIN/llvm-ar"
-    cargo build --release --locked --manifest-path libDF/Cargo.toml --no-default-features --features "$CARGO_FEATURE" --target x86_64-linux-android
+    cargo build --release --manifest-path libDF/Cargo.toml --no-default-features --features "$CARGO_FEATURE" --target x86_64-linux-android
   )
 
   ANDROID_STAGE="$OUT_DIR/android-libs"
@@ -246,10 +246,12 @@ case "$PLATFORM" in
     ;;
 esac
 
+CARGO_LOCK_SHA="$(shasum -a 256 "$DF_SRC/Cargo.lock" | awk '{print $1}')"
 cat > "$OUT_DIR/BUILD_INFO.txt" <<EOF
 upstream_repo=${DF_REPO}
 upstream_ref=${DF_REF}
 upstream_commit=${DF_COMMIT}
+cargo_lock_sha256=${CARGO_LOCK_SHA}
 model=${DF_MODEL}
 cargo_feature=${CARGO_FEATURE}
 platform=${PLATFORM}
