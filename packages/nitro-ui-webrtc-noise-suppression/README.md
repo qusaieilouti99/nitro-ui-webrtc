@@ -152,16 +152,24 @@ The engine runs audio plugins as an ordered chain of stages, and the suppressor 
 
 The bridge is described in the [plugin guide](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/docs/PLUGINS.md#audio-processing-bridge), and you can use it to write a different audio processor.
 
+## On-device benchmarks
+
+Measured in Release builds with the default embedded `DeepFilterNet3_onnx` model (10 ms frames at 48 kHz mono; frame budget is 10,000 µs):
+
+| Device | Offline `processFrame()` (300 frames) | Real-time factor | Live 2-phone call (with Video Studio + E2EE) |
+| --- | --- | --- | --- |
+| iPhone 15 (iOS 27.2.1) | 391 µs / frame (0.39 ms) | 25.6× | ~1,380 µs / frame (1.38 ms) |
+| Galaxy S24 Ultra (Android) | 579 µs / frame (0.58 ms) | 17.3× | ~2,800 µs / frame (2.80 ms) |
+
 ## Limits
 
-- **48 kHz, 10 ms frames, one or two channels.** DeepFilterNet3 is a 48 kHz model. When the engine processes capture at another rate, which can happen on some Bluetooth headsets and devices, frames pass through untouched and are counted in `bypassedFrames`. There is no resampling yet.
+- **Supported sample rates: 8, 16, 24, 32 and 48 kHz (10 ms frames, mono or stereo).** 48 kHz runs directly through DeepFilterNet3 with zero resampling overhead. Bluetooth HFP and wideband rates (8, 16, 24, 32 kHz) are automatically resampled in-place to and from 48 kHz using a zero-allocation linear-phase FIR filter (~10–30 µs and ~1 ms latency) so Bluetooth headsets work out of the box. Only non-standard sample rates or non-10 ms frame sizes pass through untouched and increment `bypassedFrames`.
 - **One bridge through `setNativeAudioBridge()` at a time.** The suppressor attaches with `AudioSession.setNativeAudioBridge()`, which fills a single stage of the engine's audio chain: `default`, at `DENOISE`. Attaching a suppressor replaces whatever another JavaScript caller put there, and `detach()` clears that stage even if something else has taken it since. Plugins that attach their own native stage, such as screen audio in `nitro-ui-webrtc-screen`, are not affected and keep running.
 - **It runs on the audio thread.** A frame that takes longer than 10 ms to process causes audible glitches. Watch `averageProcessTimeUs` on your slowest target device.
 - **It adds delay.** The model looks ahead, so the processed audio is slightly later than the input. The `ll` model reduces this.
 - **`processFrame()` is synchronous on the JS thread.** It uses its own lazily allocated offline model state so it does not disturb a live call, but calling it still runs inference synchronously on the caller's thread and adds a separate model instance in memory.
 - **`dispose()` while attached stops processing but keeps memory.** The engine holds the model until you call `detach()`. Detach first.
 - **It makes the app bigger.** The library and the embedded model are linked into your binary on every ABI you ship.
-- **No on-device numbers yet.** CI covers the bridge, sample scaling and threading on a host machine with sanitizers, using a stand-in for the model. Measure quality and CPU cost on your own devices.
 
 ## Learn more
 

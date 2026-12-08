@@ -529,7 +529,7 @@ Read `suppressor.getStats()` while you talk.
 | What you see | Cause |
 | --- | --- |
 | `processedFrames` rises by about 100 per second | It is working. Raise `attenuationLimitDb` if it is too gentle |
-| `bypassedFrames` rises instead | `suppressor.enabled` is `false`, or the engine is not processing at 48 kHz. Some Bluetooth headsets and devices capture at a lower rate, and those frames pass through untouched |
+| `bypassedFrames` rises instead | `suppressor.enabled` is `false`, or the engine is delivering a non-standard sample rate or non-10 ms frame size (8, 16, 24, 32 and 48 kHz 10 ms frames are all supported, including Bluetooth HFP) |
 | `errorFrames` rises | The model rejected the frames. The audio is passed through unchanged |
 | Nothing rises | No microphone audio is flowing. The suppressor only runs while the engine captures |
 

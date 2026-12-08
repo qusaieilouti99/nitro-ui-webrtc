@@ -1,3 +1,4 @@
+#include <NitroWebRTCNoiseSuppression/AudioResampler.hpp>
 #include <NitroWebRTCNoiseSuppression/HybridNoiseSuppressor.hpp>
 #include <NitroWebRTCNoiseSuppression/DeepFilterNetEngine.hpp>
 
@@ -35,7 +36,10 @@ struct HybridNoiseSuppressor::SuppressorCore {
 
   std::mutex processMutex;
   std::array<std::unique_ptr<DeepFilterNetEngine>, kMaxSupportedChannels> channelEngines;
+  std::array<AudioResampler, kMaxSupportedChannels> channelResamplers;
   float normalizedScratch[DeepFilterNetEngine::kDefaultFrameLength]{};
+  float resampledScratch[DeepFilterNetEngine::kDefaultFrameLength]{};
+  int32_t lastCaptureSampleRateHz = 0;
 
   // Dedicated offline engine for synchronous JS `processFrame()` benchmarks/tests so
   // calling `processFrame()` during a live call never corrupts real-time RNN state or
@@ -55,6 +59,9 @@ struct HybridNoiseSuppressor::SuppressorCore {
     const float clampedBeta = std::isfinite(beta) ? std::clamp(beta, 0.0f, 0.05f) : 0.02f;
     attenuationLimitDb.store(clampedAtten, std::memory_order_relaxed);
     postFilterBeta.store(clampedBeta, std::memory_order_relaxed);
+
+    // Precompute immutable polyphase FIR tables once off the real-time audio thread.
+    AudioResampler::ensureTablesInitialized();
 
     // Pre-allocate up to 2 independent RNN channel states so the real-time audio thread
     // never allocates even if capture switches between mono and stereo.
@@ -138,12 +145,23 @@ struct HybridNoiseSuppressor::SuppressorCore {
     }
 
     if (channels == nullptr ||
-        sampleRateHz != DeepFilterNetEngine::kExpectedSampleRateHz ||
-        framesPerChannel != DeepFilterNetEngine::kDefaultFrameLength ||
+        !AudioResampler::isSupported10msFormat(sampleRateHz, framesPerChannel) ||
         numChannels <= 0 ||
         numChannels > kMaxSupportedChannels) {
       bypassedFrames.fetch_add(1, std::memory_order_relaxed);
       return 0;
+    }
+
+    const bool isNative48k =
+        (sampleRateHz == DeepFilterNetEngine::kExpectedSampleRateHz &&
+         framesPerChannel == DeepFilterNetEngine::kDefaultFrameLength);
+
+    // Reset streaming resampler history whenever capture rate changes (e.g. speaker <-> Bluetooth).
+    if (sampleRateHz != lastCaptureSampleRateHz) {
+      for (auto& resampler : channelResamplers) {
+        resampler.reset();
+      }
+      lastCaptureSampleRateHz = sampleRateHz;
     }
 
     const auto t0 = std::chrono::steady_clock::now();
@@ -158,23 +176,70 @@ struct HybridNoiseSuppressor::SuppressorCore {
         return -1;
       }
 
-      // Scale Chromium's [-32768.0f, 32767.0f] AudioBuffer samples into [-1.0f, 1.0f].
-      for (size_t i = 0; i < framesPerChannel; ++i) {
-        normalizedScratch[i] = chBuf[i] * kInvChromiumPcmScale;
-      }
+      if (isNative48k) {
+        // Fast path at 48 kHz: zero resampling overhead and zero extra buffer copies.
+        for (size_t i = 0; i < framesPerChannel; ++i) {
+          normalizedScratch[i] = chBuf[i] * kInvChromiumPcmScale;
+        }
 
-      float localSnrDb = 0.0f;
-      if (!engine->processFrameNormalized(
-              normalizedScratch, normalizedScratch, framesPerChannel, &localSnrDb)) {
-        errorFrames.fetch_add(1, std::memory_order_relaxed);
-        return -1;
-      }
+        float localSnrDb = 0.0f;
+        if (!engine->processFrameNormalized(
+                normalizedScratch, normalizedScratch, framesPerChannel, &localSnrDb)) {
+          errorFrames.fetch_add(1, std::memory_order_relaxed);
+          return -1;
+        }
 
-      for (size_t i = 0; i < framesPerChannel; ++i) {
-        chBuf[i] = std::clamp(normalizedScratch[i] * kChromiumPcmScale, -32768.0f, 32767.0f);
+        for (size_t i = 0; i < framesPerChannel; ++i) {
+          chBuf[i] = std::clamp(normalizedScratch[i] * kChromiumPcmScale, -32768.0f, 32767.0f);
+        }
+        snrSum += localSnrDb;
+        snrCount += 1;
+      } else {
+        // Bluetooth HFP / wideband path (8, 16, 24, 32 kHz): guard against NaN/Inf before
+        // touching FIR history or neural state, resample to 48 kHz, denoise, and resample back.
+        for (size_t i = 0; i < framesPerChannel; ++i) {
+          if (!std::isfinite(chBuf[i])) {
+            errorFrames.fetch_add(1, std::memory_order_relaxed);
+            return -1;
+          }
+          normalizedScratch[i] = chBuf[i] * kInvChromiumPcmScale;
+        }
+
+        auto& resampler = channelResamplers[static_cast<size_t>(ch)];
+        if (!resampler.configureForRate(sampleRateHz) ||
+            !resampler.upsampleTo48k(normalizedScratch, framesPerChannel, resampledScratch)) {
+          errorFrames.fetch_add(1, std::memory_order_relaxed);
+          return -1;
+        }
+
+        float localSnrDb = 0.0f;
+        if (!engine->processFrameNormalized(
+                resampledScratch,
+                resampledScratch,
+                DeepFilterNetEngine::kDefaultFrameLength,
+                &localSnrDb)) {
+          errorFrames.fetch_add(1, std::memory_order_relaxed);
+          return -1;
+        }
+
+        if (!resampler.downsampleFrom48k(resampledScratch, normalizedScratch, framesPerChannel)) {
+          errorFrames.fetch_add(1, std::memory_order_relaxed);
+          return -1;
+        }
+
+        for (size_t i = 0; i < framesPerChannel; ++i) {
+          if (!std::isfinite(normalizedScratch[i])) {
+            errorFrames.fetch_add(1, std::memory_order_relaxed);
+            return -1;
+          }
+        }
+        for (size_t i = 0; i < framesPerChannel; ++i) {
+          const float clampedNorm = std::clamp(normalizedScratch[i], -1.0f, 1.0f);
+          chBuf[i] = std::clamp(clampedNorm * kChromiumPcmScale, -32768.0f, 32767.0f);
+        }
+        snrSum += localSnrDb;
+        snrCount += 1;
       }
-      snrSum += localSnrDb;
-      snrCount += 1;
     }
 
     const auto elapsedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -226,8 +291,7 @@ struct HybridNoiseSuppressor::SuppressorCore {
       self->bypassedFrames.fetch_add(1, std::memory_order_relaxed);
       return 0;
     }
-    if (sampleRateHz != DeepFilterNetEngine::kExpectedSampleRateHz ||
-        framesPerChannel != DeepFilterNetEngine::kDefaultFrameLength ||
+    if (!AudioResampler::isSupported10msFormat(sampleRateHz, framesPerChannel) ||
         numChannels <= 0 ||
         numChannels > kMaxSupportedChannels) {
       self->bypassedFrames.fetch_add(1, std::memory_order_relaxed);
