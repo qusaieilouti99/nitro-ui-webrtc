@@ -15,6 +15,7 @@ import {
   type TextInputRef,
   type ViewRef,
 } from 'nitro-ui-renderer'
+import arrowBackIcon from '../assets/icons/arrow-back.svg'
 import { spring, stopAnimator } from './motion'
 import { color, font, radius } from './theme'
 import { useTap } from './useTap'
@@ -29,9 +30,7 @@ export function BackRow({ label = 'Home' }: { label?: string }) {
         layout={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 6, paddingRight: 16 }}
         gestureRecognizers={back}
       >
-        <Text fontSize={18} lineHeight={20} color={color.ink}>
-          ←
-        </Text>
+        <Image image={arrowBackIcon} resizeMode="contain" style={{ tintColor: color.ink }} layout={{ width: 18, height: 18 }} />
         <Text fontSize={14} lineHeight={18} fontWeight="medium" color={color.muted}>
           {label}
         </Text>

@@ -1,6 +1,15 @@
 import { afterEach, describe, expect, it, waitFor } from 'nitro-ui-harness'
-import { PeerConnection, WebRTCDebug, type DataChannel } from 'nitro-ui-webrtc'
+import { Platform } from 'nitro-ui-core'
+import { MediaDevices, PeerConnection, WebRTCDebug, type DataChannel } from 'nitro-ui-webrtc'
 import { FrameCryptor, KeyProvider } from 'nitro-ui-webrtc-e2ee'
+import { NoiseSuppressionBackend, NoiseSuppressor } from 'nitro-ui-webrtc-noise-suppression'
+import {
+  clearVideoProcessor,
+  getVideoProcessorCapabilities,
+  getVideoProcessorStats,
+  resetVideoProcessorStats,
+  setBackgroundBlur,
+} from 'nitro-ui-webrtc-processors'
 
 function makeKey(seed: number): ArrayBuffer {
   const key = new Uint8Array(32)
@@ -272,4 +281,104 @@ describe('nitro-ui-webrtc native performance benchmarks', () => {
     expect(combinedMsPerFrame).toBeLessThan(20)
     expect(totalMs).toBeLessThan(2000)
   }, 15000)
+
+  it('measures DeepFilterNet3 NoiseSuppressor.processFrame() latency (300x 10ms 48kHz frames)', () => {
+    const suppressor = new NoiseSuppressor({ attenuationLimitDb: 100, postFilterBeta: 0.02 })
+    try {
+      if (suppressor.backend !== NoiseSuppressionBackend.DEEP_FILTER_NET_3 || !suppressor.isReady) {
+        console.log('[perf] NoiseSuppressor: DeepFilterNet3 unavailable in this build, skipping')
+        return
+      }
+
+      const WARMUP = 20
+      const FRAMES = 300
+      const frame = new Float32Array(480)
+      let seed = 0x2545f491
+      const fill = (offset: number) => {
+        for (let i = 0; i < frame.length; i++) {
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+          const noise = (seed / 0xffffffff - 0.5) * 0.12
+          frame[i] = Math.sin(((offset + i) / 48000) * 2 * Math.PI * 220) * 0.3 + noise
+        }
+      }
+
+      for (let i = 0; i < WARMUP; i++) {
+        fill(i * 480)
+        suppressor.processFrame(frame.buffer)
+      }
+
+      const t0 = performance.now()
+      for (let i = 0; i < FRAMES; i++) {
+        fill((WARMUP + i) * 480)
+        suppressor.processFrame(frame.buffer)
+      }
+      const totalMs = performance.now() - t0
+      const usPerFrame = (totalMs / FRAMES) * 1000
+      const rtf = 10000 / Math.max(usPerFrame, 1)
+
+      console.log(
+        `[perf] DeepFilterNet3 ${FRAMES}x 10ms 48kHz frames: ` +
+          `total=${totalMs.toFixed(1)}ms, avg=${Math.round(usPerFrame)}us/frame (${(usPerFrame / 1000).toFixed(2)} ms/frame, ${rtf.toFixed(1)}x realtime)`
+      )
+
+      expect(usPerFrame).toBeLessThan(10000)
+    } finally {
+      suppressor.dispose()
+    }
+  }, 20000)
+
+  it('measures 720p 30fps live camera VideoProcessor background blur on device', async () => {
+    const caps = getVideoProcessorCapabilities()
+    if (!caps.supportsPersonSegmentation) {
+      console.log('[perf] VideoProcessor: person segmentation unsupported, skipping')
+      return
+    }
+
+    let videoTrack
+    try {
+      const media = await MediaDevices.getUserMedia({
+        enableVideo: true,
+        enableAudio: false,
+        video: { facing: 'front', width: 1280, height: 720, fps: 30 },
+      })
+      videoTrack = media.videoTrack
+    } catch (error) {
+      console.log(`[perf] VideoProcessor: no camera available (${error instanceof Error ? error.message : String(error)}), skipping`)
+      return
+    }
+
+    if (!videoTrack) {
+      console.log('[perf] VideoProcessor: no video track returned, skipping')
+      return
+    }
+
+    const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+    const qualities: readonly ('fast' | 'balanced')[] = Platform.OS === 'ios' ? ['fast', 'balanced'] : ['balanced']
+
+    try {
+      for (const quality of qualities) {
+        setBackgroundBlur(videoTrack, { blurIntensity: 0.7, edgeSoftness: 0.35, quality })
+        await sleep(750)
+        resetVideoProcessorStats(videoTrack)
+        await sleep(3000)
+        const stats = getVideoProcessorStats(videoTrack)
+        const effectiveFps = stats.processedFrames / 3
+        console.log(
+          `[perf] VideoProcessor 720p blur (${caps.segmentationBackend}, quality=${quality}): ` +
+            `avgFrame=${stats.averageProcessTimeMs.toFixed(2)}ms, ` +
+            `avgMask=${stats.averageSegmentationTimeMs.toFixed(2)}ms, ` +
+            `processed=${stats.processedFrames} (${effectiveFps.toFixed(1)} fps), ` +
+            `dropped=${stats.droppedFrames}`
+        )
+        expect(stats.processedFrames).toBeGreaterThan(0)
+      }
+    } finally {
+      try {
+        clearVideoProcessor(videoTrack)
+      } catch {
+        // ignore
+      }
+      videoTrack.stop()
+    }
+  }, 20000)
 })

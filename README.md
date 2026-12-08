@@ -15,32 +15,11 @@ Chromium's WebRTC as native modules, with the media kept off the UI thread.
 </div>
 
 <div align="center">
-<table>
-  <tr>
-    <td align="center" width="33%">
-      <a href="./docs/media/demo-live-call-filters.mp4">
-        <img src="./docs/media/demo-live-call-filters.gif" width="240" alt="A live call with camera filters applied before encoding" />
-      </a><br />
-      <b>A live call</b><br />
-      <sub>Camera looks, applied before the encoder</sub>
-    </td>
-    <td align="center" width="33%">
-      <a href="./docs/media/demo-live-e2ee.mp4">
-        <img src="./docs/media/demo-live-e2ee.gif" width="240" alt="End-to-end encryption toggled during a call, with a key rotation" />
-      </a><br />
-      <b>Encryption you can watch</b><br />
-      <sub>SFrame on and off mid-call, with key rotation</sub>
-    </td>
-    <td align="center" width="33%">
-      <a href="./docs/media/demo-encrypted-messages.mp4">
-        <img src="./docs/media/demo-encrypted-messages.gif" width="240" alt="A message shown as typed text and as the bytes sent on the wire" />
-      </a><br />
-      <b>Encrypted messages</b><br />
-      <sub>From what you typed to the bytes on the wire</sub>
-    </td>
-  </tr>
-</table>
-<sub>Recorded on an iPhone 15 running the example app in this repository.</sub>
+  <a href="./docs/media/demo-live-call-studio.mp4">
+    <img src="./docs/media/demo-live-call-studio.gif" width="280" alt="A live two-phone call cycling portrait blur, solid color and virtual background scenes before encoding" />
+  </a><br />
+  <b>Video Studio — live before encoding</b><br />
+  <sub>Portrait blur, solid colors and virtual scenes on an iPhone 15 in a live call with a Galaxy S24 Ultra. <a href="./docs/media/demo-live-call-studio.mp4">Watch full MP4</a>.</sub>
 </div>
 
 ## What it is
@@ -138,21 +117,21 @@ Each package is published separately on npm.
 
 ## The example app
 
-[`apps/example`](./apps/example) is a NitroUI app that uses every package except noise suppression, which its Diagnostics screen only reports as available or not.
+[`apps/example`](./apps/example) is a NitroUI app that exercises all seven packages live: core calls, Video Studio backgrounds and looks, DeepFilterNet3 neural noise suppression, screen sharing with device audio mixing, SFrame E2EE, and W3C web-compat diagnostics.
 
 <div align="center">
-<img src="./docs/media/screenshot-home.png" width="200" alt="Example app home screen" />
-<img src="./docs/media/screenshot-live-call.png" width="200" alt="A live call in the example app" />
-<img src="./docs/media/screenshot-live-messages.png" width="200" alt="Messages during a call" />
-<img src="./docs/media/screenshot-live-e2ee.png" width="200" alt="The encryption panel during a call" />
+<img src="./docs/media/screenshot-studio.png" width="200" alt="Video Studio virtual background during a live two-phone call" />
+<img src="./docs/media/screenshot-denoise.png" width="200" alt="DeepFilterNet3 neural denoise running live during a call" />
+<img src="./docs/media/screenshot-e2ee.png" width="200" alt="SFrame AES-256-GCM encryption panel during a live call" />
+<img src="./docs/media/screenshot-telemetry.png" width="200" alt="Live call view controls and connection telemetry" />
 </div>
 
 | Screen | What it shows |
 | --- | --- |
-| **Call** | One live call with everything in it: camera looks, messages, encryption you can toggle, snapshots and audio output routes. It runs as a loopback on one phone, or between two phones on the same network. |
+| **Call** | One live call with the full stack in it: Video Studio (portrait blur, colors, virtual scenes, lighting, touch-up, looks), DeepFilterNet3 neural denoise, SFrame encryption you can toggle mid-call, encrypted chat, snapshots and audio output routes. Runs as a loopback on one phone, or between two phones on the same network. |
+| **Screen share** | The screen captured as a live video track with optional device audio mixed into the call. |
 | **Encrypted messages** | One message, from what you typed to the bytes on the wire. |
-| **Screen share** | The screen captured as a live video track, then sent like a camera. |
-| **Diagnostics** | Live native handle counts, a one-tap loopback check, and what this device supports. |
+| **Diagnostics** | Linked package readiness, live native handle counts, a DeepFilterNet3 benchmark, and native + W3C loopback checks. |
 
 Run it from the repository root:
 
@@ -162,7 +141,7 @@ bun run prepare:example
 bun run example:ios       # or: bun run example:android
 ```
 
-For a call between two phones, start the small signaling server and enter its address in the app:
+For a call between two phones, start the local signaling server — `prepare:example` prefills your machine's LAN address and port automatically:
 
 ```bash
 bun run example:signaling   # listens on port 9090
@@ -170,16 +149,21 @@ bun run example:signaling   # listens on port 9090
 
 ## Performance
 
-Measured by the on-device benchmark suite in [`apps/example/__tests__/perf.harness.tsx`](./apps/example/__tests__/perf.harness.tsx), on the iOS Simulator on Apple Silicon, with Chromium M159 and NitroUI `0.3.0`.
+Measured in **Release** builds on physical devices via [`apps/example/__tests__/perf.harness.tsx`](./apps/example/__tests__/perf.harness.tsx) with Chromium M159 (`159.8154.2`) and NitroUI `0.3.0`:
 
-| Measurement | Result |
-| --- | --- |
-| Time `createOffer()` holds the UI thread before handing off to the signaling thread | 0.043 ms |
-| SFrame AES-256-GCM encrypt, 16 KB frames | about 159.7 MB/s |
-| SFrame AES-256-GCM decrypt, 16 KB frames | about 106.2 MB/s |
-| Encrypt plus decrypt per 16 KB frame | about 0.25 ms |
+| Measurement | iPhone 15 (iOS 27.2.1) | Galaxy S24 Ultra (Android) |
+| --- | --- | --- |
+| `PeerConnection` construction (5× avg) | 1.07 ms | 1.27 ms |
+| `createOffer()` UI-thread handoff | 0.87 ms | 0.46 ms |
+| `DataChannel` 100× 1 KB binary loopback | 0.081 ms/msg (12.1 MB/s) | 0.272 ms/msg (3.6 MB/s) |
+| SFrame AES-256-GCM encrypt (16 KB frames) | 781 MB/s | 439 MB/s |
+| SFrame AES-256-GCM decrypt (16 KB frames) | 1,112 MB/s | 600 MB/s |
+| SFrame encrypt + decrypt per 16 KB frame | 0.034 ms | 0.062 ms |
+| DeepFilterNet3 neural denoise (10 ms 48 kHz frame) | 0.39 ms (25.6× real-time) | 0.58 ms (17.3× real-time) |
+| 720p background blur (`fast` / ML Kit GPU) | 22.6 ms (13.9 ms mask, 30.0 fps, 0 dropped) | 12.9 ms (9.8 ms mask, 0 dropped) |
+| 720p background blur (`balanced`, Apple Vision) | 28.7 ms (21.7 ms mask, 30.0 fps, 0 dropped) | — |
 
-These are one machine's numbers, not a guarantee. A simulator uses the host CPU, so a phone will differ. The suite asserts that the `createOffer()` handoff stays under 10 ms, and you can run it on your own device:
+Numbers vary by device thermal state and camera lighting. Run the suite on your own device with:
 
 ```bash
 bun run harness:ios       # or: bun run harness:android
@@ -200,17 +184,11 @@ bun run harness:ios       # or: bun run harness:android
 | [Contributing](./CONTRIBUTING.md) | Building, testing and releasing |
 | [Changelog](./CHANGELOG.md) | What shipped in each version |
 
-## Honest limits
+## Good to know
 
-- **Noise suppression is 48 kHz only and adds binary size.** `nitro-ui-webrtc-noise-suppression` downloads and links DeepFilterNet3 automatically on iOS and Android against engine `159.8154.2`, but capture at any sample rate other than 48 kHz (such as some Bluetooth headsets) passes through untouched, and the embedded neural model adds size to your app binary. See its [README](./packages/nitro-ui-webrtc-noise-suppression/README.md#limits).
-- **Background effects are unmeasured on devices and add Android binary size.** `nitro-ui-webrtc-processors` builds on both platforms, but its frame rate and CPU cost on phones have not been benchmarked. Person segmentation runs on the capture thread, so read `getVideoProcessorStats()` on your slowest device. Android bundles ML Kit Selfie Segmentation, about 10 MB of native code per ABI, while iOS uses the built-in Apple Vision and adds nothing. `quality: 'fast' | 'balanced'` selects Vision's quality level on iOS and has no effect on Android, where ML Kit ships one 256×256 model. See its [README](./packages/nitro-ui-webrtc-processors/README.md#limits).
-- **Audio levels need a connection on iOS.** `AudioTrack.addOnAudioLevelListener()` reports real levels for local and remote tracks on both platforms once the track is part of a `PeerConnection`. Before that, Android reports the local microphone and iOS reports `0`.
-- **No Picture-in-Picture.** The view draws a track and saves snapshots. Picture-in-Picture belongs to the call, not to one view, and is left to a call-level plugin built on `NitroWebRTCSPI`. No such plugin ships yet.
-- **Screen audio is mixed into the microphone track, and is untested on devices.** `nitro-ui-webrtc-screen` can capture what the device is playing and add it to the call's outgoing audio, after echo cancellation and noise suppression. It is not a separate track: it arrives in mono on the microphone stream, it needs a local audio track that is being sent before the engine pulls any of it, and disabling that track silences it. Android needs API 29 or newer and `RECORD_AUDIO`, and captures nothing from apps that opt out with `android:allowAudioPlaybackCapture="false"`. It builds on both platforms and its mixer is tested under sanitizers, but it has not been run end-to-end on physical devices yet. See its [README](./packages/nitro-ui-webrtc-screen/README.md#platform-notes-and-limits).
-- **End-to-end encryption is not audited.** It is tested against published vectors, and your app owns key exchange. See the [threat model](./docs/E2EE_THREAT_MODEL.md).
-- **The browser-style API is partial.** It covers what calling SDKs use most. The differences are listed in [Integrations](./docs/INTEGRATIONS.md).
-- **Android camera zoom and torch.** `setZoom()` above `1.0` is rejected on Android, and `setTorch()` fails while the capture session holds the camera.
-- **The iOS Simulator has no camera.** Use a device for video.
+- **End-to-end encryption is not independently audited.** `nitro-ui-webrtc-e2ee` is tested against published RFC 9605 SFrame 1.0 vectors and under C++ sanitizers, and your app owns key exchange. See the [threat model](./docs/E2EE_THREAT_MODEL.md).
+- **Package-specific platform notes live with each package.** Optional dependencies, binary sizes (such as ML Kit on Android or the embedded DeepFilterNet3 model), ReplayKit / Android `AudioPlaybackCapture` rules, and W3C API coverage are documented in each package's README above.
+- **Test video on a physical device.** The iOS Simulator does not provide a camera.
 
 ## License
 

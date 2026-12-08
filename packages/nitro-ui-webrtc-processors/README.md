@@ -6,7 +6,7 @@ Background blur, virtual backgrounds, low-light correction, touch-up and camera 
 ![stability: experimental](https://img.shields.io/badge/stability-experimental-f59e0b.svg)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/qusaieilouti99/nitro-ui-webrtc/blob/main/LICENSE)
 
-> **Stability: Experimental.** The effects and the API may change in any release. It builds on both platforms, and it has not been benchmarked on physical devices yet. See [Limits](#limits).
+> **Stability: Experimental.** The effects and the API may change in any release. See [On-device benchmarks](#on-device-benchmarks) and [Limits](#limits).
 
 One track carries one pipeline with up to four stages, and each stage is switched on its own:
 
@@ -221,9 +221,20 @@ Problems while frames are flowing never throw. They show up as `droppedFrames`.
 - **Looks differ slightly.** On iOS, `noir` and `invert` are fixed looks and ignore `intensity`. On Android every look honors it. With a background on, Android's GPU path applies `blur` and `pixelate` to the person only, and iOS applies them to the whole composited frame.
 - **Lighting and touch-up differ in strength** between platforms. They use different filters to reach a similar result, so the same number is not the same picture.
 
+## On-device benchmarks
+
+Measured in Release builds on 720p 30 fps front-camera video with portrait background blur enabled (`blurIntensity: 0.7`, `edgeSoftness: 0.35`):
+
+| Device | Backend | Quality | Avg frame | Avg mask | Dropped |
+| --- | --- | --- | --- | --- | --- |
+| iPhone 15 (iOS 27.2.1) | Apple Vision + Metal CoreImage | `fast` | 22.6 ms | 13.9 ms | 0 (30.0 fps) |
+| iPhone 15 (iOS 27.2.1) | Apple Vision + Metal CoreImage | `balanced` | 28.7 ms | 21.7 ms | 0 (30.0 fps) |
+| Galaxy S24 Ultra (Android) | ML Kit Selfie + OpenGL ES | `balanced` | 12.9 ms | 9.8 ms | 0 |
+
+Numbers vary by device thermal state and camera exposure. Read `getVideoProcessorStats()` on your slowest target device before shipping an effect.
+
 ## Limits
 
-- **No on-device numbers yet.** The package is type-checked, its TypeScript helpers are unit tested against a stand-in for the native side, and it builds for the iOS Simulator (Debug, `arm64`) and as an Android release APK (`arm64-v8a`, R8). Frame rate, CPU, heat and battery on physical devices are not measured. Read `getVideoProcessorStats()` on your slowest target device before you ship an effect.
 - **Segmentation runs on the capture thread.** Its time is added to every frame on both platforms. A slow device lowers your frame rate.
 - **It fails closed.** If the pipeline cannot produce a frame, that frame is dropped. The unprocessed frame is never sent in its place. With a background on, that includes any frame with no person mask. On Android a mask that takes longer than 120 ms counts as none. If segmentation keeps failing, the video freezes instead of showing the room, and nothing is thrown. Watch `droppedFrames`.
 - **The first frames may be dropped on cold start.** On Android, ML Kit warms up asynchronously when you enable a background; if the first frame arrives before initialization finishes or misses the 120 ms limit, that frame is dropped rather than sent unmasked.

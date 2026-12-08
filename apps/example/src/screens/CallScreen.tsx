@@ -6,6 +6,7 @@ import { AudioSession, type AudioRoute, type VideoTrack } from 'nitro-ui-webrtc'
 import { useAudioRoute, useConnectionStats, usePeerConnectionState, useUserMedia } from 'nitro-ui-webrtc/hooks'
 import { clearVideoProcessor } from 'nitro-ui-webrtc-processors'
 import { RTCVideoView, type NativeRTCVideoView, type VideoFit } from 'nitro-ui-webrtc-view'
+import { SIGNALING_SERVER } from '../../.nitro/signaling-host'
 import callEndIcon from '../assets/icons/call-end.svg'
 import flipCameraIcon from '../assets/icons/flip-camera.svg'
 import micOffIcon from '../assets/icons/mic-off.svg'
@@ -45,8 +46,8 @@ const PILL_MS = 3200
 /** The stage keeps this much clear at its edges. */
 const EDGE = 12
 
-/** Remembered while the app runs, so the address is typed once. */
-let lastServerAddress = ''
+/** Remembered while the app runs, so the address is typed once. Starts prefilled from the build host. */
+let lastServerAddress = SIGNALING_SERVER
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -398,7 +399,7 @@ export function CallScreen() {
           ) : null}
           <Body size={13}>
             {mode === 'room'
-              ? 'Run bun run example:signaling on your computer and enter its address on both phones. A simulator can use localhost:9090.'
+              ? 'Run bun run example:signaling on your computer, then tap Join room on both phones. Change the address if the server moved.'
               : 'This phone calls itself. Camera and microphone are encoded, sent to a second connection and decoded again.'}
           </Body>
           {call.problem !== undefined ? <Banner>{call.problem}</Banner> : null}

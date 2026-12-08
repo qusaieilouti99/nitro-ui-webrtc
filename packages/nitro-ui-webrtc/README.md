@@ -184,6 +184,7 @@ const pc = new PeerConnection({
 - **Audio levels.** `addOnAudioLevelListener` reports real levels for local and remote tracks on both platforms once the track is part of a `PeerConnection`. Before that, Android reports the local microphone and iOS reports `0`. Levels are read from the engine's statistics about twelve times a second, and only while a listener is registered.
 - **Audio processing hooks.** `AudioSession.setNativeAudioBridge(handle)` attaches a native audio plugin, such as [`nitro-ui-webrtc-noise-suppression`](https://www.npmjs.com/package/nitro-ui-webrtc-noise-suppression), after echo cancellation. The pinned `159.8154.2` engine ships with these hooks enabled (`isNativeAudioProcessingSupported()` returns `true`). Passing `0n` detaches.
 - **The camera keeps running in multitasking on iOS.** Where the system supports it, capture continues in Split View, Slide Over and Picture-in-Picture instead of being interrupted.
+- **Android camera zoom and torch.** `setZoom()` above `1.0` is rejected on Android, and `setTorch()` fails while WebRTC's capture session holds the camera.
 - **CallKit and Telecom.** Pass `manualAudioSession: true` to `AudioSession.configure()` when the system owns the audio session. A native CallKit plugin can then hand the activated session to the engine directly through `NitroWebRTCSPI`.
 - **Background audio on iOS.** Add `audio` (and `voip` if you use it) to `UIBackgroundModes` to keep a call alive in the background.
 - **Android R8.** Keep rules for the engine ship with the package and are merged automatically.

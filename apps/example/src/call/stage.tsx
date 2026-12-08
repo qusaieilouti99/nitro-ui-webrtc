@@ -14,6 +14,7 @@ import {
 } from 'nitro-ui-renderer'
 import type { AudioTrack } from 'nitro-ui-webrtc'
 import { useAudioLevel } from 'nitro-ui-webrtc/hooks'
+import arrowBackIcon from '../assets/icons/arrow-back.svg'
 import { Dot, DockButton, LevelBars, type Signal } from '../ui/kit'
 import { spring, stopAnimator } from '../ui/motion'
 import { color, font, radius } from '../ui/theme'
@@ -286,9 +287,7 @@ export function ShutterButton({ busy, onPress }: { busy: boolean; onPress: () =>
 export function BackButton({ onPress }: { onPress: () => void }) {
   return (
     <GlassRound size={40} onPress={onPress}>
-      <Text fontSize={19} lineHeight={22} color={color.onStage}>
-        ←
-      </Text>
+      <Image image={arrowBackIcon} resizeMode="contain" style={{ tintColor: color.onStage }} layout={{ width: 20, height: 20 }} />
     </GlassRound>
   )
 }

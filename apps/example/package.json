@@ -3,13 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "prepare": "nitro-ui prepare",
+    "prepare": "nitro-ui prepare && bun scripts/write-signaling-host.ts",
     "start": "nitro-ui start",
     "ios": "nitro-ui ios",
     "android": "nitro-ui android",
     "test:ios": "nitro-ui test --platform ios",
     "test:android": "nitro-ui test --platform android",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "bun scripts/write-signaling-host.ts --ensure && tsc --noEmit"
   },
   "dependencies": {
     "nitro-networking": "catalog:",
