@@ -1,6 +1,6 @@
 # nitro-ui-webrtc-screen
 
-## Unreleased
+## 0.2.0
 
 ### Added
 

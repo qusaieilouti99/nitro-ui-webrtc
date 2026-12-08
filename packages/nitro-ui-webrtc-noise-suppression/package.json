@@ -1,6 +1,6 @@
 {
   "name": "nitro-ui-webrtc-noise-suppression",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Experimental post-AEC neural noise suppression plugin (DeepFilterNet3 via NitroAudioBridge NWA1) for nitro-ui-webrtc",
   "author": "Qusai Eilouti",
   "license": "MIT",

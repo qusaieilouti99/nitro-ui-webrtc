@@ -1,6 +1,6 @@
 {
   "name": "nitro-ui-webrtc-processors",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Pre-encode background blur, virtual backgrounds, low-light, touch-up, and GPU camera filters for nitro-ui-webrtc",
   "author": "Qusai Eilouti",
   "license": "MIT",
